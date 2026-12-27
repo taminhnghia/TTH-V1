@@ -9,6 +9,10 @@ import {
   CircleSlash,
   XCircle,
   Activity,
+  ChevronDown,
+  ChevronUp,
+  ShieldCheck,
+  Coins,
 } from 'lucide-react';
 import type { Lang } from '../types.ts';
 import {
@@ -75,6 +79,8 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
   const [adapters, setAdapters] = useState<ExternalAdapterStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [stateFilter, setStateFilter] = useState<'ALL' | AdapterStatus>('ALL');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [latencies, setLatencies] = useState<Record<string, { ms: number; model?: string }>>({});
   const [error, setError] = useState<string | null>(null);
 
@@ -96,7 +102,7 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
   }, [load]);
 
   const counts = useMemo(() => {
-    const map = {
+    const map: Record<AdapterStatus, number> = {
       CONNECTED: 0,
       CONFIGURED: 0,
       MANUAL_HANDOFF: 0,
@@ -110,6 +116,11 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
     return map;
   }, [adapters]);
 
+  const filtered = useMemo(
+    () => (stateFilter === 'ALL' ? adapters : adapters.filter((a) => a.state === stateFilter)),
+    [adapters, stateFilter]
+  );
+
   const handleProbe = async (adapter: ExternalAdapterStatus) => {
     setProbingId(adapter.id);
     try {
@@ -122,7 +133,8 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
       }
       await load();
       onNotify(
-        `${adapter.name}: ${res.state}${typeof res.latencyMs === 'number' ? ` (${res.latencyMs}ms)` : ''} — ${res.message}`
+        `${adapter.name}: ${res.state}${typeof res.latencyMs === 'number' ? ` (${res.latencyMs}ms)` : ''} — ${res.message}`,
+        res.state === 'ERROR' ? 'error' : 'info'
       );
     } catch (err) {
       await load();
@@ -131,9 +143,6 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
       setProbingId(null);
     }
   };
-
-  const canProbe = (a: ExternalAdapterStatus) =>
-    a.kind === 'ai_api' && a.state !== 'NOT_CONFIGURED';
 
   return (
     <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
@@ -144,8 +153,8 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               {tr(
                 lang,
-                'Trạng thái Adapter thực tế (6 trạng thái trung thực)',
-                'Live External Adapter Status (6-State Honesty)'
+                `Trung tâm Kết nối Dịch vụ Thực tế (${adapters.length} tích hợp · 6 trạng thái trung thực)`,
+                `Unified Service Connection Center (${adapters.length} integrations · 6-state honesty)`
               )}
             </h2>
           </div>
@@ -167,17 +176,27 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
         </button>
       </div>
 
-      {/* Compact status summary strip */}
-      <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-slate-950/50 border-b border-slate-100 dark:border-slate-800 flex flex-wrap gap-2 text-[11px] font-mono tabular-nums">
-        <span className="text-emerald-700 dark:text-emerald-400">CONNECTED: {counts.CONNECTED}</span>
-        <span className="text-slate-300 dark:text-slate-700">·</span>
-        <span className="text-blue-700 dark:text-blue-400">CONFIGURED: {counts.CONFIGURED}</span>
-        <span className="text-slate-300 dark:text-slate-700">·</span>
-        <span className="text-amber-700 dark:text-amber-400">MANUAL_HANDOFF: {counts.MANUAL_HANDOFF}</span>
-        <span className="text-slate-300 dark:text-slate-700">·</span>
-        <span className="text-rose-700 dark:text-rose-400">ERROR: {counts.ERROR}</span>
-        <span className="text-slate-300 dark:text-slate-700">·</span>
-        <span className="text-slate-500 dark:text-slate-400">NOT_CONFIGURED: {counts.NOT_CONFIGURED}</span>
+      {/* Filterable status summary strip */}
+      <div className="px-4 py-2 bg-slate-50/70 dark:bg-slate-950/50 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums">
+        {(['ALL', 'CONNECTED', 'CONFIGURED', 'MANUAL_HANDOFF', 'ERROR', 'NOT_CONFIGURED'] as const).map(
+          (key) => {
+            const active = stateFilter === key;
+            const count = key === 'ALL' ? adapters.length : counts[key];
+            return (
+              <button
+                key={key}
+                onClick={() => setStateFilter(key)}
+                className={`px-2 py-0.5 rounded border transition cursor-pointer ${
+                  active
+                    ? 'bg-[#0B1E3B] text-white border-[#0B1E3B] dark:bg-blue-600 dark:border-blue-600'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                }`}
+              >
+                {key}: {count}
+              </button>
+            );
+          }
+        )}
       </div>
 
       {error ? (
@@ -185,11 +204,12 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
       ) : loading && adapters.length === 0 ? (
         <div className="p-4 text-xs text-slate-500">{tr(lang, 'Đang tải trạng thái...', 'Loading statuses...')}</div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 divide-y md:divide-y-0 md:gap-px bg-slate-100 dark:bg-slate-800">
-          {adapters.map((adapter) => {
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-px bg-slate-100 dark:bg-slate-800">
+          {filtered.map((adapter) => {
             const meta = getAdapterBadgeMeta(adapter.state, lang);
             const StatusIcon = meta.Icon;
             const latency = latencies[adapter.id];
+            const isExpanded = expandedId === adapter.id;
             return (
               <div
                 key={adapter.id}
@@ -202,28 +222,76 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
                     </h3>
                     <StatusIcon className="w-3.5 h-3.5 shrink-0 text-slate-400" />
                   </div>
-                  <div
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-mono font-medium ${meta.cls}`}
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full ${meta.dot}`} />
-                    {meta.label}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-mono font-medium ${meta.cls}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${meta.dot}`} />
+                      {meta.label}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      <ShieldCheck className="w-3 h-3" />
+                      {adapter.permissionStatus}
+                    </span>
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                     {adapter.note}
                   </p>
+                  {adapter.lastError && (
+                    <p className="text-[10px] font-mono text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/30 rounded px-2 py-1">
+                      {adapter.lastError}
+                    </p>
+                  )}
+
+                  {isExpanded && (
+                    <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-[11px]">
+                      <div>
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {tr(lang, 'Năng lực:', 'Capabilities:')}
+                        </span>{' '}
+                        <span className="text-slate-600 dark:text-slate-400">
+                          {adapter.capabilities.join(' · ')}
+                        </span>
+                      </div>
+                      <div className="flex items-start gap-1 text-slate-600 dark:text-slate-400">
+                        <Coins className="w-3 h-3 mt-0.5 shrink-0 text-amber-600" />
+                        <span>{adapter.costConstraint}</span>
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {tr(lang, 'Cấu hình:', 'Setup:')}
+                        </span>{' '}
+                        <span className="text-slate-600 dark:text-slate-400">{adapter.setupInstructions}</span>
+                      </div>
+                      {adapter.envKeys.length > 0 && (
+                        <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          ENV: {adapter.envKeys.join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                  <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                    {adapter.lastVerifiedAt
-                      ? formatDateTime(adapter.lastVerifiedAt, lang)
-                      : latency
-                      ? `${latency.ms}ms`
-                      : adapter.keyPresent
-                      ? tr(lang, 'Có key máy chủ', 'Key present')
-                      : tr(lang, 'Chưa cấu hình', 'Not set')}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      onClick={() => setExpandedId(isExpanded ? null : adapter.id)}
+                      className="inline-flex items-center gap-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    >
+                      {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      {tr(lang, 'Chi tiết', 'Details')}
+                    </button>
+                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {adapter.lastVerifiedAt
+                        ? formatDateTime(adapter.lastVerifiedAt, lang)
+                        : latency
+                        ? `${latency.ms}ms`
+                        : adapter.keyPresent
+                        ? tr(lang, 'Có key', 'Key set')
+                        : ''}
+                    </span>
                   </div>
-                  {canProbe(adapter) && (
+                  {adapter.supportsLiveProbe && (
                     <button
                       onClick={() => handleProbe(adapter)}
                       disabled={probingId === adapter.id}
@@ -234,6 +302,8 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
                       />
                       {probingId === adapter.id
                         ? tr(lang, 'Đang probe...', 'Probing...')
+                        : adapter.state === 'ERROR'
+                        ? tr(lang, 'Thử lại', 'Retry')
                         : tr(lang, 'Probe thật', 'Live Probe')}
                     </button>
                   )}

@@ -1,22 +1,41 @@
-# ARCHITECTURE.md — TIM TECH HUB V2.0.0
+# ARCHITECTURE — TIM TECH HUB V3.2.0
 
-## High-Level Layers
+## High-Level Topology
 
-- **Frontend (`src/`)**: React 19 + TypeScript + Tailwind CSS v4 + Vite 8 + Recharts, wrapped in `ErrorBoundary`.
-  - Preserves all 100 modules (TH01–TH100+), Master Project Portfolio (`TIM001`–`TIM044`), AI Software Factory, Identity & Auto Config, and Control Centers.
-- **API Layer (`server.ts`, `api/index.ts`)**:
-  - Dual-runtime Express server: runs with Vite middleware locally (`npm run dev`) or as a Vercel Node Serverless Function (`api/index.ts`).
-  - Dynamic `import('vite')` executes only during local development so serverless cold starts stay lean.
-- **Security & Auth Layer (`auth.ts`)**:
-  - Security headers middleware, per-IP rate limiting (read/write/AI buckets), fail-closed Supabase JWT verification when `APP_MODE=production`, isolated Experience Demo mode otherwise.
-- **Storage Adapter (`storage.ts`)**:
-  - `local_json`: `data/tim-tech-hub.json` (local dev only; guarded against writes when `VERCEL=1`).
-  - `experience_ephemeral`: in-memory serverless store on Vercel when no database is configured (explicitly reported as ephemeral).
-  - `supabase_postgres`: REST snapshot adapter ready for Supabase PostgreSQL (`tim_hub_snapshots`) alongside full normalized DDL in `supabase/migrations/0001_tim_tech_hub_schema.sql`.
-- **Multi-AI Gateway & 18-Role Factory**:
-  - `gw-gemini` (`gemini-helium` server-side via `@google/genai` when `GEMINI_API_KEY` is configured).
-  - `gw-openai` (`OPENAI_API_KEY` server check, honest `not_connected` if absent).
-  - `gw-anthropic` (`ANTHROPIC_API_KEY` server check, honest `not_connected` if absent).
-  - `gw-aistudio` (transparent manual handoff).
-  - `gw-coding-agent` (honest `not_connected` until GitHub App worker connected).
-  - 18 Factory Agent roles (16 prior roles + `Release Manager Agent` + `Compliance & Audit Agent`).
+- **Frontend**: React 19 + Vite 8 + Tailwind CSS v4 SPA (`src/`).
+- **Backend**: Express 4 API server (`server.ts`, Node.js 22) with Vite middleware in local dev and static `dist/` serving in standalone Node production.
+- **Serverless Entry**: `api/index.ts` exports the Express app for Vercel.
+
+## Persistence Layer (`storage.ts`)
+
+| Mode | Condition | Behavior |
+|---|---|---|
+| `supabase_postgres` | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` | Async REST persistence, optimistic lock (`version`), bounded retries on transient 5xx/429/network failures, active `probeHealth()` auto-recovery |
+| `production_unconfigured` | `APP_MODE=production` without Supabase creds | **Fail-closed** (`dbReady: false`, `dbHealthy: false`, HTTP 503 on writes/reads) |
+| `experience_ephemeral` | Non-production on Vercel without Supabase creds | Isolated ephemeral memory snapshot |
+| `local_json` | Non-production local dev without Supabase creds | Atomic unique temp file + `rename` (`data/tim-tech-hub.json`, gitignored) |
+
+### Transaction & Concurrency Flow
+
+1. `/api` middleware checks storage readiness (with cooldown-throttled auto-recovery probe).
+2. Mutating requests reject stale `x-expected-version` / `If-Match` headers with HTTP `409 VERSION_CONFLICT`.
+3. A clean deep snapshot (`res.locals.__previousSnapshot`) is captured prior to route mutations.
+4. `persistOrRespond()` acquires `AsyncMutationMutex`, validates optimistic lock version, persists durably via `storageAdapter.save()`, records optional `Idempotency-Key`, and sets `x-store-version` / `ETag`.
+5. On error: restores `store` from `previousSnapshot`, reloads committed data on `OptimisticLockError`, and returns HTTP `409` or `503`. HTTP `2xx` is never returned before confirmed persistence.
+
+## Unified Runtime Health
+
+Single source of truth from `storageAdapter.getRuntimeInfo()`:
+
+- `GET /api/health/live` — Process liveness (`200 alive`).
+- `GET /api/health/ready` — Storage readiness with auto-recovery probe (`200 ready` / `503 unavailable`).
+- `GET /api/health` — Unified status (minimal unauthenticated JSON in production).
+- `GET /api/runtime` — Full runtime flags synchronized with health checks.
+
+## Service Connection Center (`aiGateway.ts`)
+
+Tracks 15 integrations with strict 6-state honesty (`NOT_CONFIGURED`, `CONFIGURED`, `CONNECTED`, `DISCONNECTED`, `ERROR`, `MANUAL_HANDOFF`), permission status, capabilities, cost constraints, setup instructions, last error, and live probing via `POST /api/adapters/:id/probe`.
+
+## Automated Error Resolution Engine (`server.ts`)
+
+Classifies CI/build/runtime logs into 14 deterministic categories (`TS_ERROR`, `BUILD_FAILURE`, `MISSING_DEPENDENCY`, `PEER_DEP_CONFLICT`, `ESLINT_ERROR`, `API_ERROR`, `DATABASE_ERROR`, `AUTH_ERROR`, `ENV_MISSING`, `DEPLOY_FAILURE`, `UI_DEFECT`, `BUILD_TIMEOUT`, `SECURITY_ALERT`, `PERFORMANCE_DEGRADATION`, plus `UNKNOWN`) with secret redaction, root cause, commit reference, and honest `resolutionMode`.

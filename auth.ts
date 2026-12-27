@@ -310,9 +310,21 @@ export async function attachVerifiedActor(
     if (req.path === '/session/login' || req.path === '/session/logout') {
       return handleSession(req, res, cookie);
     }
-    if (cookie && !bearer && !['GET','HEAD','OPTIONS'].includes(req.method) && req.get('x-tim-session') !== '1') {
-      res.sendStatus(403);
-      return;
+    if (cookie && !bearer && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const originHeader = req.get('origin');
+      const expectedHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+      let originOk = true;
+      if (originHeader && expectedHost) {
+        try {
+          originOk = new URL(originHeader).host.toLowerCase() === expectedHost;
+        } catch {
+          originOk = false;
+        }
+      }
+      if (req.get('x-tim-session') !== '1' || !originOk) {
+        res.status(403).json({ error: 'Yêu cầu bị từ chối bởi bảo vệ CSRF/Origin.' });
+        return;
+      }
     }
     const token = bearer || cookie;
     const verified = token ? await verifySupabaseBearerToken(token) : null;
@@ -331,8 +343,10 @@ export async function attachVerifiedActor(
       return;
     }
 
-    // Only minimal health check is public when unauthenticated in production/JWT mode.
-    const isPublicHealth = req.method === 'GET' && req.path === '/health';
+    // Only minimal health endpoints are public when unauthenticated in production/JWT mode.
+    const isPublicHealth =
+      req.method === 'GET' &&
+      (req.path === '/health' || req.path === '/health/live' || req.path === '/health/ready');
     if (isPublicHealth) {
       (req as Request & { resolvedActor?: ResolvedActor }).resolvedActor = {
         actor: 'anonymous',

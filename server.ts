@@ -5,10 +5,21 @@ import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
+  AsyncMutationMutex,
   createStorageAdapter,
+  DatabaseUnavailableError,
+  IdempotencyCache,
   isVercelRuntime,
   OptimisticLockError,
+  redactErrorMessage,
 } from './storage.ts';
+import {
+  containsPlaintextSecret,
+  redactSecrets,
+  safePublicHttpsFetch,
+  validatePublicHttpsTarget,
+  validatePublicHttpsTargetWithDns,
+} from './security.ts';
 import {
   apiRateLimitMiddleware,
   areExternalMutationsAllowed,
@@ -105,7 +116,8 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.1.0';
+const SCHEMA_VERSION = '3.2.0';
+const SERVER_STARTED_AT = Date.now();
 const storageAdapter = createStorageAdapter();
 
 function computeRevisionHash(payload: unknown): string {
@@ -131,18 +143,7 @@ const SMP03_WORKFLOW_STATES = [
   'CANCELLED',
 ] as const;
 
-const SECRET_PATTERNS = [
-  /sk-[A-Za-z0-9]{16,}/,
-  /AIza[0-9A-Za-z\-_]{20,}/,
-  /ghp_[A-Za-z0-9]{20,}/,
-  /github_pat_[A-Za-z0-9_]{20,}/,
-  /postgres(ql)?:\/\/[^/\s]+:[^@\s]+@/i,
-  /-----BEGIN [A-Z ]+PRIVATE KEY-----/,
-];
-
-function containsPlaintextSecret(text: string): boolean {
-  return SECRET_PATTERNS.some((re) => re.test(text));
-}
+// Secret detection & redaction imported from ./security.ts
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -171,51 +172,7 @@ function isSafeHttpsUrl(raw: string): boolean {
   }
 }
 
-/**
- * SMP05 SSRF guard: allows only public HTTPS targets without embedded credentials
- * and blocks loopback, link-local metadata, RFC1918 private ranges, and internal hosts.
- */
-function validatePublicHttpsTarget(raw: string): { ok: true; url: URL } | { ok: false; reason: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    return { ok: false, reason: 'URL không hợp lệ.' };
-  }
-  if (parsed.protocol !== 'https:') {
-    return { ok: false, reason: 'Chỉ chấp nhận giao thức HTTPS.' };
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, reason: 'Không cho phép nhúng thông tin xác thực trong URL.' };
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal'
-  ) {
-    return { ok: false, reason: 'Bị chặn bởi SSRF Guard: host nội bộ hoặc metadata endpoint.' };
-  }
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
-    if (
-      a === 127 ||
-      a === 10 ||
-      a === 0 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    ) {
-      return { ok: false, reason: 'Bị chặn bởi SSRF Guard: địa chỉ IP riêng tư/loopback/metadata.' };
-    }
-  }
-  return { ok: true, url: parsed };
-}
+// Public HTTPS SSRF guards (sync structural + async DNS-resolved) imported from ./security.ts
 
 function appendExecutionLog(
   targetStore: HubStore,
@@ -239,6 +196,7 @@ function appendExecutionLog(
 function classifyBuildLog(rawLog: string): {
   category: FixErrorCategory;
   severity: RiskLevel;
+  rootCause: string;
   matchedSignals: string[];
   remediationPlan: string[];
   suggestedCommand: string | null;
@@ -247,13 +205,58 @@ function classifyBuildLog(rawLog: string): {
   const rules: Array<{
     category: FixErrorCategory;
     severity: RiskLevel;
+    rootCause: string;
     patterns: Array<{ label: string; regex: RegExp }>;
     plan: string[];
     command: string | null;
   }> = [
     {
+      category: 'SECURITY_ALERT',
+      severity: 'critical',
+      rootCause: 'Phát hiện tín hiệu rò rỉ khóa bí mật hoặc cảnh báo lỗ hổng bảo mật.',
+      patterns: [
+        { label: 'secret/token leak', regex: /secret|api[_-]?key.*detected|sk-[a-z0-9]{10,}|ghp_[a-z0-9]{10,}/i },
+        { label: 'SSRF / XSS / SQLi warning', regex: /ssrf|xss|sql injection|vulnerable/i },
+      ],
+      plan: [
+        'Dừng triển khai ngay nếu phát hiện rò rỉ khóa bí mật.',
+        'Thu hồi và xoay vòng key bị lộ trên nhà cung cấp dịch vụ.',
+        'Chuyển bí mật sang biến môi trường phía server và kiểm tra lại lịch sử commit.',
+      ],
+      command: 'npm audit --omit=dev',
+    },
+    {
+      category: 'AUTH_ERROR',
+      severity: 'high',
+      rootCause: 'Xác thực JWT/session hoặc phân quyền RBAC/RLS từ chối truy cập.',
+      patterns: [
+        { label: '401/403 auth failure', regex: /\b(401|403|unauthorized|forbidden|jwt expired|invalid token|rls)\b/i },
+      ],
+      plan: [
+        'Kiểm tra Bearer JWT hoặc session cookie và SUPABASE_ANON_KEY.',
+        'Kiểm tra app_metadata.role / allowed_projects và chính sách RLS trên Supabase.',
+        'Đảm bảo production không tin tưởng header x-tim-role từ client.',
+      ],
+      command: 'npm run test:reliability',
+    },
+    {
+      category: 'DATABASE_ERROR',
+      severity: 'critical',
+      rootCause: 'Kết nối cơ sở dữ liệu, migration hoặc xung đột phiên bản optimistic lock.',
+      patterns: [
+        { label: 'db/supabase/postgres failure', regex: /supabase|postgres|optimisticlock|version_conflict|pgrst|relation .* does not exist|database unavailable/i },
+      ],
+      plan: [
+        'Kiểm tra trạng thái /api/health/ready và kết nối Supabase PostgreSQL.',
+        'Xác nhận migration 0001_tim_tech_hub_schema.sql & 0002 đã chạy đầy đủ.',
+        'Nếu gặp HTTP 409 VERSION_CONFLICT, tải lại phiên bản mới nhất trước khi thử lại.',
+      ],
+      command: 'GET /api/health/ready',
+    },
+    {
       category: 'PEER_DEP_CONFLICT',
       severity: 'high',
+      rootCause: 'Xung đột phiên bản peer dependencies trong cây gói npm.',
       patterns: [
         { label: 'ERESOLVE', regex: /eresolve/i },
         { label: 'peer dependency conflict', regex: /peer\s+(dep|dependency)|unable to resolve dependency tree/i },
@@ -268,6 +271,7 @@ function classifyBuildLog(rawLog: string): {
     {
       category: 'MISSING_DEPENDENCY',
       severity: 'high',
+      rootCause: 'Thiếu gói phụ thuộc hoặc sai đường dẫn import (case-sensitive trên Linux).',
       patterns: [
         { label: 'Cannot find module', regex: /cannot find module|module not found/i },
         { label: 'command not found', regex: /vite:\s*not found|tsc:\s*not found|tsx:\s*not found/i },
@@ -282,6 +286,7 @@ function classifyBuildLog(rawLog: string): {
     {
       category: 'TS_ERROR',
       severity: 'medium',
+      rootCause: 'Lỗi kiểm tra kiểu dữ liệu tĩnh TypeScript.',
       patterns: [
         { label: 'TypeScript error TSxxxx', regex: /\berror\s+ts\d{4}:/i },
         { label: 'Type incompatibility', regex: /is not assignable to type|property .* does not exist on type/i },
@@ -294,22 +299,9 @@ function classifyBuildLog(rawLog: string): {
       command: 'npx tsc --noEmit',
     },
     {
-      category: 'SECURITY_ALERT',
-      severity: 'critical',
-      patterns: [
-        { label: 'secret/token leak', regex: /secret|api[_-]?key.*detected|sk-[a-z0-9]{10,}|ghp_[a-z0-9]{10,}/i },
-        { label: 'SSRF / XSS / SQLi warning', regex: /ssrf|xss|sql injection|vulnerable/i },
-      ],
-      plan: [
-        'Dừng triển khai ngay nếu phát hiện rò rỉ khóa bí mật.',
-        'Thu hồi và xoay vòng key bị lộ trên nhà cung cấp dịch vụ.',
-        'Chuyển bí mật sang biến môi trường phía server và kiểm tra lại lịch sử commit.',
-      ],
-      command: 'npm audit --omit=dev',
-    },
-    {
       category: 'ENV_MISSING',
       severity: 'high',
+      rootCause: 'Thiếu biến môi trường bắt buộc ở phạm vi Dev / Preview / Production.',
       patterns: [
         { label: 'missing env variable', regex: /missing.*(env|supabase_url|api_key|database_url)|env.*not set|undefined.*process\.env/i },
       ],
@@ -321,8 +313,92 @@ function classifyBuildLog(rawLog: string): {
       command: 'GET /api/smp05/env-checklist',
     },
     {
+      category: 'DEPLOY_FAILURE',
+      severity: 'high',
+      rootCause: 'Lỗi triển khai Vercel / serverless function hoặc runtime cấu hình.',
+      patterns: [
+        { label: 'vercel/deploy error', regex: /vercel|deployment failed|function_invocation_failed|serverless|build command .* exited/i },
+      ],
+      plan: [
+        'Kiểm tra Vercel build logs theo đúng commit SHA và nhánh preview.',
+        'Xác nhận vercel.json, Node.js 22 runtime và env vars phạm vi Preview/Production.',
+        'Chỉ merge sau khi Preview URL vượt qua kiểm thử smoke + health.',
+      ],
+      command: 'npm run build && npm run test',
+    },
+    {
+      category: 'API_ERROR',
+      severity: 'medium',
+      rootCause: 'Lỗi phản hồi HTTP 4xx/5xx từ API nội bộ hoặc dịch vụ tích hợp ngoài.',
+      patterns: [
+        { label: 'HTTP 5xx/429/timeout', regex: /\b(http\s*[45]\d{2}|bad gateway|service unavailable|rate limit|econnreset|fetch failed)\b/i },
+      ],
+      plan: [
+        'Kiểm tra trạng thái dịch vụ tại Service Connection Center.',
+        'Kiểm tra retry có giới hạn và timeout hợp lý; không lặp vô hạn.',
+        'Xác minh payload request/response và quota free-tier.',
+      ],
+      command: 'GET /api/adapters/status',
+    },
+    {
+      category: 'UI_DEFECT',
+      severity: 'low',
+      rootCause: 'Lỗi hiển thị, hydration, tràn khung mobile hoặc selector Playwright E2E.',
+      patterns: [
+        { label: 'UI/Playwright defect', regex: /hydration|layout shift|overflow|playwright|locator\.click|tobevisible|cannot read properties of (null|undefined)/i },
+      ],
+      plan: [
+        'Tái hiện lỗi trên cả viewport Desktop (1280x720) và Mobile (390x844).',
+        'Kiểm tra null-guard khi dữ liệu API rỗng hoặc đang tải.',
+        'Chạy lại kiểm thử E2E sau khi vá giao diện.',
+      ],
+      command: 'npm run test:e2e',
+    },
+    {
+      category: 'PERFORMANCE_DEGRADATION',
+      severity: 'medium',
+      rootCause: 'Độ trễ phản hồi cao, bundle quá lớn hoặc bộ nhớ vượt ngưỡng.',
+      patterns: [
+        { label: 'perf/oom/slow', regex: /slow query|high latency|bundle size|chunk larger than|heap out of memory|out of memory/i },
+      ],
+      plan: [
+        'Kiểm tra kích thước chunk sau vite build và tách lazy-load các view nặng.',
+        'Bổ sung index hoặc caching cho truy vấn lớn.',
+        'Đo lại độ trễ endpoint /api/health/ready sau tối ưu.',
+      ],
+      command: 'npm run build',
+    },
+    {
+      category: 'BUILD_TIMEOUT',
+      severity: 'medium',
+      rootCause: 'Quá trình build vượt thời gian cho phép.',
+      patterns: [
+        { label: 'timeout', regex: /timed out|timeout/i },
+      ],
+      plan: [
+        'Kiểm tra vòng lặp tải dữ liệu/plugin nặng khi Vite build.',
+        'Tách bundle lớn hoặc tăng bộ nhớ build nếu cần trong CI.',
+      ],
+      command: 'NODE_OPTIONS=--max-old-space-size=4096 npm run build',
+    },
+    {
+      category: 'BUILD_FAILURE',
+      severity: 'high',
+      rootCause: 'Lỗi đóng gói Vite/esbuild khi tạo bản build production.',
+      patterns: [
+        { label: 'build failed', regex: /build failed|rollup|esbuild|vite build|syntaxerror/i },
+      ],
+      plan: [
+        'Đọc dòng lỗi đầu tiên từ trình biên dịch Vite/esbuild.',
+        'Sửa cú pháp hoặc import hỏng trên branch riêng.',
+        'Chạy lại npm run lint && npm run build.',
+      ],
+      command: 'npm run lint && npm run build',
+    },
+    {
       category: 'ESLINT_ERROR',
       severity: 'low',
+      rootCause: 'Vi phạm quy tắc lint hoặc cú pháp mã nguồn.',
       patterns: [
         { label: 'eslint error', regex: /eslint|no-unused-vars|parsing error/i },
       ],
@@ -332,18 +408,6 @@ function classifyBuildLog(rawLog: string): {
       ],
       command: 'npm run lint',
     },
-    {
-      category: 'BUILD_TIMEOUT',
-      severity: 'medium',
-      patterns: [
-        { label: 'timeout/oom', regex: /timed out|timeout|out of memory|heap out of memory/i },
-      ],
-      plan: [
-        'Kiểm tra vòng lặp tải dữ liệu/plugin nặng khi Vite build.',
-        'Tách bundle lớn hoặc tăng bộ nhớ build nếu cần trong CI.',
-      ],
-      command: 'NODE_OPTIONS=--max-old-space-size=4096 npm run build',
-    },
   ];
 
   for (const rule of rules) {
@@ -352,6 +416,7 @@ function classifyBuildLog(rawLog: string): {
       return {
         category: rule.category,
         severity: rule.severity,
+        rootCause: rule.rootCause,
         matchedSignals: matched,
         remediationPlan: rule.plan,
         suggestedCommand: rule.command,
@@ -361,6 +426,7 @@ function classifyBuildLog(rawLog: string): {
   return {
     category: 'UNKNOWN',
     severity: 'medium',
+    rootCause: 'Chưa khớp mẫu lỗi chuẩn — cần kiểm tra log gốc đã lọc secret.',
     matchedSignals: ['Không khớp mẫu lỗi chuẩn'],
     remediationPlan: [
       'Gửi log đầy đủ (đã lọc bỏ secret) vào AI Review thủ công hoặc kiểm tra trên GitHub Actions.',
@@ -373,17 +439,27 @@ function classifyBuildLog(rawLog: string): {
 
 function buildRuntimeMetadata() {
   const storage = storageAdapter.getRuntimeInfo();
+  const appMode = getAppMode();
+  const authMode = getAuthMode();
+  const dbReady = storage.dbReady;
+  const dbHealthy = storage.dbHealthy;
+  const dbInitialized = storage.dbInitialized;
   return {
-    appMode: getAppMode(),
-    authMode: getAuthMode(),
+    appMode,
+    authMode,
     persistenceMode: storage.persistenceMode,
     persistenceLabel: storage.label,
     isEphemeral: storage.isEphemeral,
     isVercel: storage.isVercel,
-    dbReady: storage.dbReady,
+    dbReady,
+    dbHealthy,
+    dbInitialized,
     storeVersion: storage.currentVersion,
+    lastHealthCheckAt: storage.lastHealthCheckAt,
+    lastDbError: storage.lastError,
     externalMutationsDisabled: !areExternalMutationsAllowed(),
     schemaVersion: SCHEMA_VERSION,
+    productionFailClosed: appMode === 'production' && (!dbReady || !dbHealthy),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
     anthropicConfigured: Boolean(process.env.ANTHROPIC_API_KEY),
@@ -471,10 +547,6 @@ function normalizeLoadedStore(parsed: Partial<HubStore>): HubStore {
   return merged;
 }
 
-let lastKnownVersion = 1;
-let dbInitialized = false;
-let dbHealthy = true;
-
 function loadStoreSyncFallback(): HubStore {
   return createSeedStore();
 }
@@ -488,25 +560,15 @@ function parseExpectedVersion(req: Request): number | undefined {
   return Number.isInteger(num) && num >= 0 ? num : undefined;
 }
 
-function saveStore(store: HubStore): void {
-  // Persists asynchronously via unified StorageAdapter with optimistic lock tracking.
-  // Critical routes use await persistOrRespond() to guarantee durability before HTTP 2xx.
-  const expected = lastKnownVersion;
-  storageAdapter
-    .save(store, expected)
-    .then((res) => {
-      lastKnownVersion = res.version;
-      dbHealthy = true;
-    })
-    .catch((err) => {
-      if (err instanceof OptimisticLockError) {
-        console.warn('[storage] Optimistic lock conflict:', err.message);
-      } else {
-        dbHealthy = false;
-        console.error('[storage] Async persist error:', err instanceof Error ? err.message : err);
-      }
-    });
+function parseIdempotencyKey(req: Request): string | null {
+  const raw = req.headers['idempotency-key'] ?? req.headers['x-idempotency-key'];
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().slice(0, 128);
+  return key.length >= 4 ? key : null;
 }
+
+// Legacy fire-and-forget saveStore() removed in V3.2.0.
+// All mutations MUST await persistOrRespond() inside the serialized transaction path.
 
 function getActor(req: Request): { actor: string; role: RoleId } {
   const resolved = getVerifiedActor(req);
@@ -551,29 +613,41 @@ export function createApp() {
 
   let store = loadStoreSyncFallback();
   let initPromise: Promise<void> | null = null;
+  const mutationMutex = new AsyncMutationMutex();
+  const idempotencyCache = new IdempotencyCache(500, 5 * 60_000);
+
+  const getCurrentVersion = () => storageAdapter.getRuntimeInfo().currentVersion;
 
   const ensureInitialized = async () => {
-    if (dbInitialized) return;
+    const info = storageAdapter.getRuntimeInfo();
+    if (info.dbInitialized && info.dbHealthy) return;
     if (!initPromise) {
       initPromise = (async () => {
-        const result = await storageAdapter.init();
-        if (!result.ready) {
-          dbHealthy = false;
-          dbInitialized = false;
+        try {
+          const result = await storageAdapter.init();
+          if (!result.ready) {
+            return;
+          }
+          if (result.store && Array.isArray(result.store.projects) && Array.isArray(result.store.services)) {
+            store = normalizeLoadedStore(result.store);
+          } else {
+            // Only seed when storage was verified empty (never overwrite existing DB data)
+            if (getAppMode() === 'production') {
+              // In production, seed ONLY on a genuinely empty database row (version === 0)
+              const freshSeed = createSeedStore();
+              await storageAdapter.save(freshSeed, 0);
+              store = freshSeed;
+            } else {
+              const freshSeed = createSeedStore();
+              await storageAdapter.save(freshSeed, result.version);
+              store = freshSeed;
+            }
+          }
+        } catch (err) {
+          console.error('[storage] Cold-start init error:', redactErrorMessage(err));
+        } finally {
           initPromise = null;
-          return;
         }
-        dbHealthy = true;
-        if (result.store && Array.isArray(result.store.projects) && Array.isArray(result.store.services)) {
-          store = normalizeLoadedStore(result.store);
-          lastKnownVersion = result.version || 1;
-        } else {
-          // Only seed when remote/local storage was verified empty (never overwrite existing DB data)
-          store = createSeedStore();
-          const saved = await storageAdapter.save(store, result.version);
-          lastKnownVersion = saved.version;
-        }
-        dbInitialized = true;
       })();
     }
     await initPromise;
@@ -586,21 +660,69 @@ export function createApp() {
   app.use('/api', apiRateLimitMiddleware);
   app.use('/api', attachVerifiedActor);
 
-  // Minimal public health endpoint (unauthenticated callers in Production see minimal payload only)
-  app.get('/api/health', async (req: Request, res: Response) => {
-    await ensureInitialized();
+  // Liveness probe — reports process responsiveness only
+  app.get('/api/health/live', (_req: Request, res: Response) => {
+    res.status(200).json({
+      ok: true,
+      status: 'alive',
+      version: SCHEMA_VERSION,
+      uptimeSec: Math.floor((Date.now() - SERVER_STARTED_AT) / 1000),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Readiness probe — actively probes storage to recover automatically after transient outages
+  app.get('/api/health/ready', async (req: Request, res: Response) => {
+    const probe = await storageAdapter.probeHealth(false);
+    if (probe.healthy && !storageAdapter.getRuntimeInfo().dbInitialized) {
+      await ensureInitialized();
+    }
+    const runtime = buildRuntimeMetadata();
+    const ready = runtime.dbReady && runtime.dbHealthy;
     const actor = getVerifiedActor(req);
     if (actor.authMode === 'supabase_jwt' && !actor.authenticated) {
-      res.status(dbHealthy ? 200 : 503).json({
-        ok: dbHealthy,
-        status: dbHealthy ? 'ok' : 'unavailable',
+      res.status(ready ? 200 : 503).json({
+        ok: ready,
+        status: ready ? 'ready' : 'unavailable',
+        dbReady: runtime.dbReady,
+        dbHealthy: runtime.dbHealthy,
+        dbInitialized: runtime.dbInitialized,
         version: SCHEMA_VERSION,
       });
       return;
     }
+    res.status(ready ? 200 : 503).json({
+      ok: ready,
+      status: ready ? 'ready' : 'unavailable',
+      ...runtime,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Unified health endpoint (minimal payload for unauthenticated production callers)
+  app.get('/api/health', async (req: Request, res: Response) => {
+    await ensureInitialized();
+    const info = storageAdapter.getRuntimeInfo();
+    if (!info.dbHealthy) {
+      const recovered = await storageAdapter.probeHealth(false);
+      if (recovered.healthy) {
+        await ensureInitialized();
+      }
+    }
     const runtime = buildRuntimeMetadata();
-    res.status(getAppMode() === 'production' && !dbHealthy ? 503 : 200).json({
-      ok: dbHealthy,
+    const healthy = runtime.dbReady && runtime.dbHealthy;
+    const actor = getVerifiedActor(req);
+    if (actor.authMode === 'supabase_jwt' && !actor.authenticated) {
+      res.status(healthy ? 200 : 503).json({
+        ok: healthy,
+        status: healthy ? 'ok' : 'unavailable',
+        version: SCHEMA_VERSION,
+      });
+      return;
+    }
+    res.status(getAppMode() === 'production' && !healthy ? 503 : healthy ? 200 : 503).json({
+      ok: healthy,
+      status: healthy ? 'ok' : 'unavailable',
       mode: store.meta.mode,
       projectsCount: store.projects.filter((p) => !p.isDeleted).length,
       servicesCount: store.services.length,
@@ -616,93 +738,128 @@ export function createApp() {
       if (fresh.store && Array.isArray(fresh.store.projects) && Array.isArray(fresh.store.services)) {
         store = normalizeLoadedStore(fresh.store);
       }
-      lastKnownVersion = fresh.version;
-    } catch {
-      // Keep last known store snapshot if reload fails
+    } catch (err) {
+      console.warn('[storage] Reload latest failed:', redactErrorMessage(err));
     }
   };
 
+  /**
+   * Serialized, rollback-safe, optimistic-lock-enforced persistence commit.
+   * Returns `true` ONLY after durable persistence is confirmed.
+   * On version conflict -> restores previousSnapshot, reloads committed store, returns HTTP 409.
+   * On DB outage -> restores previousSnapshot, returns HTTP 503.
+   */
   const persistOrRespond = async (
     req: Request,
     res: Response,
     previousSnapshot: HubStore
   ): Promise<boolean> => {
-    const expectedHeader = parseExpectedVersion(req);
-    const expectedVersion = expectedHeader !== undefined ? expectedHeader : lastKnownVersion;
+    return mutationMutex.runExclusive(async () => {
+      const currentVersion = getCurrentVersion();
+      const expectedHeader = parseExpectedVersion(req);
+      const expectedVersion = expectedHeader !== undefined ? expectedHeader : currentVersion;
 
-    if (expectedHeader !== undefined && expectedHeader !== lastKnownVersion) {
-      store = previousSnapshot;
-      await reloadLatestStore();
-      res.status(409).json({
-        error: `Xung đột phiên bản dữ liệu (kỳ vọng v${expectedHeader}, hiện tại v${lastKnownVersion}). Vui lòng tải lại trạng thái mới nhất.`,
-        code: 'VERSION_CONFLICT',
-        expectedVersion: expectedHeader,
-        currentVersion: lastKnownVersion,
-      });
-      return false;
-    }
-
-    try {
-      const saved = await storageAdapter.save(store, expectedVersion);
-      lastKnownVersion = saved.version;
-      dbHealthy = true;
-      res.setHeader('x-store-version', String(saved.version));
-      res.setHeader('ETag', `"${saved.version}"`);
-      return true;
-    } catch (err) {
-      store = previousSnapshot;
-      if (err instanceof OptimisticLockError) {
+      if (expectedHeader !== undefined && expectedHeader !== currentVersion) {
+        store = structuredClone(previousSnapshot);
         await reloadLatestStore();
+        const latestVer = getCurrentVersion();
         res.status(409).json({
-          error: `Xung đột phiên bản dữ liệu khi ghi (kỳ vọng v${expectedVersion}, hiện tại v${lastKnownVersion}). Dữ liệu không bị ghi đè.`,
+          error: `Xung đột phiên bản dữ liệu (kỳ vọng v${expectedHeader}, hiện tại v${latestVer}). Vui lòng tải lại trạng thái mới nhất.`,
           code: 'VERSION_CONFLICT',
-          expectedVersion,
-          currentVersion: lastKnownVersion,
+          expectedVersion: expectedHeader,
+          currentVersion: latestVer,
         });
         return false;
       }
-      dbHealthy = false;
-      console.error('[storage] Persist error:', err instanceof Error ? err.message : err);
-      res.status(503).json({
-        error: 'Không thể lưu dữ liệu xuống cơ sở dữ liệu. Thay đổi đã được hoàn tác (fail-closed).',
-        code: 'PERSISTENCE_UNAVAILABLE',
-      });
-      return false;
-    }
+
+      try {
+        const saved = await storageAdapter.save(store, expectedVersion);
+        res.setHeader('x-store-version', String(saved.version));
+        res.setHeader('ETag', `"${saved.version}"`);
+        const idemKey = parseIdempotencyKey(req);
+        if (idemKey) {
+          idempotencyCache.set(`${req.method}:${req.path}:${idemKey}`, {
+            status: 200,
+            body: null,
+            version: saved.version,
+          });
+        }
+        return true;
+      } catch (err) {
+        store = structuredClone(previousSnapshot);
+        if (err instanceof OptimisticLockError) {
+          await reloadLatestStore();
+          const latestVer = getCurrentVersion();
+          res.status(409).json({
+            error: `Xung đột phiên bản dữ liệu khi ghi (kỳ vọng v${expectedVersion}, hiện tại v${latestVer}). Dữ liệu không bị ghi đè.`,
+            code: 'VERSION_CONFLICT',
+            expectedVersion,
+            currentVersion: latestVer,
+          });
+          return false;
+        }
+        const safeErr = err instanceof DatabaseUnavailableError ? err.message : redactErrorMessage(err);
+        console.error('[storage] Persist error (rolled back):', safeErr);
+        res.status(503).json({
+          error: 'Không thể lưu dữ liệu xuống cơ sở dữ liệu. Thay đổi đã được hoàn tác (fail-closed).',
+          code: 'PERSISTENCE_UNAVAILABLE',
+        });
+        return false;
+      }
+    });
   };
 
-  // Fail closed in Production if database is unavailable and reject stale optimistic lock headers on mutations
+  // Fail closed in Production if database is unavailable, reject stale optimistic lock headers,
+  // and capture a pre-mutation snapshot for automatic rollback on every mutating route.
   app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
-    await ensureInitialized();
-    if (req.path === '/health') {
+    if (req.path === '/health' || req.path === '/health/live' || req.path === '/health/ready') {
       next();
       return;
     }
-    if (getAppMode() === 'production' && !dbHealthy) {
+    await ensureInitialized();
+    const info = storageAdapter.getRuntimeInfo();
+    if (!info.dbHealthy) {
+      const recovered = await storageAdapter.probeHealth(false);
+      if (recovered.healthy) {
+        await ensureInitialized();
+      }
+    }
+    const runtime = storageAdapter.getRuntimeInfo();
+    if (getAppMode() === 'production' && (!runtime.dbReady || !runtime.dbHealthy)) {
       res.status(503).json({
         error: 'Cơ sở dữ liệu Production không khả dụng. Hệ thống từ chối xử lý để đảm bảo an toàn (fail-closed).',
+        code: 'DATABASE_UNAVAILABLE',
+        persistenceMode: runtime.persistenceMode,
       });
       return;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
       const expectedHeader = parseExpectedVersion(req);
-      if (expectedHeader !== undefined && expectedHeader !== lastKnownVersion) {
+      const currentVersion = getCurrentVersion();
+      if (expectedHeader !== undefined && expectedHeader !== currentVersion) {
         await reloadLatestStore();
+        const latestVer = getCurrentVersion();
         res.status(409).json({
-          error: `Xung đột phiên bản dữ liệu (kỳ vọng v${expectedHeader}, hiện tại v${lastKnownVersion}). Dữ liệu không bị ghi đè.`,
+          error: `Xung đột phiên bản dữ liệu (kỳ vọng v${expectedHeader}, hiện tại v${latestVer}). Dữ liệu không bị ghi đè.`,
           code: 'VERSION_CONFLICT',
           expectedVersion: expectedHeader,
-          currentVersion: lastKnownVersion,
+          currentVersion: latestVer,
         });
         return;
       }
+      // Capture clean pre-mutation snapshot for transactional rollback
+      res.locals.__previousSnapshot = structuredClone(store);
     }
     next();
   });
 
-  // Explicit runtime capabilities endpoint (protected in Production)
+  // Explicit unified runtime capabilities endpoint (protected in Production)
   app.get('/api/runtime', (_req: Request, res: Response) => {
-    res.json(buildRuntimeMetadata());
+    res.json({
+      ...buildRuntimeMetadata(),
+      uptimeSec: Math.floor((Date.now() - SERVER_STARTED_AT) / 1000),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   // SMP03 Canonical Durable Workflow states
@@ -793,7 +950,7 @@ export function createApp() {
     const actor = getVerifiedActor(req);
     const sanitized = sanitizeStoreForClient(store);
     const scoped = filterStoreByProjectScope(sanitized, actor);
-    res.setHeader('x-store-version', String(lastKnownVersion));
+    res.setHeader('x-store-version', String(getCurrentVersion()));
     res.json(scoped);
   });
 
@@ -953,7 +1110,7 @@ export function createApp() {
   });
 
   // Update project
-  app.put('/api/projects/:id', (req: Request, res: Response) => {
+  app.put('/api/projects/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền chỉnh sửa dự án.` });
@@ -1018,12 +1175,12 @@ export function createApp() {
       severity: patch.status === 'PRODUCTION' ? 'warning' : 'info',
     });
 
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(updated);
   });
 
   // Duplicate project
-  app.post('/api/projects/:id/duplicate', (req: Request, res: Response) => {
+  app.post('/api/projects/:id/duplicate', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền nhân bản dự án.` });
@@ -1074,12 +1231,12 @@ export function createApp() {
       severity: 'info',
     });
 
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(copy);
   });
 
   // Soft delete -> Recycle Bin
-  app.post('/api/projects/:id/soft-delete', (req: Request, res: Response) => {
+  app.post('/api/projects/:id/soft-delete', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền xóa dự án.` });
@@ -1108,12 +1265,12 @@ export function createApp() {
       severity: 'warning',
     });
 
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(project);
   });
 
   // Restore from Recycle Bin
-  app.post('/api/projects/:id/restore', (req: Request, res: Response) => {
+  app.post('/api/projects/:id/restore', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền khôi phục dự án.` });
@@ -1141,12 +1298,12 @@ export function createApp() {
       severity: 'info',
     });
 
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(project);
   });
 
   // Permanent internal delete (Owner only + explicit confirm flag)
-  app.delete('/api/projects/:id', (req: Request, res: Response) => {
+  app.delete('/api/projects/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const roleDef = store.roles.find((r) => r.id === role);
     if (!roleDef?.canDeletePermanently) {
@@ -1181,12 +1338,12 @@ export function createApp() {
       severity: 'critical',
     });
 
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ ok: true, id: removed.id });
   });
 
   // Bulk project actions
-  app.post('/api/projects/bulk', (req: Request, res: Response) => {
+  app.post('/api/projects/bulk', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền thực hiện thao tác hàng loạt.` });
@@ -1245,12 +1402,12 @@ export function createApp() {
       severity: action === 'soft_delete' ? 'warning' : 'info',
     });
 
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ ok: true, count });
   });
 
   // Import CSV/JSON projects with duplicate detection
-  app.post('/api/projects/import', (req: Request, res: Response) => {
+  app.post('/api/projects/import', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền nhập dữ liệu dự án.` });
@@ -1344,12 +1501,12 @@ export function createApp() {
       severity: 'info',
     });
 
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ createdCount: created.length, skippedDuplicates: skipped });
   });
 
   // Relationships
-  app.post('/api/relationships', (req: Request, res: Response) => {
+  app.post('/api/relationships', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền sửa sơ đồ quan hệ.` });
@@ -1380,11 +1537,11 @@ export function createApp() {
       detail: `Thêm quan hệ ${rel.type} giữa ${rel.sourceId} và ${rel.targetId}.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(rel);
   });
 
-  app.delete('/api/relationships/:id', (req: Request, res: Response) => {
+  app.delete('/api/relationships/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền xóa liên kết.` });
@@ -1401,12 +1558,12 @@ export function createApp() {
       detail: 'Gỡ liên kết giữa hai dự án.',
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ ok: true });
   });
 
   // Service Adapter actions (honest — never fakes external OAuth connection!)
-  app.post('/api/services/:id/action', (req: Request, res: Response) => {
+  app.post('/api/services/:id/action', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const service = store.services.find((s) => s.id === req.params.id);
     if (!service) {
@@ -1455,12 +1612,12 @@ export function createApp() {
       severity: 'info',
     });
 
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ service, connected, message, simulated: service.id !== 'gemini' });
   });
 
   // Environment variable registry (blocks plaintext secrets!)
-  app.post('/api/env-vars', (req: Request, res: Response) => {
+  app.post('/api/env-vars', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const roleDef = store.roles.find((r) => r.id === role);
     if (!roleDef?.canManageSecretsMeta && role !== 'developer') {
@@ -1506,11 +1663,11 @@ export function createApp() {
       detail: `Đăng ký tham chiếu biến ${entry.key} (${entry.environment}) — không lưu giá trị plaintext.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(entry);
   });
 
-  app.put('/api/env-vars/:id', (req: Request, res: Response) => {
+  app.put('/api/env-vars/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const roleDef = store.roles.find((r) => r.id === role);
     if (!roleDef?.canManageSecretsMeta && role !== 'developer') {
@@ -1541,11 +1698,11 @@ export function createApp() {
       detail: `Cập nhật trạng thái tham chiếu biến ${item.key} -> ${item.status}.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(item);
   });
 
-  app.delete('/api/env-vars/:id', (req: Request, res: Response) => {
+  app.delete('/api/env-vars/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const roleDef = store.roles.find((r) => r.id === role);
     if (!roleDef?.canManageSecretsMeta) {
@@ -1568,12 +1725,12 @@ export function createApp() {
       detail: `Gỡ đăng ký metadata biến ${removed.key}.`,
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ ok: true });
   });
 
   // Approvals
-  app.post('/api/approvals', (req: Request, res: Response) => {
+  app.post('/api/approvals', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const body = req.body as Partial<ApprovalRequest>;
     if (!body.title || !body.projectId) {
@@ -1609,11 +1766,11 @@ export function createApp() {
       severity: approval.riskLevel === 'critical' ? 'critical' : 'warning',
       simulated: true,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(approval);
   });
 
-  app.post('/api/approvals/:id/decide', (req: Request, res: Response) => {
+  app.post('/api/approvals/:id/decide', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const roleDef = store.roles.find((r) => r.id === role);
     if (!roleDef?.canApproveProd) {
@@ -1642,12 +1799,12 @@ export function createApp() {
       severity: decision === 'approved' ? 'warning' : 'info',
       simulated: true,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(apr);
   });
 
   // Testing Center (Simulated checks clearly labeled)
-  app.post('/api/tests/run', (req: Request, res: Response) => {
+  app.post('/api/tests/run', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const { projectId, category } = req.body as { projectId: string; category: TestCategory };
     const project = store.projects.find((p) => p.id === projectId);
@@ -1705,12 +1862,12 @@ export function createApp() {
       severity: status === 'failed' ? 'warning' : 'info',
       simulated: true,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(run);
   });
 
   // Prompts & Docs Hub
-  app.post('/api/prompts', (req: Request, res: Response) => {
+  app.post('/api/prompts', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền thêm tài liệu/prompt.` });
@@ -1749,11 +1906,11 @@ export function createApp() {
       detail: `Lưu ${doc.kind} phiên bản ${doc.version}.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(doc);
   });
 
-  app.delete('/api/prompts/:id', (req: Request, res: Response) => {
+  app.delete('/api/prompts/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền xóa tài liệu.` });
@@ -1775,12 +1932,12 @@ export function createApp() {
       detail: 'Xóa tài liệu/prompt khỏi thư viện.',
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ ok: true });
   });
 
   // Setup Wizard Acceptance Report
-  app.post('/api/wizard/accept', (req: Request, res: Response) => {
+  app.post('/api/wizard/accept', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const body = req.body as Omit<SetupAcceptanceReport, 'id' | 'createdAt' | 'createdBy'>;
     const report: SetupAcceptanceReport = {
@@ -1807,7 +1964,7 @@ export function createApp() {
       severity: 'info',
       simulated: true,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(report);
   });
 
@@ -1901,7 +2058,7 @@ export function createApp() {
         detail: `Hoàn tất tác vụ AI (${task.type}) bằng gemini-helium trên metadata chỉ đọc.`,
         severity: 'info',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(201).json(task);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Lỗi gọi Gemini API phía máy chủ.';
@@ -1919,7 +2076,7 @@ export function createApp() {
         detail: `Tác vụ AI lỗi: ${message}`,
         severity: 'warning',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(502).json({ error: message, task });
     }
   });
@@ -1927,7 +2084,7 @@ export function createApp() {
   // --- TH37-TH45: IDENTITY, AUTH & SECURITY MANAGEMENT ---
 
   // One-time secure Master Admin Owner Bootstrap (NO hardcoded email auto-grant)
-  app.post('/api/identity/claim', (req: Request, res: Response) => {
+  app.post('/api/identity/claim', async (req: Request, res: Response) => {
     if (store.ownerIdentity.initialized) {
       res.status(409).json({
         error: 'Chủ sở hữu (Master Admin) đã được khởi tạo trước đó. Hãy dùng chức năng đổi email có xác thực mật khẩu.',
@@ -1983,14 +2140,14 @@ export function createApp() {
       detail: `Khởi tạo quyền Super Administrator cho ${email} thông qua quy trình xác lập một lần an toàn.`,
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({
       ownerIdentity: { ...store.ownerIdentity, passcodeHash: null, passcodeSalt: null },
     });
   });
 
   // Change Admin Email inside Settings (requires current passcode verification!)
-  app.post('/api/identity/change-email', (req: Request, res: Response) => {
+  app.post('/api/identity/change-email', async (req: Request, res: Response) => {
     const { role } = getActor(req);
     if (role !== 'owner') {
       res.status(403).json({ error: 'Chỉ Chủ sở hữu (Owner) mới được thay đổi email quản trị.' });
@@ -2018,7 +2175,7 @@ export function createApp() {
         detail: 'Chặn yêu cầu đổi email quản trị do sai mật khẩu xác thực.',
         severity: 'critical',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(401).json({ error: 'Mật khẩu xác thực không đúng.' });
       return;
     }
@@ -2048,14 +2205,14 @@ export function createApp() {
       detail: `Đổi email quản trị từ ${oldEmail} sang ${newEmail} (yêu cầu xác minh lại).`,
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({
       ownerIdentity: { ...store.ownerIdentity, passcodeHash: null, passcodeSalt: null },
     });
   });
 
   // Update MFA / OAuth enrollment readiness status (never stores TOTP seeds or OTP codes!)
-  app.post('/api/identity/mfa-status', (req: Request, res: Response) => {
+  app.post('/api/identity/mfa-status', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner') {
       res.status(403).json({ error: 'Chỉ Chủ sở hữu mới được cập nhật trạng thái xác thực.' });
@@ -2079,14 +2236,14 @@ export function createApp() {
       detail: 'Cập nhật trạng thái sẵn sàng xác thực (không lưu TOTP seed, OTP hay mã khôi phục).',
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({
       ownerIdentity: { ...store.ownerIdentity, passcodeHash: null, passcodeSalt: null },
     });
   });
 
   // Sessions & Trusted Devices
-  app.post('/api/sessions/:id/toggle-trust', (req: Request, res: Response) => {
+  app.post('/api/sessions/:id/toggle-trust', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner' && role !== 'administrator') {
       res.status(403).json({ error: 'Không có quyền quản lý thiết bị tin cậy.' });
@@ -2108,11 +2265,11 @@ export function createApp() {
       detail: `Cập nhật thiết bị tin cậy: ${s.trusted ? 'Tin cậy' : 'Bỏ tin cậy'}.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(s);
   });
 
-  app.post('/api/sessions/:id/revoke', (req: Request, res: Response) => {
+  app.post('/api/sessions/:id/revoke', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner' && role !== 'administrator') {
       res.status(403).json({ error: 'Không có quyền thu hồi phiên.' });
@@ -2135,11 +2292,11 @@ export function createApp() {
       detail: 'Đã thu hồi phiên đăng nhập.',
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(s);
   });
 
-  app.post('/api/sessions/revoke-others', (req: Request, res: Response) => {
+  app.post('/api/sessions/revoke-others', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner' && role !== 'administrator') {
       res.status(403).json({ error: 'Không có quyền thu hồi phiên.' });
@@ -2163,11 +2320,11 @@ export function createApp() {
       detail: `Thu hồi toàn bộ ${count} phiên ngoài phiên hiện tại.`,
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ ok: true, count });
   });
 
-  app.post('/api/security-alerts/:id/ack', (req: Request, res: Response) => {
+  app.post('/api/security-alerts/:id/ack', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const alert = store.securityAlerts.find((a) => a.id === req.params.id);
     if (!alert) {
@@ -2185,12 +2342,12 @@ export function createApp() {
       detail: 'Đã xác nhận đã đọc cảnh báo bảo mật.',
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(alert);
   });
 
   // Centralized Service Account Profiles CRUD + Token Rotation (no plaintext secrets!)
-  app.post('/api/service-accounts', (req: Request, res: Response) => {
+  app.post('/api/service-accounts', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner' && role !== 'administrator') {
       res.status(403).json({ error: 'Chỉ Chủ sở hữu hoặc Quản trị viên mới được thêm hồ sơ tài khoản dịch vụ.' });
@@ -2238,11 +2395,11 @@ export function createApp() {
       detail: `Tạo hồ sơ tài khoản dịch vụ ${serviceId} (trạng thái chưa kết nối).`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(profile);
   });
 
-  app.post('/api/service-accounts/:id/action', (req: Request, res: Response) => {
+  app.post('/api/service-accounts/:id/action', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const acc = store.serviceAccounts.find((a) => a.id === req.params.id);
     if (!acc) {
@@ -2304,11 +2461,11 @@ export function createApp() {
       detail: message,
       severity: action === 'rotate_token' ? 'warning' : 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ account: acc, message });
   });
 
-  app.delete('/api/service-accounts/:id', (req: Request, res: Response) => {
+  app.delete('/api/service-accounts/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner' && role !== 'administrator') {
       res.status(403).json({ error: 'Không có quyền xóa hồ sơ tài khoản dịch vụ.' });
@@ -2330,14 +2487,14 @@ export function createApp() {
       detail: 'Xóa hồ sơ nội bộ (không xóa tài khoản bên ngoài).',
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ ok: true });
   });
 
   // --- TH46-TH60: AI AUTO CONFIGURATION & AUTOMATION ENGINE ---
 
   // Human Authentication Checkpoints
-  app.post('/api/checkpoints/:id/resolve', (req: Request, res: Response) => {
+  app.post('/api/checkpoints/:id/resolve', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner' && role !== 'administrator') {
       res.status(403).json({ error: 'Chỉ Chủ sở hữu/Quản trị viên mới được xác nhận Checkpoint.' });
@@ -2372,11 +2529,11 @@ export function createApp() {
           : 'Chủ sở hữu hủy tác vụ chờ xác thực.',
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(cp);
   });
 
-  app.post('/api/checkpoints', (req: Request, res: Response) => {
+  app.post('/api/checkpoints', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const body = req.body as Partial<HumanCheckpoint>;
     const url = String(body.officialProviderUrl || 'https://github.com').trim();
@@ -2408,12 +2565,12 @@ export function createApp() {
       detail: `Tạo checkpoint (${cp.reason}) tạm dừng tự động hóa.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(cp);
   });
 
   // Safe Service Configuration Discovery (redacts any secret values!)
-  app.post('/api/auto-config/discover', (req: Request, res: Response) => {
+  app.post('/api/auto-config/discover', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const projectId = req.body?.projectId ? String(req.body.projectId) : null;
     const sourceLabel = String(req.body?.sourceLabel || 'Pasted config snippet').trim();
@@ -2509,12 +2666,12 @@ export function createApp() {
       detail: `Phát hiện ${detectedServices.length} dịch vụ, ${requiredEnvKeys.length} tên biến (đã ẩn ${secretsRedacted} giá trị nhạy cảm).`,
       severity: secretsRedacted > 0 ? 'warning' : 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(discovery);
   });
 
   // Cross-Service Sync (Dry-run & Owner-approved simulation)
-  app.post('/api/sync-pipelines/:id/action', (req: Request, res: Response) => {
+  app.post('/api/sync-pipelines/:id/action', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const pipeline = store.syncPipelines.find((s) => s.id === req.params.id);
     if (!pipeline) {
@@ -2548,12 +2705,12 @@ export function createApp() {
       severity: 'info',
       simulated: true,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(pipeline);
   });
 
   // Batch Configuration Engine
-  app.post('/api/batch-jobs', (req: Request, res: Response) => {
+  app.post('/api/batch-jobs', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner' && role !== 'administrator' && role !== 'developer') {
       res.status(403).json({ error: 'Không có quyền lập kế hoạch cấu hình theo đợt.' });
@@ -2618,11 +2775,11 @@ export function createApp() {
       severity: !uniqueSecretPerProject ? 'warning' : 'info',
       simulated: true,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(job);
   });
 
-  app.post('/api/batch-jobs/:id/action', (req: Request, res: Response) => {
+  app.post('/api/batch-jobs/:id/action', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const job = store.batchJobs.find((j) => j.id === req.params.id);
     if (!job) {
@@ -2658,7 +2815,7 @@ export function createApp() {
       severity: action === 'rollback' ? 'warning' : 'info',
       simulated: true,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(job);
   });
 
@@ -2824,7 +2981,7 @@ export function createApp() {
         detail: `Sinh blueprint ${blueprint.code} bằng gemini-helium và tạo yêu cầu GATE 01.`,
         severity: 'info',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(201).json({ blueprint, gate });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Lỗi phân tích One Command qua Gemini API.';
@@ -2838,13 +2995,13 @@ export function createApp() {
         detail: message,
         severity: 'warning',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(502).json({ error: message });
     }
   });
 
   // Promote blueprint into a real Project 360 + initial SMP01 + workflow
-  app.post('/api/factory/blueprints/:id/promote', (req: Request, res: Response) => {
+  app.post('/api/factory/blueprints/:id/promote', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền tạo dự án từ blueprint.` });
@@ -3016,12 +3173,12 @@ export function createApp() {
       detail: `Chuyển Blueprint ${bp.code} thành Project 360 (rev 1 · ${revisionHash}); GATE 01 giữ trạng thái "${linkedGate.status}" chờ Owner duyệt.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json({ project, prompt: smp, workflow: wf, gate: linkedGate });
   });
 
   // TH67-69: Multi-Agent Control Center
-  app.put('/api/factory/agents/:id', (req: Request, res: Response) => {
+  app.put('/api/factory/agents/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền điều chỉnh agent.` });
@@ -3052,12 +3209,12 @@ export function createApp() {
       detail: `Cập nhật ${agent.name}: enabled=${agent.enabled}, budget=$${agent.budgetUsd}.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(agent);
   });
 
   // TH70-72: Per-Project AI Knowledge Base (secret-guarded)
-  app.post('/api/factory/knowledge', (req: Request, res: Response) => {
+  app.post('/api/factory/knowledge', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền thêm vào Knowledge Base.` });
@@ -3097,11 +3254,11 @@ export function createApp() {
       detail: `Lưu mục "${entry.kind}" vào AI Knowledge Base (đã qua bộ lọc bí mật).`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(entry);
   });
 
-  app.delete('/api/factory/knowledge/:id', (req: Request, res: Response) => {
+  app.delete('/api/factory/knowledge/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền xóa mục Knowledge Base.` });
@@ -3123,7 +3280,7 @@ export function createApp() {
       detail: 'Gỡ mục khỏi AI Knowledge Base.',
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ ok: true });
   });
 
@@ -3201,7 +3358,7 @@ export function createApp() {
         detail: `Sinh ${versionTag} bằng gemini-helium từ Project 360 + Knowledge Base.`,
         severity: 'info',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(201).json(pv);
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Lỗi gọi Gemini Prompt Engine.' });
@@ -3209,7 +3366,7 @@ export function createApp() {
   });
 
   // TH75-78: AI Dev Gateway honest status check
-  app.post('/api/factory/dev-gateways/:id/test', (req: Request, res: Response) => {
+  app.post('/api/factory/dev-gateways/:id/test', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const gw = store.devGateways.find((g) => g.id === req.params.id);
     if (!gw) {
@@ -3253,12 +3410,12 @@ export function createApp() {
       detail: gw.lastCheckMessage || '',
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(gw);
   });
 
   // TH81-83: Bounded AI Auto Iteration Engine (NEVER infinite!)
-  app.post('/api/factory/iterations/:id/step', (req: Request, res: Response) => {
+  app.post('/api/factory/iterations/:id/step', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy vòng lặp cải tiến.` });
@@ -3273,7 +3430,7 @@ export function createApp() {
       run.status = 'paused';
       run.stopReason = 'Tạm dừng theo yêu cầu TIM.';
       run.updatedAt = new Date().toISOString();
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.json(run);
       return;
     }
@@ -3281,7 +3438,7 @@ export function createApp() {
       run.status = 'stopped_max_rounds';
       run.stopReason = `Đã đạt giới hạn tối đa ${run.maxRounds} vòng lặp (chống lặp vô hạn).`;
       run.updatedAt = new Date().toISOString();
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(409).json({ error: run.stopReason, run });
       return;
     }
@@ -3296,7 +3453,7 @@ export function createApp() {
       run.status = 'stopped_budget';
       run.stopReason = `Tự động dừng: chi phí thực ($${actualCostRaw}) vượt trần ngân sách $${run.budgetCapUsd}.`;
       run.updatedAt = new Date().toISOString();
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(429).json({ error: run.stopReason, run });
       return;
     }
@@ -3340,7 +3497,7 @@ export function createApp() {
       severity: 'info',
       simulated: false,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(run);
   });
 
@@ -3708,7 +3865,7 @@ export function createApp() {
   });
 
   // TH92-94: AI Cost Controller
-  app.put('/api/factory/costs/:id', (req: Request, res: Response) => {
+  app.put('/api/factory/costs/:id', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner' && role !== 'administrator') {
       res.status(403).json({ error: 'Chỉ Chủ sở hữu hoặc Quản trị viên mới được chỉnh trần ngân sách AI.' });
@@ -3736,12 +3893,12 @@ export function createApp() {
       detail: `Cập nhật trần ngân sách $${rule.monthlyCapUsd}/tháng (auto-stop: ${rule.autoStopEnabled}). Không tự nâng cấp gói trả phí.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(rule);
   });
 
   // TH95-99: Production Release Engine & Continuous Improvement
-  app.post('/api/factory/releases/prepare', (req: Request, res: Response) => {
+  app.post('/api/factory/releases/prepare', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền tạo bản phát hành.` });
@@ -3781,11 +3938,11 @@ export function createApp() {
       severity: rel.environment === 'production' ? 'warning' : 'info',
       simulated: true,
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(rel);
   });
 
-  app.post('/api/factory/improvements/:id/action', (req: Request, res: Response) => {
+  app.post('/api/factory/improvements/:id/action', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const imp = store.improvements.find((i) => i.id === req.params.id);
     if (!imp) {
@@ -3810,7 +3967,7 @@ export function createApp() {
       detail: action === 'approve_dev' ? 'Chấp thuận áp dụng an toàn trên nhánh development.' : 'Bỏ qua đề xuất cải tiến.',
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(imp);
   });
 
@@ -3901,7 +4058,7 @@ export function createApp() {
   }
 
   // Idempotent Master 44 refresh (never overwrites user-edited projects)
-  app.post('/api/portfolio/sync-master-44', (req: Request, res: Response) => {
+  app.post('/api/portfolio/sync-master-44', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const before = store.projects.length;
     ensureMasterPortfolio(store, buildDefaultReadiness);
@@ -3916,7 +4073,7 @@ export function createApp() {
       detail: `Đồng bộ idempotent danh mục chuẩn: thêm mới ${added} hồ sơ, giữ nguyên toàn bộ dữ liệu người dùng đã chỉnh sửa.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ added, total: store.projects.filter((p) => !p.isDeleted).length });
   });
 
@@ -4035,18 +4192,18 @@ export function createApp() {
         detail: store.discoverySync.github.lastMessage,
         severity: 'info',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.json({ sync: store.discoverySync.github, mappedCount, totalRepos: store.repositories.length });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể truy cập GitHub API.';
       store.discoverySync.github.lastMessage = `Chưa đồng bộ được từ GitHub API: ${msg}`;
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(502).json({ error: store.discoverySync.github.lastMessage });
     }
   });
 
   // Manual trigger to re-run project-repository mapping suggestions
-  app.post('/api/portfolio/auto-map', (req: Request, res: Response) => {
+  app.post('/api/portfolio/auto-map', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     const created = computeRepoMappings(store, actor);
     appendAudit(store, {
@@ -4059,12 +4216,12 @@ export function createApp() {
       detail: `Tạo ${created} đề xuất liên kết mới (không xóa/merge/archive repo bên ngoài).`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json({ created, totalLinks: store.projectRepositoryLinks.length });
   });
 
   // Verify or reject a repository link
-  app.post('/api/portfolio/links/:id/decide', (req: Request, res: Response) => {
+  app.post('/api/portfolio/links/:id/decide', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền xác minh liên kết repository.` });
@@ -4093,7 +4250,7 @@ export function createApp() {
       detail: `Cập nhật trạng thái liên kết repo: ${link.status} (${link.role}).`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(link);
   });
 
@@ -4112,7 +4269,7 @@ export function createApp() {
         projectCount: store.deployments.length,
         lastMessage: 'Chưa cấu hình VERCEL_TOKEN phía máy chủ. Hệ thống giữ trạng thái trung thực (không giả lập Vercel projects).',
       };
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(200).json({ connected: false, sync: store.discoverySync.vercel });
       return;
     }
@@ -4197,7 +4354,7 @@ export function createApp() {
         detail: store.discoverySync.vercel.lastMessage,
         severity: 'info',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.json({ connected: true, sync: store.discoverySync.vercel });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Lỗi gọi Vercel API.';
@@ -4207,13 +4364,13 @@ export function createApp() {
         projectCount: store.deployments.length,
         lastMessage: msg,
       };
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(502).json({ error: msg });
     }
   });
 
   // Update project classification & group
-  app.put('/api/portfolio/projects/:id/classify', (req: Request, res: Response) => {
+  app.put('/api/portfolio/projects/:id/classify', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền phân loại dự án.` });
@@ -4244,12 +4401,12 @@ export function createApp() {
       detail: `Phân loại: ${project.classification} · nhóm: ${project.groupId || 'N/A'} · vòng đời: ${project.status}.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(project);
   });
 
   // Create project group
-  app.post('/api/portfolio/groups', (req: Request, res: Response) => {
+  app.post('/api/portfolio/groups', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền tạo nhóm dự án.` });
@@ -4279,7 +4436,7 @@ export function createApp() {
       detail: `Tạo nhóm dự án mới ${grp.code}.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(grp);
   });
 
@@ -4394,7 +4551,7 @@ export function createApp() {
         detail: 'Hoàn tất AI Portfolio Audit dựa trên bằng chứng thực có (không tạo phần trăm giả).',
         severity: 'info',
       });
-      saveStore(store);
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(201).json(report);
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Lỗi chạy AI Portfolio Audit.' });
@@ -4402,7 +4559,7 @@ export function createApp() {
   });
 
   // Batch Project Development Planner (1, many, or all 44 — gated by approval & concurrency limit)
-  app.post('/api/portfolio/batch-plan', (req: Request, res: Response) => {
+  app.post('/api/portfolio/batch-plan', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền lập kế hoạch phát triển hàng loạt.` });
@@ -4446,11 +4603,11 @@ export function createApp() {
       detail: `Lập kế hoạch cho ${selected.length} dự án (giới hạn song song=${maxConcurrency}, trần=$${plan.budgetCapUsd}). Không tự triển khai khi chưa duyệt.`,
       severity: 'info',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.status(201).json(plan);
   });
 
-  app.post('/api/portfolio/batch-plan/:id/decide', (req: Request, res: Response) => {
+  app.post('/api/portfolio/batch-plan/:id/decide', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (role !== 'owner') {
       res.status(403).json({ error: 'Chỉ Chủ sở hữu (Owner) mới được phê duyệt chạy kế hoạch hàng loạt.' });
@@ -4476,7 +4633,7 @@ export function createApp() {
       detail: `Quyết định kế hoạch hàng loạt: ${decision}.`,
       severity: 'warning',
     });
-    saveStore(store);
+    if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
     res.json(plan);
   });
 
@@ -4941,15 +5098,21 @@ export function createApp() {
     }
 
     const analysis = classifyBuildLog(rawLog);
-    const previousSnapshot = structuredClone(store);
+    const previousSnapshot = res.locals.__previousSnapshot || structuredClone(store);
+    const commitRef = typeof req.body?.commitRef === 'string' && req.body.commitRef.trim()
+      ? req.body.commitRef.trim().slice(0, 64)
+      : null;
     const run: AutomatedFixRun = {
       id: makeId('fix'),
       projectId,
       branch,
+      commitRef,
       sourceLabel,
-      logExcerpt: rawLog.slice(0, 2000),
+      logExcerpt: redactSecrets(rawLog.slice(0, 2000)),
+      rootCause: analysis.rootCause,
       category: analysis.category,
       severity: analysis.severity,
+      resolutionMode: 'manual_handoff',
       matchedSignals: analysis.matchedSignals,
       remediationPlan: analysis.remediationPlan,
       suggestedCommand: analysis.suggestedCommand,
@@ -5050,23 +5213,24 @@ export function createApp() {
       return;
     }
     const rawUrl = String(req.body?.url || '').trim();
-    const check = validatePublicHttpsTarget(rawUrl);
+    const check = await validatePublicHttpsTargetWithDns(rawUrl);
     if (!check.ok) {
       res.status(400).json({ error: check.reason, code: 'SSRF_BLOCKED' });
       return;
     }
     const start = Date.now();
     try {
-      const response = await fetch(check.url.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(6000),
-        headers: { 'User-Agent': 'TIM-TECH-HUB-SMP05-Probe/3.1' },
+      const { response, finalUrl, redirectsFollowed } = await safePublicHttpsFetch(check.url.toString(), {
+        timeoutMs: 6000,
+        userAgent: 'TIM-TECH-HUB-Probe/3.2',
+        maxRedirects: 3,
       });
       const latencyMs = Date.now() - start;
       const status = response.status >= 200 && response.status < 400 ? 'VERIFIED' : 'FAILED';
       res.json({
         url: check.url.toString(),
+        finalUrl,
+        redirectsFollowed,
         reachable: response.status >= 200 && response.status < 400,
         httpStatus: response.status,
         latencyMs,
@@ -5078,6 +5242,11 @@ export function createApp() {
         checkedBy: actor,
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error';
+      if (msg.startsWith('SSRF_BLOCKED:')) {
+        res.status(400).json({ error: msg.replace(/^SSRF_BLOCKED:\s*/, ''), code: 'SSRF_BLOCKED' });
+        return;
+      }
       res.json({
         url: check.url.toString(),
         reachable: false,
@@ -5085,9 +5254,126 @@ export function createApp() {
         latencyMs: Date.now() - start,
         sslHttps: true,
         status: 'FAILED',
-        error: err instanceof Error ? err.message : 'Network error',
+        error: redactSecrets(msg),
         checkedAt: new Date().toISOString(),
         checkedBy: actor,
+      });
+    }
+  });
+
+  // Live probe endpoint for all 15 Service Connection Center adapters
+  app.post('/api/adapters/:id/probe', async (req: Request, res: Response) => {
+    const adapterId = String(req.params.id || '').trim().toLowerCase();
+    const adapter = listAllAdapterStatuses().find((a) => a.id === adapterId);
+    if (!adapter) {
+      res.status(404).json({ error: `Không tìm thấy dịch vụ "${adapterId}".` });
+      return;
+    }
+    if (adapter.state === 'MANUAL_HANDOFF') {
+      res.json({
+        id: adapter.id,
+        name: adapter.name,
+        state: 'MANUAL_HANDOFF',
+        probed: false,
+        message: adapter.note,
+      });
+      return;
+    }
+    if (!adapter.keyPresent) {
+      res.json({
+        id: adapter.id,
+        name: adapter.name,
+        state: 'NOT_CONFIGURED',
+        probed: false,
+        message: `Chưa cấu hình biến môi trường: ${adapter.envKeys.join(', ') || 'N/A'}.`,
+      });
+      return;
+    }
+
+    const start = Date.now();
+    try {
+      if (adapterId === 'github') {
+        const ghRes = await fetch('https://api.github.com/user', {
+          headers: {
+            Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'TIM-TECH-HUB/3.2',
+          },
+          redirect: 'error',
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!ghRes.ok) throw new Error(`GitHub HTTP ${ghRes.status}`);
+        recordAdapterProbeResult('github', true);
+        res.json({ id: 'github', name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: new Date().toISOString(), message: 'Đã xác minh truy cập GitHub API thành công.' });
+        return;
+      }
+      if (adapterId === 'vercel') {
+        const vcRes = await fetch('https://api.vercel.com/v2/user', {
+          headers: { Authorization: `Bearer ${process.env.VERCEL_TOKEN}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!vcRes.ok) throw new Error(`Vercel HTTP ${vcRes.status}`);
+        recordAdapterProbeResult('vercel', true);
+        res.json({ id: 'vercel', name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: new Date().toISOString(), message: 'Đã xác minh truy cập Vercel API thành công.' });
+        return;
+      }
+      if (adapterId === 'supabase') {
+        const probe = await storageAdapter.probeHealth(true);
+        if (!probe.healthy) throw new Error(probe.error || 'Supabase unreachable');
+        recordAdapterProbeResult('supabase', true);
+        res.json({ id: 'supabase', name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: probe.checkedAt, message: 'Đã xác minh kết nối Supabase PostgreSQL thành công.' });
+        return;
+      }
+      if (adapterId === 'gemini' || adapterId === 'openai' || adapterId === 'anthropic') {
+        const result = await runAiCompletion({
+          provider: adapterId as AiProviderId,
+          prompt: 'Reply strictly with OK',
+          timeoutMs: 12000,
+          maxRetries: 0,
+        });
+        res.json({
+          id: adapterId,
+          name: adapter.name,
+          state: 'CONNECTED',
+          probed: true,
+          latencyMs: result.latencyMs,
+          model: result.model,
+          lastVerifiedAt: new Date().toISOString(),
+          message: `Đã xác minh ${adapter.name} (${result.model}).`,
+        });
+        return;
+      }
+      if (adapterId === 'n8n' || adapterId === 'postiz' || adapterId === 'socivi') {
+        const target =
+          adapterId === 'n8n'
+            ? process.env.N8N_WEBHOOK_BASE_URL || ''
+            : adapterId === 'postiz'
+            ? process.env.POSTIZ_API_URL || ''
+            : process.env.SOCIVI_API_BASE_URL || '';
+        const { response } = await safePublicHttpsFetch(target, { timeoutMs: 5000, maxRedirects: 1 });
+        if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
+        recordAdapterProbeResult(adapterId, true);
+        res.json({ id: adapterId, name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: new Date().toISOString(), message: `Đã xác minh endpoint HTTPS (${response.status}).` });
+        return;
+      }
+      res.json({
+        id: adapter.id,
+        name: adapter.name,
+        state: 'CONFIGURED',
+        probed: false,
+        message: 'Đã phát hiện biến môi trường — dịch vụ này chưa hỗ trợ live probe tự động.',
+      });
+    } catch (err) {
+      const msg = redactSecrets(err instanceof Error ? err.message : 'Lỗi kết nối');
+      recordAdapterProbeResult(adapterId, false, msg);
+      res.status(200).json({
+        id: adapter.id,
+        name: adapter.name,
+        state: 'ERROR',
+        probed: true,
+        latencyMs: Date.now() - start,
+        message: `Xác minh thất bại: ${msg}`,
       });
     }
   });

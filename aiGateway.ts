@@ -9,6 +9,18 @@ export type AdapterStatus =
   | 'ERROR'
   | 'MANUAL_HANDOFF';
 
+export type AdapterKind =
+  | 'ai_api'
+  | 'studio_handoff'
+  | 'git_platform'
+  | 'deploy_platform'
+  | 'database'
+  | 'storage_docs'
+  | 'automation'
+  | 'social_ops'
+  | 'payment'
+  | 'app_builder';
+
 export interface AiProviderStatus {
   id: AiProviderId;
   name: string;
@@ -23,10 +35,17 @@ export interface AiProviderStatus {
 export interface ExternalAdapterStatus {
   id: string;
   name: string;
-  kind: 'ai_api' | 'studio_handoff' | 'git_platform' | 'deploy_platform' | 'database';
+  kind: AdapterKind;
   state: AdapterStatus;
   keyPresent: boolean;
+  permissionStatus: 'verified' | 'unverified' | 'missing' | 'manual_only';
   lastVerifiedAt: string | null;
+  lastError: string | null;
+  capabilities: string[];
+  costConstraint: string;
+  setupInstructions: string;
+  envKeys: string[];
+  supportsLiveProbe: boolean;
   note: string;
 }
 
@@ -59,32 +78,50 @@ const DEFAULT_MODELS: Record<AiProviderId, string> = {
 };
 
 // Tracks live-verified probe results in memory.
-// Per SMP04 §06: presence of an API key alone ONLY yields CONFIGURED, never CONNECTED.
-const PROBE_VERIFICATIONS = new Map<string, { state: 'CONNECTED' | 'ERROR'; at: string; error?: string }>();
+// Presence of an API key alone ONLY yields CONFIGURED, never CONNECTED.
+const PROBE_VERIFICATIONS = new Map<string, { state: 'CONNECTED' | 'ERROR' | 'DISCONNECTED'; at: string; error?: string }>();
 
-export function recordAdapterProbeResult(id: string, ok: boolean, error?: string): void {
+export function recordAdapterProbeResult(
+  id: string,
+  ok: boolean,
+  error?: string,
+  explicitState?: 'CONNECTED' | 'ERROR' | 'DISCONNECTED'
+): void {
   PROBE_VERIFICATIONS.set(id, {
-    state: ok ? 'CONNECTED' : 'ERROR',
+    state: explicitState || (ok ? 'CONNECTED' : 'ERROR'),
     at: new Date().toISOString(),
     error,
   });
 }
 
-function resolveKeyedState(id: string, configured: boolean): { state: AdapterStatus; at: string | null; err: string | null } {
+function resolveKeyedState(id: string, configured: boolean): {
+  state: AdapterStatus;
+  permissionStatus: ExternalAdapterStatus['permissionStatus'];
+  at: string | null;
+  err: string | null;
+} {
   if (!configured) {
-    return { state: 'NOT_CONFIGURED', at: null, err: null };
+    return { state: 'NOT_CONFIGURED', permissionStatus: 'missing', at: null, err: null };
   }
   const probe = PROBE_VERIFICATIONS.get(id);
   if (probe) {
-    return { state: probe.state, at: probe.at, err: probe.error || null };
+    return {
+      state: probe.state,
+      permissionStatus: probe.state === 'CONNECTED' ? 'verified' : 'unverified',
+      at: probe.at,
+      err: probe.error || null,
+    };
   }
-  // Key is configured in env, NOT yet live-verified -> honest CONFIGURED state.
-  return { state: 'CONFIGURED', at: null, err: null };
+  return { state: 'CONFIGURED', permissionStatus: 'unverified', at: null, err: null };
+}
+
+function envPresent(...keys: string[]): boolean {
+  return keys.every((k) => Boolean(process.env[k]?.trim()));
 }
 
 export function listAiProviderStatuses(): AiProviderStatus[] {
-  const compatUrl = Boolean(process.env.OPENAI_COMPAT_BASE_URL);
-  const compatKey = Boolean(process.env.OPENAI_COMPAT_API_KEY);
+  const compatUrl = envPresent('OPENAI_COMPAT_BASE_URL');
+  const compatKey = envPresent('OPENAI_COMPAT_API_KEY');
 
   const entries: Array<{
     id: AiProviderId;
@@ -97,15 +134,15 @@ export function listAiProviderStatuses(): AiProviderStatus[] {
     {
       id: 'gemini',
       name: 'Google Gemini API',
-      configured: Boolean(process.env.GEMINI_API_KEY),
+      configured: envPresent('GEMINI_API_KEY'),
       endpointConfigured: true,
       missingNote: 'Chưa cấu hình GEMINI_API_KEY phía máy chủ.',
       configuredNote: 'Đã phát hiện GEMINI_API_KEY phía máy chủ (chưa chạy probe xác minh trực tiếp).',
     },
     {
       id: 'openai',
-      name: 'OpenAI API',
-      configured: Boolean(process.env.OPENAI_API_KEY),
+      name: 'ChatGPT / OpenAI API',
+      configured: envPresent('OPENAI_API_KEY'),
       endpointConfigured: true,
       missingNote: 'Chưa cấu hình OPENAI_API_KEY phía máy chủ.',
       configuredNote: 'Đã phát hiện OPENAI_API_KEY phía máy chủ (chưa chạy probe xác minh trực tiếp).',
@@ -113,7 +150,7 @@ export function listAiProviderStatuses(): AiProviderStatus[] {
     {
       id: 'anthropic',
       name: 'Anthropic Claude API',
-      configured: Boolean(process.env.ANTHROPIC_API_KEY),
+      configured: envPresent('ANTHROPIC_API_KEY'),
       endpointConfigured: true,
       missingNote: 'Chưa cấu hình ANTHROPIC_API_KEY phía máy chủ.',
       configuredNote: 'Đã phát hiện ANTHROPIC_API_KEY phía máy chủ (chưa chạy probe xác minh trực tiếp).',
@@ -150,73 +187,300 @@ export function listAiProviderStatuses(): AiProviderStatus[] {
   });
 }
 
+/**
+ * Full 15-service Unified Connection Center (V3.2.0).
+ * Honest states only: API key presence alone reports CONFIGURED, never CONNECTED.
+ */
 export function listAllAdapterStatuses(): ExternalAdapterStatus[] {
-  const aiStatuses = listAiProviderStatuses().map<ExternalAdapterStatus>((p) => ({
-    id: p.id,
-    name: p.name,
-    kind: 'ai_api',
-    state: p.state,
-    keyPresent: p.state !== 'NOT_CONFIGURED',
-    lastVerifiedAt: p.lastVerifiedAt,
-    note: p.note,
-  }));
-
-  const ghConfigured = Boolean(process.env.GITHUB_TOKEN);
-  const gh = resolveKeyedState('github', ghConfigured);
-  const vercelConfigured = Boolean(process.env.VERCEL_TOKEN);
-  const vc = resolveKeyedState('vercel', vercelConfigured);
-  const supaConfigured = Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
-  const sb = resolveKeyedState('supabase', supaConfigured);
+  const gh = resolveKeyedState('github', envPresent('GITHUB_TOKEN'));
+  const vc = resolveKeyedState('vercel', envPresent('VERCEL_TOKEN'));
+  const sb = resolveKeyedState('supabase', envPresent('SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'));
+  const gm = resolveKeyedState('gemini', envPresent('GEMINI_API_KEY'));
+  const oa = resolveKeyedState('openai', envPresent('OPENAI_API_KEY'));
+  const an = resolveKeyedState('anthropic', envPresent('ANTHROPIC_API_KEY'));
+  const gdrive = resolveKeyedState('google_drive', envPresent('GOOGLE_DRIVE_OAUTH_CLIENT_ID'));
+  const gsheets = resolveKeyedState('google_sheets', envPresent('GOOGLE_SHEETS_OAUTH_CLIENT_ID'));
+  const socivi = resolveKeyedState('socivi', envPresent('SOCIVI_API_BASE_URL', 'SOCIVI_API_KEY'));
+  const n8n = resolveKeyedState('n8n', envPresent('N8N_WEBHOOK_BASE_URL'));
+  const postiz = resolveKeyedState('postiz', envPresent('POSTIZ_API_URL', 'POSTIZ_API_KEY'));
+  const payos = resolveKeyedState('payos', envPresent('PAYOS_CLIENT_ID', 'PAYOS_API_KEY', 'PAYOS_CHECKSUM_KEY'));
 
   return [
-    ...aiStatuses,
+    {
+      id: 'github',
+      name: 'GitHub',
+      kind: 'git_platform',
+      state: gh.state,
+      keyPresent: envPresent('GITHUB_TOKEN'),
+      permissionStatus: gh.permissionStatus,
+      lastVerifiedAt: gh.at,
+      lastError: gh.err,
+      capabilities: ['Repo discovery', 'Branch/PR inspection', 'Actions CI status', 'Commit SHA audit'],
+      costConstraint: 'Free tier (5,000 req/h authenticated, 60 req/h public)',
+      setupInstructions: 'Tạo fine-grained PAT (read-only repo + actions), lưu vào GITHUB_TOKEN phía server.',
+      envKeys: ['GITHUB_TOKEN'],
+      supportsLiveProbe: envPresent('GITHUB_TOKEN'),
+      note:
+        gh.state === 'CONNECTED'
+          ? 'Đã xác minh truy cập GitHub API.'
+          : gh.state === 'CONFIGURED'
+          ? 'Đã có GITHUB_TOKEN phía server (chưa probe xác minh).'
+          : 'Chưa cấu hình GITHUB_TOKEN (chỉ đọc repository công khai khi Discovery).',
+    },
+    {
+      id: 'vercel',
+      name: 'Vercel',
+      kind: 'deploy_platform',
+      state: vc.state,
+      keyPresent: envPresent('VERCEL_TOKEN'),
+      permissionStatus: vc.permissionStatus,
+      lastVerifiedAt: vc.at,
+      lastError: vc.err,
+      capabilities: ['Deployment discovery', 'Preview URL check', 'Domain inventory', 'Build status'],
+      costConstraint: 'Free Hobby tier (giới hạn bandwidth & serverless execution)',
+      setupInstructions: 'Tạo Vercel Access Token, lưu vào VERCEL_TOKEN (và tùy chọn VERCEL_TEAM_ID).',
+      envKeys: ['VERCEL_TOKEN', 'VERCEL_TEAM_ID'],
+      supportsLiveProbe: envPresent('VERCEL_TOKEN'),
+      note:
+        vc.state === 'CONNECTED'
+          ? 'Đã xác minh truy cập Vercel API.'
+          : vc.state === 'CONFIGURED'
+          ? 'Đã có VERCEL_TOKEN phía server (chưa probe xác minh).'
+          : 'Chưa cấu hình VERCEL_TOKEN.',
+    },
+    {
+      id: 'supabase',
+      name: 'Supabase',
+      kind: 'database',
+      state: sb.state,
+      keyPresent: envPresent('SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'),
+      permissionStatus: sb.permissionStatus,
+      lastVerifiedAt: sb.at,
+      lastError: sb.err,
+      capabilities: ['PostgreSQL persistence', 'Optimistic locking', 'JWT Auth', 'RLS isolation'],
+      costConstraint: 'Free tier (500MB DB, 50K MAU, pause khi không hoạt động 7 ngày)',
+      setupInstructions: 'Chạy migrations 0001 & 0002, cấu hình SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY.',
+      envKeys: ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY'],
+      supportsLiveProbe: envPresent('SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'),
+      note:
+        sb.state === 'CONNECTED'
+          ? 'Đã xác minh kết nối Supabase PostgreSQL.'
+          : sb.state === 'CONFIGURED'
+          ? 'Đã cấu hình biến Supabase phía server (chưa xác minh migration).'
+          : 'Bắt buộc khi APP_MODE=production (fail-closed nếu thiếu).',
+    },
     {
       id: 'google_ai_studio',
       name: 'Google AI Studio',
       kind: 'studio_handoff',
       state: 'MANUAL_HANDOFF',
       keyPresent: false,
+      permissionStatus: 'manual_only',
       lastVerifiedAt: null,
-      note: 'Chuyển giao thủ công minh bạch: sao chép SMP đã đánh phiên bản để dán vào Google AI Studio.',
+      lastError: null,
+      capabilities: ['Prompt handoff SMP', 'Review UI preview', 'Manual build trigger'],
+      costConstraint: 'Theo hạn mức tài khoản Google AI Studio',
+      setupInstructions: 'Không có API công khai điều khiển Build UI: sao chép SMP đã đánh phiên bản để dán thủ công.',
+      envKeys: [],
+      supportsLiveProbe: false,
+      note: 'Chuyển giao thủ công minh bạch: sao chép SMP đã phiên bản hóa để dán vào Google AI Studio.',
     },
     {
-      id: 'github',
-      name: 'GitHub API',
-      kind: 'git_platform',
-      state: gh.state,
-      keyPresent: ghConfigured,
-      lastVerifiedAt: gh.at,
-      note: ghConfigured
-        ? gh.state === 'CONNECTED'
-          ? 'Đã xác minh truy cập GitHub API.'
-          : 'Đã có GITHUB_TOKEN phía máy chủ (chưa probe xác minh).'
-        : 'Chưa cấu hình GITHUB_TOKEN (chỉ đọc repository công khai khi chạy Discovery).',
+      id: 'gemini',
+      name: 'Gemini',
+      kind: 'ai_api',
+      state: gm.state,
+      keyPresent: envPresent('GEMINI_API_KEY'),
+      permissionStatus: gm.permissionStatus,
+      lastVerifiedAt: gm.at,
+      lastError: gm.err,
+      capabilities: ['Consolidated prompt generation', 'Blueprint synthesis', 'Log triage', 'One Command'],
+      costConstraint: 'Free tier giới hạn RPM/RPD; cần theo dõi budget cap',
+      setupInstructions: 'Thêm GEMINI_API_KEY vào biến môi trường server (không dùng tiền tố VITE_).',
+      envKeys: ['GEMINI_API_KEY'],
+      supportsLiveProbe: envPresent('GEMINI_API_KEY'),
+      note:
+        gm.state === 'CONNECTED'
+          ? 'Đã xác minh gọi Gemini API trực tiếp.'
+          : gm.state === 'CONFIGURED'
+          ? 'Đã có GEMINI_API_KEY phía server (chưa probe xác minh).'
+          : 'Chưa cấu hình GEMINI_API_KEY.',
     },
     {
-      id: 'vercel',
-      name: 'Vercel API',
-      kind: 'deploy_platform',
-      state: vc.state,
-      keyPresent: vercelConfigured,
-      lastVerifiedAt: vc.at,
-      note: vercelConfigured
-        ? vc.state === 'CONNECTED'
-          ? 'Đã xác minh truy cập Vercel API.'
-          : 'Đã có VERCEL_TOKEN phía máy chủ (chưa probe xác minh).'
-        : 'Chưa cấu hình VERCEL_TOKEN.',
+      id: 'openai',
+      name: 'ChatGPT / OpenAI',
+      kind: 'ai_api',
+      state: oa.state,
+      keyPresent: envPresent('OPENAI_API_KEY'),
+      permissionStatus: oa.permissionStatus,
+      lastVerifiedAt: oa.at,
+      lastError: oa.err,
+      capabilities: ['Code review', 'Prompt synthesis', 'Secondary AI fallback'],
+      costConstraint: 'Pay-per-token — chỉ bật khi được Owner duyệt ngân sách',
+      setupInstructions: 'Thêm OPENAI_API_KEY phía server và đặt budget cap.',
+      envKeys: ['OPENAI_API_KEY'],
+      supportsLiveProbe: envPresent('OPENAI_API_KEY'),
+      note:
+        oa.state === 'CONNECTED'
+          ? 'Đã xác minh gọi OpenAI API trực tiếp.'
+          : oa.state === 'CONFIGURED'
+          ? 'Đã có OPENAI_API_KEY phía server (chưa probe xác minh).'
+          : 'Chưa cấu hình OPENAI_API_KEY.',
     },
     {
-      id: 'supabase',
-      name: 'Supabase PostgreSQL',
-      kind: 'database',
-      state: sb.state,
-      keyPresent: supaConfigured,
-      lastVerifiedAt: sb.at,
-      note: supaConfigured
-        ? sb.state === 'CONNECTED'
-          ? 'Đã xác minh kết nối Supabase PostgreSQL.'
-          : 'Đã cấu hình biến Supabase phía máy chủ (chưa xác minh migration).'
-        : 'Chưa cấu hình SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY.',
+      id: 'anthropic',
+      name: 'Anthropic',
+      kind: 'ai_api',
+      state: an.state,
+      keyPresent: envPresent('ANTHROPIC_API_KEY'),
+      permissionStatus: an.permissionStatus,
+      lastVerifiedAt: an.at,
+      lastError: an.err,
+      capabilities: ['Architecture audit', 'Security review', 'Long-context analysis'],
+      costConstraint: 'Pay-per-token — chỉ bật khi được Owner duyệt ngân sách',
+      setupInstructions: 'Thêm ANTHROPIC_API_KEY phía server và đặt budget cap.',
+      envKeys: ['ANTHROPIC_API_KEY'],
+      supportsLiveProbe: envPresent('ANTHROPIC_API_KEY'),
+      note:
+        an.state === 'CONNECTED'
+          ? 'Đã xác minh gọi Anthropic API trực tiếp.'
+          : an.state === 'CONFIGURED'
+          ? 'Đã có ANTHROPIC_API_KEY phía server (chưa probe xác minh).'
+          : 'Chưa cấu hình ANTHROPIC_API_KEY.',
+    },
+    {
+      id: 'google_drive',
+      name: 'Google Drive',
+      kind: 'storage_docs',
+      state: envPresent('GOOGLE_DRIVE_OAUTH_CLIENT_ID') ? gdrive.state : 'MANUAL_HANDOFF',
+      keyPresent: envPresent('GOOGLE_DRIVE_OAUTH_CLIENT_ID'),
+      permissionStatus: envPresent('GOOGLE_DRIVE_OAUTH_CLIENT_ID') ? gdrive.permissionStatus : 'manual_only',
+      lastVerifiedAt: gdrive.at,
+      lastError: gdrive.err,
+      capabilities: ['Folder ID mapping', 'Metadata checksum tracking', 'Read-only registry'],
+      costConstraint: 'Google Drive Free tier (15GB dùng chung)',
+      setupInstructions: 'Cấu hình Google OAuth (drive.readonly) hoặc dùng Drive Registry ánh xạ ID thủ công.',
+      envKeys: ['GOOGLE_DRIVE_OAUTH_CLIENT_ID'],
+      supportsLiveProbe: false,
+      note: envPresent('GOOGLE_DRIVE_OAUTH_CLIENT_ID')
+        ? 'Đã khai báo GOOGLE_DRIVE_OAUTH_CLIENT_ID (chưa xác minh OAuth readback).'
+        : 'Chưa cấu hình OAuth Drive — đang chạy chế độ ánh xạ ID thủ công an toàn.',
+    },
+    {
+      id: 'google_sheets',
+      name: 'Google Sheets',
+      kind: 'storage_docs',
+      state: envPresent('GOOGLE_SHEETS_OAUTH_CLIENT_ID') ? gsheets.state : 'MANUAL_HANDOFF',
+      keyPresent: envPresent('GOOGLE_SHEETS_OAUTH_CLIENT_ID'),
+      permissionStatus: envPresent('GOOGLE_SHEETS_OAUTH_CLIENT_ID') ? gsheets.permissionStatus : 'manual_only',
+      lastVerifiedAt: gsheets.at,
+      lastError: gsheets.err,
+      capabilities: ['Portfolio export CSV/JSON', 'KPI sheet sync (planned)'],
+      costConstraint: 'Free theo tài khoản Google Workspace/Cá nhân',
+      setupInstructions: 'Cấu hình Google OAuth (spreadsheets.readonly) hoặc xuất file CSV/JSON từ hệ thống.',
+      envKeys: ['GOOGLE_SHEETS_OAUTH_CLIENT_ID'],
+      supportsLiveProbe: false,
+      note: 'Không đưa secret/token vào Google Sheets. Chế độ hiện tại: xuất dữ liệu thủ công.',
+    },
+    {
+      id: 'vinaoffice',
+      name: 'VinaOffice / VinaSheet',
+      kind: 'storage_docs',
+      state: 'MANUAL_HANDOFF',
+      keyPresent: false,
+      permissionStatus: 'manual_only',
+      lastVerifiedAt: null,
+      lastError: null,
+      capabilities: ['Document registry mapping', 'Manual spreadsheet handoff'],
+      costConstraint: 'Theo gói dịch vụ nội bộ VinaOffice',
+      setupInstructions: 'Chưa có API công khai chính thức — dùng quy trình chuyển giao file thủ công minh bạch.',
+      envKeys: [],
+      supportsLiveProbe: false,
+      note: 'MANUAL_HANDOFF: Không giả lập kết nối API khi nhà cung cấp chưa mở endpoint chính thức.',
+    },
+    {
+      id: 'socivi',
+      name: 'SOCIVI',
+      kind: 'social_ops',
+      state: envPresent('SOCIVI_API_BASE_URL', 'SOCIVI_API_KEY') ? socivi.state : 'MANUAL_HANDOFF',
+      keyPresent: envPresent('SOCIVI_API_BASE_URL', 'SOCIVI_API_KEY'),
+      permissionStatus: envPresent('SOCIVI_API_BASE_URL', 'SOCIVI_API_KEY') ? socivi.permissionStatus : 'manual_only',
+      lastVerifiedAt: socivi.at,
+      lastError: socivi.err,
+      capabilities: ['Dry-run contract export', 'HOLD approval gate', 'Idempotency key enforcement'],
+      costConstraint: 'Theo hạn mức gói SOCIVI (mặc định Dry-run $0)',
+      setupInstructions: 'Khi SOCIVI mở API, cấu hình SOCIVI_API_BASE_URL và SOCIVI_API_KEY phía server.',
+      envKeys: ['SOCIVI_API_BASE_URL', 'SOCIVI_API_KEY'],
+      supportsLiveProbe: envPresent('SOCIVI_API_BASE_URL', 'SOCIVI_API_KEY'),
+      note: 'TIM TECH HUB chỉ đóng vai trò Orchestrator — gói chưa có postId + permalink thật luôn giữ HOLD/DRY_RUN.',
+    },
+    {
+      id: 'n8n',
+      name: 'n8n',
+      kind: 'automation',
+      state: n8n.state,
+      keyPresent: envPresent('N8N_WEBHOOK_BASE_URL'),
+      permissionStatus: n8n.permissionStatus,
+      lastVerifiedAt: n8n.at,
+      lastError: n8n.err,
+      capabilities: ['Webhook trigger orchestration', 'Async workflow bridge'],
+      costConstraint: 'Self-hosted free tier hoặc Cloud plan',
+      setupInstructions: 'Thêm N8N_WEBHOOK_BASE_URL (HTTPS công khai) và N8N_API_KEY nếu dùng webhook.',
+      envKeys: ['N8N_WEBHOOK_BASE_URL', 'N8N_API_KEY'],
+      supportsLiveProbe: envPresent('N8N_WEBHOOK_BASE_URL'),
+      note: envPresent('N8N_WEBHOOK_BASE_URL')
+        ? 'Đã cấu hình N8N_WEBHOOK_BASE_URL (chưa xác minh webhook handshake).'
+        : 'Chưa cấu hình n8n webhook.',
+    },
+    {
+      id: 'postiz',
+      name: 'Postiz',
+      kind: 'social_ops',
+      state: postiz.state,
+      keyPresent: envPresent('POSTIZ_API_URL', 'POSTIZ_API_KEY'),
+      permissionStatus: postiz.permissionStatus,
+      lastVerifiedAt: postiz.at,
+      lastError: postiz.err,
+      capabilities: ['Social scheduling bridge', 'Channel status sync'],
+      costConstraint: 'Self-hosted free tier hoặc gói Cloud',
+      setupInstructions: 'Cấu hình POSTIZ_API_URL (HTTPS) và POSTIZ_API_KEY phía server.',
+      envKeys: ['POSTIZ_API_URL', 'POSTIZ_API_KEY'],
+      supportsLiveProbe: envPresent('POSTIZ_API_URL', 'POSTIZ_API_KEY'),
+      note: envPresent('POSTIZ_API_URL', 'POSTIZ_API_KEY')
+        ? 'Đã cấu hình Postiz API (chưa xác minh live probe).'
+        : 'Chưa cấu hình Postiz API.',
+    },
+    {
+      id: 'payos',
+      name: 'PayOS',
+      kind: 'payment',
+      state: payos.state,
+      keyPresent: envPresent('PAYOS_CLIENT_ID', 'PAYOS_API_KEY', 'PAYOS_CHECKSUM_KEY'),
+      permissionStatus: payos.permissionStatus,
+      lastVerifiedAt: payos.at,
+      lastError: payos.err,
+      capabilities: ['Payment webhook verification', 'VietQR checkout (chỉ bật sau GATE 04)'],
+      costConstraint: 'Phí giao dịch ngân hàng/cổng — cần Owner phê duyệt GATE 04',
+      setupInstructions: 'Chỉ cấu hình sau GATE 04: PAYOS_CLIENT_ID, PAYOS_API_KEY, PAYOS_CHECKSUM_KEY.',
+      envKeys: ['PAYOS_CLIENT_ID', 'PAYOS_API_KEY', 'PAYOS_CHECKSUM_KEY'],
+      supportsLiveProbe: false,
+      note: 'Tác vụ tài chính nhạy cảm: mặc định khóa cho đến khi Owner phê duyệt GATE 04.',
+    },
+    {
+      id: 'base44',
+      name: 'Base44',
+      kind: 'app_builder',
+      state: 'MANUAL_HANDOFF',
+      keyPresent: false,
+      permissionStatus: 'manual_only',
+      lastVerifiedAt: null,
+      lastError: null,
+      capabilities: ['Consolidated prompt export', 'Manual builder handoff'],
+      costConstraint: 'Theo hạn mức gói Base44 hiện có',
+      setupInstructions: 'Chưa có API điều phối công khai — chuyển giao prompt đã kiểm duyệt thủ công.',
+      envKeys: [],
+      supportsLiveProbe: false,
+      note: 'MANUAL_HANDOFF: sao chép gói SMP đã phê duyệt để triển khai trên Base44.',
     },
   ];
 }
@@ -297,6 +561,7 @@ export async function runAiCompletion(req: AiCompletionRequest): Promise<AiCompl
               { role: 'user', content: req.prompt },
             ],
           }),
+          redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res.ok) throw new Error(`${req.provider} HTTP ${res.status}`);
@@ -335,6 +600,7 @@ export async function runAiCompletion(req: AiCompletionRequest): Promise<AiCompl
             ...(req.system ? { system: req.system } : {}),
             messages: [{ role: 'user', content: req.prompt }],
           }),
+          redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res.ok) throw new Error(`anthropic HTTP ${res.status}`);

@@ -1012,17 +1012,26 @@ export interface HubStore {
     initializedAt: string;
     mode: 'experience_demo';
     schemaVersion: string;
+    storeVersion?: number;
+    fixture?: boolean;
   };
 }
 
 export type FixErrorCategory =
   | 'TS_ERROR'
+  | 'BUILD_FAILURE'
   | 'MISSING_DEPENDENCY'
   | 'PEER_DEP_CONFLICT'
   | 'ESLINT_ERROR'
+  | 'API_ERROR'
+  | 'DATABASE_ERROR'
+  | 'AUTH_ERROR'
   | 'ENV_MISSING'
+  | 'DEPLOY_FAILURE'
+  | 'UI_DEFECT'
   | 'BUILD_TIMEOUT'
   | 'SECURITY_ALERT'
+  | 'PERFORMANCE_DEGRADATION'
   | 'UNKNOWN';
 
 export type HonestExecutionStatus =
@@ -1038,10 +1047,13 @@ export interface AutomatedFixRun {
   id: string;
   projectId: string | null;
   branch: string;
+  commitRef?: string | null;
   sourceLabel: string;
   logExcerpt: string;
+  rootCause?: string | null;
   category: FixErrorCategory;
   severity: RiskLevel;
+  resolutionMode?: 'automated_fix' | 'proposed_fix' | 'manual_handoff';
   matchedSignals: string[];
   remediationPlan: string[];
   suggestedCommand: string | null;

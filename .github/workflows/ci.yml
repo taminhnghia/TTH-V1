@@ -1,0 +1,106 @@
+name: TIM TECH HUB CI (V3.2.0)
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**', 'release/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Build, Tests & Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      APP_MODE: experience
+      NODE_ENV: test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Locked dependency install
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Secret hygiene scan
+        run: |
+          ! grep -rnE '(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{30,}|-----BEGIN [A-Z ]+PRIVATE KEY-----)' \
+            --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude='*.lock' .
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Production Vite build
+        run: npm run build
+
+      - name: API & domain smoke tests
+        run: npm test
+
+      - name: Persistence, concurrency, health & SSRF reliability tests
+        run: npm run test:reliability
+
+      - name: Dependency audit (high/critical advisory report)
+        run: npm audit --omit=dev --audit-level=high || true
+
+  e2e:
+    name: Playwright E2E (Desktop & Mobile)
+    runs-on: ubuntu-latest
+    needs: verify
+    timeout-minutes: 15
+    env:
+      APP_MODE: experience
+      PORT: '3000'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Run Desktop & Mobile E2E tests
+        run: |
+          npx tsx server.ts &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID || true" EXIT
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:3000/api/health/ready && break
+            sleep 1
+          done
+          npm run test:e2e:desktop
+          npm run test:e2e:mobile

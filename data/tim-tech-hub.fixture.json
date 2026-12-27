@@ -166,9 +166,9 @@
       "category": "ERP",
       "industry": "Enterprise Software",
       "businessModel": "B2B SaaS",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -344,9 +344,9 @@
       "category": "SaaS",
       "industry": "Productivity",
       "businessModel": "B2B Seat-based",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -518,9 +518,9 @@
       "category": "SaaS",
       "industry": "Productivity",
       "businessModel": "B2B Subscription",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -695,9 +695,9 @@
       "category": "SaaS",
       "industry": "Enterprise Software",
       "businessModel": "Platform Core",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -870,9 +870,9 @@
       "category": "SaaS",
       "industry": "SME Software",
       "businessModel": "Freemium SaaS",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -1350,9 +1350,9 @@
       "category": "E-commerce",
       "industry": "F&B",
       "businessModel": "O2O Subscription",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -1524,9 +1524,9 @@
       "category": "E-commerce",
       "industry": "F&B / Retail",
       "businessModel": "D2C + B2B",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -1700,9 +1700,9 @@
       "category": "AI Application",
       "industry": "Automation",
       "businessModel": "Usage-based SaaS",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -1879,9 +1879,9 @@
       "category": "Marketplace",
       "industry": "Supply Chain",
       "businessModel": "B2B Lead & Escrow",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -2359,9 +2359,9 @@
       "category": "Marketplace",
       "industry": "Real Estate",
       "businessModel": "Commission + Listing",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -2534,9 +2534,9 @@
       "category": "CRM",
       "industry": "Real Estate",
       "businessModel": "B2B SaaS",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -2711,9 +2711,9 @@
       "category": "Booking Platform",
       "industry": "Travel & Tourism",
       "businessModel": "Booking Fee",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -2886,9 +2886,9 @@
       "category": "ERP",
       "industry": "Travel & Tourism",
       "businessModel": "B2B SaaS",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -3215,9 +3215,9 @@
       "category": "Marketplace",
       "industry": "Health & Lifestyle",
       "businessModel": "Marketplace Fee",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -3389,9 +3389,9 @@
       "category": "Booking Platform",
       "industry": "Healthcare",
       "businessModel": "B2B Subscription",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -3563,9 +3563,9 @@
       "category": "AI Application",
       "industry": "EdTech",
       "businessModel": "Freemium + Course",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -3738,9 +3738,9 @@
       "category": "AI Application",
       "industry": "HRTech",
       "businessModel": "Recruiter SaaS",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -3913,9 +3913,9 @@
       "category": "Social Platform",
       "industry": "MarTech",
       "businessModel": "Subscription",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -4089,9 +4089,9 @@
       "category": "Corporate Website",
       "industry": "Media & Publishing",
       "businessModel": "Advertising + Sponsor",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -4263,9 +4263,9 @@
       "category": "Mobile Application",
       "industry": "Creative Media",
       "businessModel": "Consumer Subscription",
-      "owner": "taminhnghia.vn@gmail.com",
+      "owner": "owner@tim.example",
       "team": [
-        "taminhnghia.vn@gmail.com"
+        "owner@tim.example"
       ],
       "repository": "",
       "domain": "",
@@ -8264,7 +8264,7 @@
       "status": "approved",
       "requestedBy": "developer@tim.demo",
       "requestedAt": "2026-12-23T09:00:00.000Z",
-      "decidedBy": "taminhnghia.vn@gmail.com",
+      "decidedBy": "owner@tim.example",
       "decidedAt": "2026-12-23T09:20:00.000Z",
       "decisionNote": "Chấp thuận triển khai Preview để nghiệm thu nội bộ (chưa mở Commercial Production).",
       "changePlan": [
@@ -8290,7 +8290,7 @@
       "status": "completed",
       "result": "Tổng hợp nhanh (mẫu seed): NEXO ONE hiện ở trạng thái TESTING (74%). Trước khi mở Staging cần: (1) Tham chiếu DATABASE_URL trong secret store, (2) Chạy kiểm tra Supabase Connection Pool sau khi cấp quyền, (3) Xác nhận kế hoạch sao lưu tự động và khôi phục dữ liệu.",
       "modelUsed": "seed-summary",
-      "createdBy": "taminhnghia.vn@gmail.com",
+      "createdBy": "owner@tim.example",
       "createdAt": "2026-12-24T16:00:00.000Z",
       "completedAt": "2026-12-24T16:00:12.000Z"
     }
@@ -8455,7 +8455,7 @@
       ],
       "content": "Xây dựng nền tảng quản trị công nghệ tập trung TIM TECH HUB: Project 360 động, Service Adapter chuẩn hóa, Setup Wizard, Control Centers (GitHub/Vercel/DB/Payment), Secret Vault references, AI Operations có kiểm soát, Approval Engine, Testing Center và Production Readiness checklist.",
       "updatedAt": "2026-12-25T04:30:00.000Z",
-      "updatedBy": "taminhnghia.vn@gmail.com"
+      "updatedBy": "owner@tim.example"
     },
     {
       "id": "prm-2",
@@ -8470,7 +8470,7 @@
       ],
       "content": "Mọi truy vấn dữ liệu phải gắn project_id / tenant_id và kiểm tra RLS. Không dùng chung một API key toàn quyền cho toàn bộ hệ sinh thái khi có thể cấp quyền hẹp hơn. Tuyệt đối không đưa secret vào log, frontend, GitHub hoặc AI prompt.",
       "updatedAt": "2026-12-25T04:30:00.000Z",
-      "updatedBy": "taminhnghia.vn@gmail.com"
+      "updatedBy": "owner@tim.example"
     },
     {
       "id": "prm-3",
@@ -8484,7 +8484,7 @@
       ],
       "content": "1. Tạo kênh Sandbox trên PayOS.\n2. Khai báo tham chiếu secret trong Environment Registry.\n3. Kiểm thử webhook ký checksum.\n4. Chỉ gửi yêu cầu Approval kích hoạt Production sau khi nghiệm thu E2E.",
       "updatedAt": "2026-12-25T04:30:00.000Z",
-      "updatedBy": "taminhnghia.vn@gmail.com"
+      "updatedBy": "owner@tim.example"
     },
     {
       "id": "prm-4",
@@ -8498,7 +8498,7 @@
       ],
       "content": "Phân tích hồ sơ ứng viên dựa trên tiêu chí kỹ năng và kinh nghiệm công khai. Không lưu trữ thông tin nhạy cảm không cần thiết và luôn hiển thị lý do gợi ý để bộ phận nhân sự phê duyệt.",
       "updatedAt": "2026-12-25T04:30:00.000Z",
-      "updatedBy": "taminhnghia.vn@gmail.com"
+      "updatedBy": "owner@tim.example"
     },
     {
       "id": "prm-5",
@@ -8545,7 +8545,7 @@
     {
       "id": "aud-2",
       "timestamp": "2026-12-23T09:20:00.000Z",
-      "actor": "taminhnghia.vn@gmail.com",
+      "actor": "owner@tim.example",
       "role": "owner",
       "action": "approval.approved",
       "resourceType": "approval",
@@ -8861,43 +8861,8 @@
       "notes": "Quản lý qua Secrets phía máy chủ (không lộ khóa ra trình duyệt)."
     }
   ],
-  "sessions": [
-    {
-      "id": "ses-current",
-      "deviceLabel": "Current Browser Session",
-      "browser": "Modern Desktop Browser",
-      "locationApprox": "Vietnam (Experience Mode)",
-      "ipMasked": "14.xxx.xxx.xxx",
-      "startedAt": "2026-12-25T04:30:00.000Z",
-      "lastActiveAt": "2026-12-25T04:30:00.000Z",
-      "current": true,
-      "trusted": true,
-      "revoked": false
-    },
-    {
-      "id": "ses-mobile-demo",
-      "deviceLabel": "Mobile Preview Device (Demo)",
-      "browser": "Mobile Safari",
-      "locationApprox": "Ho Chi Minh City",
-      "ipMasked": "113.xxx.xxx.xxx",
-      "startedAt": "2026-12-23T06:20:00.000Z",
-      "lastActiveAt": "2026-12-24T11:45:00.000Z",
-      "current": false,
-      "trusted": false,
-      "revoked": false
-    }
-  ],
-  "loginHistory": [
-    {
-      "id": "lgn-1",
-      "at": "2026-12-25T04:30:00.000Z",
-      "email": "experience-session@tim.local",
-      "method": "owner_claim",
-      "deviceLabel": "Current Browser Session",
-      "status": "checkpoint_required",
-      "note": "Chờ Chủ sở hữu khởi tạo tài khoản Super Administrator (không tự động gán quyền theo email)."
-    }
-  ],
+  "sessions": [],
+  "loginHistory": [],
   "securityAlerts": [
     {
       "id": "alt-1",
@@ -11369,6 +11334,7 @@
   "meta": {
     "initializedAt": "2026-12-25T04:30:00.000Z",
     "mode": "experience_demo",
-    "schemaVersion": "3.1.0"
+    "schemaVersion": "3.2.0",
+    "fixture": true
   }
 }

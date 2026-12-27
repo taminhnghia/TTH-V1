@@ -3,12 +3,17 @@ import type { HubStore, RoleId } from './types.ts';
 export interface RuntimeMetadata {
   appMode?: 'experience' | 'production';
   authMode?: 'supabase_jwt' | 'experience_demo_isolated';
-  persistenceMode?: 'local_json' | 'experience_ephemeral' | 'supabase_postgres';
+  persistenceMode?: 'local_json' | 'experience_ephemeral' | 'supabase_postgres' | 'production_unconfigured';
   persistenceLabel?: string;
   isEphemeral?: boolean;
   isVercel?: boolean;
   dbReady?: boolean;
+  dbHealthy?: boolean;
+  dbInitialized?: boolean;
   storeVersion?: number;
+  lastHealthCheckAt?: string | null;
+  lastDbError?: string | null;
+  productionFailClosed?: boolean;
   externalMutationsDisabled?: boolean;
   schemaVersion?: string;
   geminiConfigured: boolean;
@@ -33,13 +38,32 @@ export type AdapterStatus =
   | 'ERROR'
   | 'MANUAL_HANDOFF';
 
+export type AdapterKind =
+  | 'ai_api'
+  | 'studio_handoff'
+  | 'git_platform'
+  | 'deploy_platform'
+  | 'database'
+  | 'storage_docs'
+  | 'automation'
+  | 'social_ops'
+  | 'payment'
+  | 'app_builder';
+
 export interface ExternalAdapterStatus {
   id: string;
   name: string;
-  kind: 'ai_api' | 'studio_handoff' | 'git_platform' | 'deploy_platform' | 'database';
+  kind: AdapterKind;
   state: AdapterStatus;
   keyPresent: boolean;
+  permissionStatus: 'verified' | 'unverified' | 'missing' | 'manual_only';
   lastVerifiedAt: string | null;
+  lastError: string | null;
+  capabilities: string[];
+  costConstraint: string;
+  setupInstructions: string;
+  envKeys: string[];
+  supportsLiveProbe: boolean;
   note: string;
 }
 
@@ -223,7 +247,7 @@ export function fetchAdaptersStatus(): Promise<AdaptersStatusResponse> {
 
 export function probeAiProvider(providerId: string): Promise<ProbeProviderResponse> {
   return apiRequest<ProbeProviderResponse>(
-    `/api/factory/providers/${encodeURIComponent(providerId)}/probe`,
+    `/api/adapters/${encodeURIComponent(providerId)}/probe`,
     { method: 'POST' }
   );
 }

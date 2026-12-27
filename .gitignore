@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+data/tim-tech-hub.json
+data/*.tmp
+data/.*.tmp
+playwright-report/
+test-results/

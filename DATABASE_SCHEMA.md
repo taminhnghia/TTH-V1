@@ -1,20 +1,24 @@
-# DATABASE_SCHEMA.md
+# DATABASE SCHEMA — TIM TECH HUB V3.2.0
 
-Migration file: `supabase/migrations/0001_tim_tech_hub_schema.sql`
+## Migrations
 
-## Normalized Tables
+- `supabase/migrations/0001_tim_tech_hub_schema.sql` — Core normalized tables, `tim_hub_snapshots` (with integer `version` column for optimistic locking), and RLS policies.
+- `supabase/migrations/0002_smp05_persistent_operations.sql` — Persistent Drive Registry, SOCIVI packages, automated fix runs, and factory execution logs.
 
-- `tim_hub_snapshots` — Progressive migration snapshot table (service-role RLS only).
-- `project_groups` — Portfolio groupings (8 seeded groups).
-- `projects` — Master & dynamic projects (`TIM001`–`TIM044`, `NEEDS_REVIEW` default, soft delete `is_deleted`/`deleted_at`, optimistic lock `version`).
-- `repositories` — GitHub Auto Discovery records (uncapped pagination).
-- `project_repository_links` — Rule-based & Owner-reviewed mappings.
-- `deployments` & `domains` — Vercel/Cloudflare deployment & DNS metadata.
-- `services` & `project_services` — Service registry & shared/dedicated isolation mapping.
-- `env_vars` — Metadata references only (no plaintext secrets).
-- `knowledge_base`, `prompts`, `workflows`, `approvals`, `approval_gates`, `ai_tasks`, `test_runs` — AI Software Factory persistence.
-- `audit_logs` — Append-only audit trail.
+## Optimistic Concurrency Control
 
-## Security Policy
+Every store commit against `tim_hub_snapshots` executes:
 
-All tables enable Row Level Security (`ENABLE ROW LEVEL SECURITY`). Privileged mutations check `auth.jwt() -> 'app_metadata' ->> 'role'` (server-controlled claim, never user-editable metadata). `owner_only` approval gates restrict write actions strictly to `owner`.
+```sql
+PATCH /rest/v1/tim_hub_snapshots?id=eq.primary&version=eq.{expectedVersion}
+```
+
+- First-time insert only runs when remote store is confirmed empty (`version === 0`).
+- Returning 0 updated rows throws `OptimisticLockError` → HTTP `409 VERSION_CONFLICT` + reload of latest committed state.
+- Network/5xx/429 errors use bounded jittered retries before failing closed with HTTP `503 PERSISTENCE_UNAVAILABLE`.
+
+## RLS & Separation of Operational Data
+
+- Production requires `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`.
+- Service role key is strictly server-side only.
+- Development fixture (`data/tim-tech-hub.fixture.json`) contains sanitized `@tim.example` identities with zero real sessions, login history, or secret values.

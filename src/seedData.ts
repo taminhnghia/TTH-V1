@@ -580,8 +580,8 @@ const PROJECTS: Project[] = RAW_PROJECTS.map((p, idx) => ({
   category: p.category,
   industry: p.industry,
   businessModel: p.model,
-  owner: 'taminhnghia.vn@gmail.com',
-  team: ['taminhnghia.vn@gmail.com'],
+  owner: 'owner@tim.example',
+  team: ['owner@tim.example'],
   repository: '',
   domain: '',
   deploymentUrl: '',
@@ -1356,7 +1356,7 @@ const APPROVALS: ApprovalRequest[] = [
     status: 'approved',
     requestedBy: 'developer@tim.demo',
     requestedAt: '2026-12-23T09:00:00.000Z',
-    decidedBy: 'taminhnghia.vn@gmail.com',
+    decidedBy: 'owner@tim.example',
     decidedAt: '2026-12-23T09:20:00.000Z',
     decisionNote: 'Chấp thuận triển khai Preview để nghiệm thu nội bộ (chưa mở Commercial Production).',
     changePlan: ['Chạy typecheck + build', 'Triển khai bản Preview tách biệt'],
@@ -1391,7 +1391,7 @@ const PROMPTS: PromptDoc[] = [
     tags: ['Architecture', 'Governance', 'Core'],
     content: 'Xây dựng nền tảng quản trị công nghệ tập trung TIM TECH HUB: Project 360 động, Service Adapter chuẩn hóa, Setup Wizard, Control Centers (GitHub/Vercel/DB/Payment), Secret Vault references, AI Operations có kiểm soát, Approval Engine, Testing Center và Production Readiness checklist.',
     updatedAt: NOW,
-    updatedBy: 'taminhnghia.vn@gmail.com',
+    updatedBy: 'owner@tim.example',
   },
   {
     id: 'prm-2',
@@ -1402,7 +1402,7 @@ const PROMPTS: PromptDoc[] = [
     tags: ['Security', 'RBAC', 'Supabase'],
     content: 'Mọi truy vấn dữ liệu phải gắn project_id / tenant_id và kiểm tra RLS. Không dùng chung một API key toàn quyền cho toàn bộ hệ sinh thái khi có thể cấp quyền hẹp hơn. Tuyệt đối không đưa secret vào log, frontend, GitHub hoặc AI prompt.',
     updatedAt: NOW,
-    updatedBy: 'taminhnghia.vn@gmail.com',
+    updatedBy: 'owner@tim.example',
   },
   {
     id: 'prm-3',
@@ -1413,7 +1413,7 @@ const PROMPTS: PromptDoc[] = [
     tags: ['Payment', 'Sandbox'],
     content: '1. Tạo kênh Sandbox trên PayOS.\n2. Khai báo tham chiếu secret trong Environment Registry.\n3. Kiểm thử webhook ký checksum.\n4. Chỉ gửi yêu cầu Approval kích hoạt Production sau khi nghiệm thu E2E.',
     updatedAt: NOW,
-    updatedBy: 'taminhnghia.vn@gmail.com',
+    updatedBy: 'owner@tim.example',
   },
   {
     id: 'prm-4',
@@ -1424,7 +1424,7 @@ const PROMPTS: PromptDoc[] = [
     tags: ['AI', 'Compliance'],
     content: 'Phân tích hồ sơ ứng viên dựa trên tiêu chí kỹ năng và kinh nghiệm công khai. Không lưu trữ thông tin nhạy cảm không cần thiết và luôn hiển thị lý do gợi ý để bộ phận nhân sự phê duyệt.',
     updatedAt: NOW,
-    updatedBy: 'taminhnghia.vn@gmail.com',
+    updatedBy: 'owner@tim.example',
   },
   {
     id: 'prm-5',
@@ -1451,7 +1451,7 @@ const AI_TASKS: AiTask[] = [
     status: 'completed',
     result: 'Tổng hợp nhanh (mẫu seed): NEXO ONE hiện ở trạng thái TESTING (74%). Trước khi mở Staging cần: (1) Tham chiếu DATABASE_URL trong secret store, (2) Chạy kiểm tra Supabase Connection Pool sau khi cấp quyền, (3) Xác nhận kế hoạch sao lưu tự động và khôi phục dữ liệu.',
     modelUsed: 'seed-summary',
-    createdBy: 'taminhnghia.vn@gmail.com',
+    createdBy: 'owner@tim.example',
     createdAt: '2026-12-24T16:00:00.000Z',
     completedAt: '2026-12-24T16:00:12.000Z',
   },
@@ -1555,7 +1555,7 @@ const AUDIT_LOGS: AuditLogEntry[] = [
   {
     id: 'aud-2',
     timestamp: '2026-12-23T09:20:00.000Z',
-    actor: 'taminhnghia.vn@gmail.com',
+    actor: 'owner@tim.example',
     role: 'owner',
     action: 'approval.approved',
     resourceType: 'approval',
@@ -2420,7 +2420,7 @@ export function createSeedStore(): HubStore {
     meta: {
       initializedAt: NOW,
       mode: 'experience_demo',
-      schemaVersion: '3.1.0',
+      schemaVersion: '3.2.0',
     },
   };
   return ensureMasterPortfolio(base, buildDefaultReadiness);

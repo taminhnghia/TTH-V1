@@ -1,24 +1,27 @@
-# SECURITY.md — TIM TECH HUB V2.0.0
+# SECURITY — TIM TECH HUB V3.2.0
 
 ## Verified Safeguards
 
-1. **No client-header privilege escalation in Production**:
-   - When `APP_MODE=production` (or when Supabase Auth is configured without `ALLOW_DEMO_ROLE_PREVIEW=true`), the server verifies `Authorization: Bearer <jwt>` against Supabase `/auth/v1/user`.
-   - `x-tim-role` and `x-tim-actor` headers are completely ignored in `supabase_jwt` mode.
-   - Unauthenticated state-changing requests fail closed with HTTP `401`.
-2. **Isolated Experience Mode**:
-   - When running in default Experience Mode (`experience_demo_isolated`), role switching previews RBAC strictly inside the isolated demo dataset.
-   - External real-world mutations remain disabled (`externalMutationsDisabled: true`).
-3. **Secret & Credential Boundaries**:
-   - API keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `VERCEL_TOKEN`, `SUPABASE_SERVICE_ROLE_KEY`) remain strictly server-side in `process.env`.
-   - Never stored in `localStorage`, never prefixed with `VITE_`, and never returned by `/api/store` or `/api/runtime`.
-   - `ownerIdentity.passcodeHash` and `passcodeSalt` are stripped before sending `/api/store`.
-   - Secret regex guard rejects accidental plaintext API keys/private keys pasted into Knowledge Base or env metadata notes.
-   - Platform never collects external passwords, OTP codes, or TOTP seeds.
-4. **Transport & API Hardening**:
-   - Security headers enabled (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `Strict-Transport-Security` in HTTPS/prod).
-   - Per-IP in-memory rate limiting across read, write, and AI routes.
-   - Safe JSON error handler prevents stack trace leakage.
-   - Unknown `/api/*` routes return JSON `404`, never HTML.
-5. **Database RLS**:
-   - `supabase/migrations/0001_tim_tech_hub_schema.sql` enables Row Level Security on all tables, enforces `app_metadata.role` checks, protects `owner_only` approval gates, and keeps `audit_logs` append-only.
+- **Authentication & Authorization (`auth.ts`)**:
+  - In `APP_MODE=production` / `supabase_jwt`, all `/api/*` endpoints except minimal `/api/health`, `/api/health/live`, and `/api/health/ready` require a verified Supabase Bearer JWT or secure `__Host-tim-session` cookie (`HttpOnly; Secure; SameSite=Strict`).
+  - Client-supplied `x-tim-role` and `x-tim-actor` headers are ignored in production.
+  - Default-deny project scoping (`filterStoreByProjectScope`) restricts non-privileged actors across all project-scoped collections.
+  - AI Agents (`ai_agent`) cannot self-approve owner gates, prompt approvals, or SOCIVI releases.
+- **CSRF Protection**: Cookie-authenticated mutations require both `x-tim-session: 1` and a matching `Origin` header against `X-Forwarded-Host` / `Host`.
+- **DNS-Resolved SSRF Guard (`security.ts`)**:
+  - `validatePublicHttpsTargetWithDns()` resolves all A/AAAA DNS records before outbound probe requests.
+  - Blocks non-HTTPS schemes, embedded credentials, loopback, RFC1918 private ranges, CGNAT (`100.64.0.0/10`), link-local/cloud metadata (`169.254.169.254`), IPv6 ULA/link-local, and IPv4-mapped IPv6 (`::ffff:127.0.0.1`).
+  - `safePublicHttpsFetch()` re-validates every redirect hop (max 3 hops).
+- **Secrets Redaction & Operational Data Separation**:
+  - API keys and tokens remain server-side only (never prefixed with `VITE_`).
+  - `redactSecrets()` and `redactErrorMessage()` strip bearer tokens, API keys, JWTs, and database connection credentials before returning errors or storing log excerpts.
+  - `data/tim-tech-hub.json` is gitignored; `data/tim-tech-hub.fixture.json` and `src/seedData.ts` were sanitized to replace personal `@gmail.com` addresses with `@tim.example` fixtures and remove session/login history records.
+- **Rate Limiting**: Per-IP bounded sliding windows on login (`10/min`), AI routes (`25/min`), mutations (`120/min`), and reads (`300/min`).
+
+## Remediation Recommendation for Previously Exposed Git Data
+
+- In earlier repository history, `data/tim-tech-hub.json` and `src/seedData.ts` contained personal `@gmail.com` addresses, demo sessions, and login history entries (no plaintext API keys, `sk-*`, `ghp_*`, `AIza*`, or JWTs were detected).
+- Recommended actions on the upstream GitHub repo (`taminhnghia/TTH-V1`):
+  1. Ensure `data/tim-tech-hub.json` is untracked (`git rm --cached data/tim-tech-hub.json`) and kept ignored.
+  2. If personal email privacy in git history is required, coordinate a repository history scrub (`git filter-repo`) and verify collaborators re-clone.
+  3. Rotate any tokens if they were ever pasted into external logs or issues.

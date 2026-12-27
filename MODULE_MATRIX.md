@@ -1,9 +1,11 @@
-# MODULE_MATRIX.md — TH01–TH100+
+# MODULE MATRIX — TIM TECH HUB V3.2.0
 
-TIM TECH HUB preserves the full 100-module catalog (`src/modulesCatalog.ts`) plus Master Project Portfolio and SMP02 V2.0.0 foundation upgrades:
-
-- **TH01–TH36 (Core Tech OS & Dynamic Project Lifecycle)**: Implemented (Project 360, 17 service adapters, Setup Wizard, Control Centers, Env metadata, Approvals, Testing Center 13 categories, Readiness Matrix, Prompt/Docs Hub, Audit Log, VI/EN, Light/Dark, live Gemini AI Ops).
-- **TH37–TH60 (Identity, MFA Metadata & AI Auto Config)**: Implemented (Owner bootstrap via `scrypt`, MFA/recovery metadata without storing OTP/TOTP seeds, sessions/devices, service accounts, secret-redacting discovery scanner, HTTPS-only human checkpoints, sync pipelines, batch config jobs).
-- **TH61–TH100 (AI Software Factory V1.0)**: Implemented (One Command Creation, 18-role Agent Orchestrator, secret-guarded Knowledge Base, versioned SMP01/SMP02 Prompt Engine, Multi-AI Dev Gateway with Gemini/OpenAI/Anthropic/AI Studio/Coding Agent honest status, bounded Auto Iteration, Durable Workflows, 4-Gate Approvals, Cost Budgets, Release Engine, Continuous Improvement).
-- **Master Project Portfolio (`TIM001`–`TIM044`)**: Implemented (44 candidate profiles, 8 groups, `NEEDS_REVIEW` at 0%, live paginated GitHub Auto Discovery, honest Vercel discovery, rule-based auto-mapping, AI Portfolio Audit, batch planner with max concurrency 5, Master Production Setup).
-- **SMP02 / SMP02A V2.0.0 Foundation**: Implemented (Vercel `vercel.json` + `api/index.ts`, Storage Adapter with zero Vercel FS writes, production JWT auth locking out `x-tim-role` spoofing, security headers, rate limiting, JSON 404 catch-all, ErrorBoundary, Supabase SQL migration + RLS, GitHub Actions CI, automated smoke tests).
+| Domain / Range | Module Group | V3.2.0 Status | Notes |
+|---|---|---|---|
+| TH01–TH12 | Core Shell, Navigation, Command Palette, i18n | ACTIVE | Compact 8-group nav, VI/EN, `Ctrl+K` palette |
+| TH13–TH28 | Master Project Portfolio (`TIM001`–`TIM044`+) | ACTIVE | Preserves all 44 IDs, zero fabricated progress |
+| TH29–TH45 | Persistence & Runtime Health Core | UPGRADED (V3.2.0) | Zero unsafe `saveStore()` calls; fail-closed production; `/api/health/live` + `/ready` + `/api/runtime` |
+| TH46–TH60 | Security, RBAC, Auth & SSRF Guard | UPGRADED (V3.2.0) | DNS-resolved SSRF guard, redirect checks, CSRF Origin check, secret redaction, sanitized fixture |
+| TH61–TH76 | Unified Service Connection Center | UPGRADED (V3.2.0) | 15 integrations, 6 honest states, live probe/retry (`POST /api/adapters/:id/probe`) |
+| TH77–TH90 | AI Software Factory & 18 Agent Roles | ACTIVE | Owner-only gate approval, prompt versioning, budget caps |
+| TH91–TH100+ | Automated Error Engine, Drive Registry, SOCIVI | UPGRADED (V3.2.0) | 14 error classes with root cause, redacted logs, HOLD/DRY_RUN guards |
