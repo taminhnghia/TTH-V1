@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * TIM TECH HUB V2.2.0 — Playwright E2E configuration (Desktop + Mobile viewports).
+ * TIM TECH HUB V3.2.1 — Playwright E2E configuration (Desktop + Mobile viewports).
  * Note: Browser execution requires Chromium binaries (`npx playwright install chromium`).
  * When run without browsers installed in CI/sandbox, mark E2E honestly as NOT_RUN.
  */

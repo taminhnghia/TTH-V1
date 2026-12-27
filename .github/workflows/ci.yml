@@ -1,4 +1,4 @@
-name: TIM TECH HUB CI (V3.2.0)
+name: TIM TECH HUB CI (V3.2.1)
 
 on:
   push:
@@ -31,19 +31,19 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
+          cache-dependency-path: package-lock.json
 
-      - name: Locked dependency install
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+      - name: Reproducible locked install (npm ci)
+        run: npm ci --no-audit --no-fund
 
       - name: Secret hygiene scan
         run: |
           ! grep -rnE '(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{30,}|-----BEGIN [A-Z ]+PRIVATE KEY-----)' \
-            --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude='*.lock' .
+            --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude='*.lock' --exclude='package-lock.json' .
+
+      - name: Sanitized fixture check (no personal Gmail addresses)
+        run: |
+          ! grep -rnE '@gmail\.com' data/tim-tech-hub.fixture.json src/seedData.ts
 
       - name: TypeScript typecheck
         run: npm run lint
@@ -54,10 +54,10 @@ jobs:
       - name: API & domain smoke tests
         run: npm test
 
-      - name: Persistence, concurrency, health & SSRF reliability tests
+      - name: Persistence, concurrency, idempotency, Supabase recovery & SSRF tests
         run: npm run test:reliability
 
-      - name: Dependency audit (high/critical advisory report)
+      - name: Dependency audit report (non-blocking)
         run: npm audit --omit=dev --audit-level=high || true
 
   e2e:
@@ -78,14 +78,10 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
+          cache-dependency-path: package-lock.json
 
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+      - name: Reproducible locked install (npm ci)
+        run: npm ci --no-audit --no-fund
 
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium

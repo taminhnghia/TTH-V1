@@ -1,5 +1,32 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.2.1 (2026-12-27) — Production Reliability Hotfix
+
+### CI/CD & Lockfile Reconciliation
+- Generated and committed `package-lock.json` and aligned `esbuild` from `^0.25.0` to `^0.28.0` to resolve the `vite@8.4.6` peer dependency conflict cleanly (0 production vulnerabilities on `npm audit --omit=dev --audit-level=high`).
+- Updated `.github/workflows/ci.yml` to use `cache: 'npm'` with `cache-dependency-path: package-lock.json` and strict `npm ci --no-audit --no-fund`, fixing GitHub Actions workflow run `52113478016`.
+- Fixed two latent CI blockers discovered during verification: dynamic synthetic secret literal in `tests/smoke.test.mjs` (so secret hygiene scan scans `tests/` without false positives) and stale `'2.2.0'` assertion + viewport-aware mobile nav assertion in `tests/e2e/smoke.spec.ts`.
+- Added `role="dialog"`, `aria-modal="true"`, and `aria-label` to `CommandPalette.tsx` for accessibility and Playwright E2E compatibility.
+
+### Full-Lifecycle Concurrency Control
+- Extended `AsyncMutationMutex` in `storage.ts` and `/api` middleware in `server.ts` to lock the full read-modify-commit lifecycle for mutating requests (not just `persistOrRespond()`), preventing dirty reads, lost updates, rollback contamination, and stale snapshots.
+- Added automatic in-memory rollback when uncommitted mutating handlers return HTTP `>= 400`.
+- Parameterized `createApp(options?: { storageAdapter?: StorageAdapter })` so isolated HTTP regression tests exercise real Express routes directly.
+
+### Complete Actor-Scoped Durable Idempotency
+- Added `computeIdempotencyFingerprint()` and `IdempotencyCache.lookup()`/`record()`/`pruneDurableMap()` in `storage.ts`.
+- Added pre-mutation idempotency consultation in `server.ts` keyed by actor + method + path + idempotency key, returning `422` on payload mismatch, replaying cached responses with `X-Idempotent-Replay: true`, and persisting `store.idempotencyRecords` **before** sending HTTP responses to eliminate post-response mutex-release races and support cross-instance replay.
+
+### Supabase Validation & Recovery
+- Added `isValidHubStoreSnapshot()` so malformed production rows fail closed and are never treated as empty databases.
+- Gated `dbReady` behind `snapshotLoaded` so readiness never reports `true` before a valid committed snapshot is loaded or seeded.
+- Handled cold-start seed races (`409` → `OptimisticLockError` → reload winning snapshot), timeout-after-commit reconciliation on `PATCH`, and outage-to-recovery synchronization (`needsReload`).
+
+### Verification & Docs
+- Updated `tests/reliability.test.mjs` (`7/7` PASS) with real HTTP concurrency, HTTP idempotency (sequential, concurrent, mismatch, cross-actor, cross-instance), and mock Supabase recovery tests.
+- Verified `npm test` (`16/16` PASS), `tsc --noEmit` (0 errors), `vite build` (PASS), secret scan (PASS), and fixture email scan (PASS).
+- Added `RELEASE_REPORT_V3_2_1.md` and updated `TEST_REPORT.md` and core docs to V3.2.1.
+
 ## V3.2.0 (2026-12-27) — Production Reliability & Autonomous AI Software Factory
 
 ### P0 Fixed

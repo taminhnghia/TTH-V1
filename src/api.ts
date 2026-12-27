@@ -10,6 +10,7 @@ export interface RuntimeMetadata {
   dbReady?: boolean;
   dbHealthy?: boolean;
   dbInitialized?: boolean;
+  snapshotLoaded?: boolean;
   storeVersion?: number;
   lastHealthCheckAt?: string | null;
   lastDbError?: string | null;

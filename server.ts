@@ -6,12 +6,15 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
   AsyncMutationMutex,
+  computeIdempotencyFingerprint,
   createStorageAdapter,
   DatabaseUnavailableError,
   IdempotencyCache,
+  isValidHubStoreSnapshot,
   isVercelRuntime,
   OptimisticLockError,
   redactErrorMessage,
+  type StorageAdapter,
 } from './storage.ts';
 import {
   containsPlaintextSecret,
@@ -116,9 +119,9 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.2.0';
+const SCHEMA_VERSION = '3.2.1';
 const SERVER_STARTED_AT = Date.now();
-const storageAdapter = createStorageAdapter();
+const defaultStorageAdapter = createStorageAdapter();
 
 function computeRevisionHash(payload: unknown): string {
   return `sha256:${crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16)}`;
@@ -437,13 +440,14 @@ function classifyBuildLog(rawLog: string): {
 }
 
 
-function buildRuntimeMetadata() {
-  const storage = storageAdapter.getRuntimeInfo();
+function buildRuntimeMetadata(adapter: StorageAdapter = defaultStorageAdapter) {
+  const storage = adapter.getRuntimeInfo();
   const appMode = getAppMode();
   const authMode = getAuthMode();
   const dbReady = storage.dbReady;
   const dbHealthy = storage.dbHealthy;
   const dbInitialized = storage.dbInitialized;
+  const snapshotLoaded = storage.snapshotLoaded;
   return {
     appMode,
     authMode,
@@ -454,12 +458,13 @@ function buildRuntimeMetadata() {
     dbReady,
     dbHealthy,
     dbInitialized,
+    snapshotLoaded,
     storeVersion: storage.currentVersion,
     lastHealthCheckAt: storage.lastHealthCheckAt,
     lastDbError: storage.lastError,
     externalMutationsDisabled: !areExternalMutationsAllowed(),
     schemaVersion: SCHEMA_VERSION,
-    productionFailClosed: appMode === 'production' && (!dbReady || !dbHealthy),
+    productionFailClosed: appMode === 'production' && (!dbReady || !dbHealthy || !snapshotLoaded),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
     anthropicConfigured: Boolean(process.env.ANTHROPIC_API_KEY),
@@ -471,7 +476,7 @@ function buildRuntimeMetadata() {
   };
 }
 
-function sanitizeStoreForClient(store: HubStore) {
+function sanitizeStoreForClient(store: HubStore, adapter: StorageAdapter = defaultStorageAdapter) {
   return {
     ...store,
     ownerIdentity: {
@@ -479,7 +484,7 @@ function sanitizeStoreForClient(store: HubStore) {
       passcodeHash: null,
       passcodeSalt: null,
     },
-    runtime: buildRuntimeMetadata(),
+    runtime: buildRuntimeMetadata(adapter),
   };
 }
 
@@ -604,7 +609,8 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-export function createApp() {
+export function createApp(options?: { storageAdapter?: StorageAdapter }) {
+  const storageAdapter = options?.storageAdapter || defaultStorageAdapter;
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -614,13 +620,24 @@ export function createApp() {
   let store = loadStoreSyncFallback();
   let initPromise: Promise<void> | null = null;
   const mutationMutex = new AsyncMutationMutex();
-  const idempotencyCache = new IdempotencyCache(500, 5 * 60_000);
+  const idempotencyCache = new IdempotencyCache(500, 24 * 60 * 60_000);
 
   const getCurrentVersion = () => storageAdapter.getRuntimeInfo().currentVersion;
 
+  const reloadLatestStore = async () => {
+    try {
+      const fresh = await storageAdapter.load();
+      if (fresh.store && isValidHubStoreSnapshot(fresh.store)) {
+        store = normalizeLoadedStore(fresh.store);
+      }
+    } catch (err) {
+      console.warn('[storage] Reload latest failed:', redactErrorMessage(err));
+    }
+  };
+
   const ensureInitialized = async () => {
     const info = storageAdapter.getRuntimeInfo();
-    if (info.dbInitialized && info.dbHealthy) return;
+    if (info.dbInitialized && info.dbHealthy && info.snapshotLoaded) return;
     if (!initPromise) {
       initPromise = (async () => {
         try {
@@ -628,19 +645,21 @@ export function createApp() {
           if (!result.ready) {
             return;
           }
-          if (result.store && Array.isArray(result.store.projects) && Array.isArray(result.store.services)) {
+          if (result.store && isValidHubStoreSnapshot(result.store)) {
             store = normalizeLoadedStore(result.store);
-          } else {
-            // Only seed when storage was verified empty (never overwrite existing DB data)
-            if (getAppMode() === 'production') {
-              // In production, seed ONLY on a genuinely empty database row (version === 0)
-              const freshSeed = createSeedStore();
+          } else if (result.store === null && result.version === 0) {
+            // ONLY seed when storage was positively verified empty (HTTP 200 [] / file absent).
+            const freshSeed = createSeedStore();
+            try {
               await storageAdapter.save(freshSeed, 0);
               store = freshSeed;
-            } else {
-              const freshSeed = createSeedStore();
-              await storageAdapter.save(freshSeed, result.version);
-              store = freshSeed;
+            } catch (seedErr) {
+              if (seedErr instanceof OptimisticLockError) {
+                // Another instance won the cold-start seed race — load its committed snapshot!
+                await reloadLatestStore();
+              } else {
+                throw seedErr;
+              }
             }
           }
         } catch (err) {
@@ -671,14 +690,19 @@ export function createApp() {
     });
   });
 
-  // Readiness probe — actively probes storage to recover automatically after transient outages
+  // Readiness probe — actively probes storage and reloads committed snapshot on recovery
   app.get('/api/health/ready', async (req: Request, res: Response) => {
     const probe = await storageAdapter.probeHealth(false);
-    if (probe.healthy && !storageAdapter.getRuntimeInfo().dbInitialized) {
-      await ensureInitialized();
+    if (probe.healthy) {
+      const info = storageAdapter.getRuntimeInfo();
+      if (!info.dbInitialized || !info.snapshotLoaded) {
+        await ensureInitialized();
+      } else if (probe.needsReload) {
+        await mutationMutex.runExclusive(() => reloadLatestStore());
+      }
     }
-    const runtime = buildRuntimeMetadata();
-    const ready = runtime.dbReady && runtime.dbHealthy;
+    const runtime = buildRuntimeMetadata(storageAdapter);
+    const ready = runtime.dbReady && runtime.dbHealthy && runtime.snapshotLoaded;
     const actor = getVerifiedActor(req);
     if (actor.authMode === 'supabase_jwt' && !actor.authenticated) {
       res.status(ready ? 200 : 503).json({
@@ -687,6 +711,7 @@ export function createApp() {
         dbReady: runtime.dbReady,
         dbHealthy: runtime.dbHealthy,
         dbInitialized: runtime.dbInitialized,
+        snapshotLoaded: runtime.snapshotLoaded,
         version: SCHEMA_VERSION,
       });
       return;
@@ -703,14 +728,18 @@ export function createApp() {
   app.get('/api/health', async (req: Request, res: Response) => {
     await ensureInitialized();
     const info = storageAdapter.getRuntimeInfo();
-    if (!info.dbHealthy) {
-      const recovered = await storageAdapter.probeHealth(false);
-      if (recovered.healthy) {
-        await ensureInitialized();
+    if (!info.dbHealthy || !info.snapshotLoaded) {
+      const probe = await storageAdapter.probeHealth(false);
+      if (probe.healthy) {
+        if (!info.dbInitialized || !info.snapshotLoaded) {
+          await ensureInitialized();
+        } else if (probe.needsReload) {
+          await mutationMutex.runExclusive(() => reloadLatestStore());
+        }
       }
     }
-    const runtime = buildRuntimeMetadata();
-    const healthy = runtime.dbReady && runtime.dbHealthy;
+    const runtime = buildRuntimeMetadata(storageAdapter);
+    const healthy = runtime.dbReady && runtime.dbHealthy && runtime.snapshotLoaded;
     const actor = getVerifiedActor(req);
     if (actor.authMode === 'supabase_jwt' && !actor.authenticated) {
       res.status(healthy ? 200 : 503).json({
@@ -720,7 +749,7 @@ export function createApp() {
       });
       return;
     }
-    res.status(getAppMode() === 'production' && !healthy ? 503 : healthy ? 200 : 503).json({
+    res.status(healthy ? 200 : 503).json({
       ok: healthy,
       status: healthy ? 'ok' : 'unavailable',
       mode: store.meta.mode,
@@ -732,29 +761,24 @@ export function createApp() {
     });
   });
 
-  const reloadLatestStore = async () => {
-    try {
-      const fresh = await storageAdapter.load();
-      if (fresh.store && Array.isArray(fresh.store.projects) && Array.isArray(fresh.store.services)) {
-        store = normalizeLoadedStore(fresh.store);
-      }
-    } catch (err) {
-      console.warn('[storage] Reload latest failed:', redactErrorMessage(err));
-    }
-  };
+  const isExternalNonStoreMutation = (reqPath: string): boolean =>
+    reqPath.startsWith('/adapters/') && reqPath.endsWith('/probe') ||
+    reqPath.startsWith('/factory/providers/') && reqPath.endsWith('/probe') ||
+    reqPath === '/smp05/deployments/probe' ||
+    reqPath.startsWith('/session/');
 
   /**
    * Serialized, rollback-safe, optimistic-lock-enforced persistence commit.
+   * When invoked inside the full-lifecycle request mutex (`res.locals.__mutationLockHeld`),
+   * commits directly without re-acquiring the mutex (no deadlock).
    * Returns `true` ONLY after durable persistence is confirmed.
-   * On version conflict -> restores previousSnapshot, reloads committed store, returns HTTP 409.
-   * On DB outage -> restores previousSnapshot, returns HTTP 503.
    */
   const persistOrRespond = async (
     req: Request,
     res: Response,
     previousSnapshot: HubStore
   ): Promise<boolean> => {
-    return mutationMutex.runExclusive(async () => {
+    const executeCommit = async (): Promise<boolean> => {
       const currentVersion = getCurrentVersion();
       const expectedHeader = parseExpectedVersion(req);
       const expectedVersion = expectedHeader !== undefined ? expectedHeader : currentVersion;
@@ -774,16 +798,10 @@ export function createApp() {
 
       try {
         const saved = await storageAdapter.save(store, expectedVersion);
+        res.locals.__mutationCommitted = true;
+        res.locals.__committedVersion = saved.version;
         res.setHeader('x-store-version', String(saved.version));
         res.setHeader('ETag', `"${saved.version}"`);
-        const idemKey = parseIdempotencyKey(req);
-        if (idemKey) {
-          idempotencyCache.set(`${req.method}:${req.path}:${idemKey}`, {
-            status: 200,
-            body: null,
-            version: saved.version,
-          });
-        }
         return true;
       } catch (err) {
         store = structuredClone(previousSnapshot);
@@ -806,11 +824,16 @@ export function createApp() {
         });
         return false;
       }
-    });
+    };
+
+    if (res.locals.__mutationLockHeld) {
+      return executeCommit();
+    }
+    return mutationMutex.runExclusive(executeCommit);
   };
 
-  // Fail closed in Production if database is unavailable, reject stale optimistic lock headers,
-  // and capture a pre-mutation snapshot for automatic rollback on every mutating route.
+  // Full read-modify-commit request locking, fail-closed production check,
+  // actor-scoped idempotency lookup + durable replay, and automatic rollback on failure.
   app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
     if (req.path === '/health' || req.path === '/health/live' || req.path === '/health/ready') {
       next();
@@ -818,45 +841,151 @@ export function createApp() {
     }
     await ensureInitialized();
     const info = storageAdapter.getRuntimeInfo();
-    if (!info.dbHealthy) {
+    if (!info.dbHealthy || !info.snapshotLoaded) {
       const recovered = await storageAdapter.probeHealth(false);
       if (recovered.healthy) {
-        await ensureInitialized();
+        if (!info.dbInitialized || !info.snapshotLoaded) {
+          await ensureInitialized();
+        } else if (recovered.needsReload) {
+          await mutationMutex.runExclusive(() => reloadLatestStore());
+        }
       }
     }
     const runtime = storageAdapter.getRuntimeInfo();
-    if (getAppMode() === 'production' && (!runtime.dbReady || !runtime.dbHealthy)) {
+    if (getAppMode() === 'production' && (!runtime.dbReady || !runtime.dbHealthy || !runtime.snapshotLoaded)) {
       res.status(503).json({
-        error: 'Cơ sở dữ liệu Production không khả dụng. Hệ thống từ chối xử lý để đảm bảo an toàn (fail-closed).',
+        error: 'Cơ sở dữ liệu Production không khả dụng hoặc chưa nạp snapshot hợp lệ (fail-closed).',
         code: 'DATABASE_UNAVAILABLE',
         persistenceMode: runtime.persistenceMode,
       });
       return;
     }
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-      const expectedHeader = parseExpectedVersion(req);
-      const currentVersion = getCurrentVersion();
-      if (expectedHeader !== undefined && expectedHeader !== currentVersion) {
-        await reloadLatestStore();
-        const latestVer = getCurrentVersion();
-        res.status(409).json({
-          error: `Xung đột phiên bản dữ liệu (kỳ vọng v${expectedHeader}, hiện tại v${latestVer}). Dữ liệu không bị ghi đè.`,
-          code: 'VERSION_CONFLICT',
-          expectedVersion: expectedHeader,
-          currentVersion: latestVer,
-        });
+
+    const isMutation = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
+    if (!isMutation || isExternalNonStoreMutation(req.path)) {
+      next();
+      return;
+    }
+
+    // Acquire exclusive lock for the FULL read -> modify -> commit lifecycle!
+    const release = await mutationMutex.acquire();
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      // Guarantee rollback if handler modified shared store without committing or failed with 4xx/5xx
+      if (!res.locals.__mutationCommitted && res.locals.__previousSnapshot) {
+        store = structuredClone(res.locals.__previousSnapshot);
+      }
+      release();
+    };
+    res.on('finish', releaseOnce);
+    res.on('close', releaseOnce);
+    res.locals.__mutationLockHeld = true;
+
+    // Refresh remote state if previously marked needing reload (prevents stale serverless snapshots)
+    const liveInfo = storageAdapter.getRuntimeInfo();
+    if (liveInfo.persistenceMode === 'supabase_postgres' && (!liveInfo.dbHealthy || !liveInfo.snapshotLoaded)) {
+      await reloadLatestStore();
+    }
+
+    // Actor-scoped idempotency check BEFORE executing mutation
+    const idemKey = parseIdempotencyKey(req);
+    const actor = getVerifiedActor(req);
+    let scopedIdemKey: string | null = null;
+    let payloadFingerprint: string | null = null;
+
+    if (idemKey) {
+      scopedIdemKey = `${actor.role}:${actor.actor}:${req.method}:${req.path}:${idemKey}`;
+      payloadFingerprint = computeIdempotencyFingerprint(req.method, req.path, req.body);
+      const lookup = idempotencyCache.lookup(scopedIdemKey, payloadFingerprint, store.idempotencyRecords);
+      if (lookup.hit) {
+        if (lookup.mismatch) {
+          releaseOnce();
+          res.status(422).json({
+            error: 'Idempotency-Key đã được dùng với payload khác. Vui lòng tạo key mới cho yêu cầu mới.',
+            code: 'IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD',
+          });
+          return;
+        }
+        res.setHeader('X-Idempotent-Replay', 'true');
+        if (typeof lookup.version === 'number') {
+          res.setHeader('x-store-version', String(lookup.version));
+          res.setHeader('ETag', `"${lookup.version}"`);
+        }
+        res.status(lookup.status || 200).json(lookup.body);
         return;
       }
-      // Capture clean pre-mutation snapshot for transactional rollback
-      res.locals.__previousSnapshot = structuredClone(store);
     }
+
+    // Check optimistic lock header BEFORE executing mutation
+    const expectedHeader = parseExpectedVersion(req);
+    const currentVersion = getCurrentVersion();
+    if (expectedHeader !== undefined && expectedHeader !== currentVersion) {
+      await reloadLatestStore();
+      const latestVer = getCurrentVersion();
+      res.status(409).json({
+        error: `Xung đột phiên bản dữ liệu (kỳ vọng v${expectedHeader}, hiện tại v${latestVer}). Dữ liệu không bị ghi đè.`,
+        code: 'VERSION_CONFLICT',
+        expectedVersion: expectedHeader,
+        currentVersion: latestVer,
+      });
+      return;
+    }
+
+    // Capture clean pre-mutation snapshot INSIDE the exclusive lock
+    res.locals.__previousSnapshot = structuredClone(store);
+
+    // Intercept res.json so successful idempotent commits store exact response for replay
+    // (both in fast memory cache AND durably inside store.idempotencyRecords).
+    if (scopedIdemKey && payloadFingerprint) {
+      const origJson = res.json.bind(res);
+      res.json = ((body: unknown) => {
+        if (res.locals.__mutationCommitted && res.statusCode >= 200 && res.statusCode < 300) {
+          const committedVer = typeof res.locals.__committedVersion === 'number'
+            ? res.locals.__committedVersion
+            : getCurrentVersion();
+          const durableRecord = idempotencyCache.record(scopedIdemKey!, {
+            fingerprint: payloadFingerprint!,
+            status: res.statusCode,
+            body,
+            version: committedVer,
+          });
+          if (!store.idempotencyRecords) store.idempotencyRecords = {};
+          store.idempotencyRecords[scopedIdemKey!] = durableRecord;
+          idempotencyCache.pruneDurableMap(store.idempotencyRecords, 200);
+          // Persist durable idempotency record BEFORE sending response (and before
+          // res.on('finish') releases the mutex), preventing any post-response version race!
+          const origStatus = res.statusCode;
+          storageAdapter
+            .save(store, committedVer)
+            .then((saved) => {
+              res.locals.__committedVersion = saved.version;
+              if (!res.headersSent) {
+                res.setHeader('x-store-version', String(saved.version));
+                res.setHeader('ETag', `"${saved.version}"`);
+              }
+              res.statusCode = origStatus;
+              origJson(body);
+            })
+            .catch(() => {
+              // Primary mutation already committed; replay remains available in memory cache.
+              res.statusCode = origStatus;
+              origJson(body);
+            });
+          return res;
+        }
+        return origJson(body);
+      }) as Response['json'];
+    }
+
     next();
   });
 
   // Explicit unified runtime capabilities endpoint (protected in Production)
   app.get('/api/runtime', (_req: Request, res: Response) => {
     res.json({
-      ...buildRuntimeMetadata(),
+      ...buildRuntimeMetadata(storageAdapter),
       uptimeSec: Math.floor((Date.now() - SERVER_STARTED_AT) / 1000),
       timestamp: new Date().toISOString(),
     });
@@ -948,7 +1077,7 @@ export function createApp() {
   // Get full store (sanitized + strict default-deny project scope filtering)
   app.get('/api/store', (req: Request, res: Response) => {
     const actor = getVerifiedActor(req);
-    const sanitized = sanitizeStoreForClient(store);
+    const sanitized = sanitizeStoreForClient(store, storageAdapter);
     const scoped = filterStoreByProjectScope(sanitized, actor);
     res.setHeader('x-store-version', String(getCurrentVersion()));
     res.json(scoped);
@@ -4710,7 +4839,7 @@ export function createApp() {
     });
     const persisted = await persistOrRespond(req, res, previousSnapshot);
     if (!persisted) return;
-    res.json(sanitizeStoreForClient(store));
+    res.json(sanitizeStoreForClient(store, storageAdapter));
   });
 
   // ==================== V3.0 / SMP05 PERSISTENT CUSTOMER ZERO & FACTORY APIS ====================
@@ -5468,7 +5597,7 @@ async function startLocalServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    const info = storageAdapter.getRuntimeInfo();
+    const info = defaultStorageAdapter.getRuntimeInfo();
     console.log(`TIM TECH HUB V${SCHEMA_VERSION} running at http://localhost:${PORT} [${info.persistenceMode}]`);
   });
 }

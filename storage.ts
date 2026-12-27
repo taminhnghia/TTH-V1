@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import type { HubStore } from './src/types.ts';
+import type { DurableIdempotencyRecord, HubStore } from './src/types.ts';
 
 export type PersistenceMode =
   | 'local_json'
@@ -17,6 +17,7 @@ export interface StorageRuntimeInfo {
   dbReady: boolean;
   dbHealthy: boolean;
   dbInitialized: boolean;
+  snapshotLoaded: boolean;
   currentVersion: number;
   lastHealthCheckAt: string | null;
   lastError: string | null;
@@ -59,6 +60,16 @@ export interface StorageLoadResult {
 
 export interface StorageSaveResult {
   version: number;
+  recoveredFromTimeoutCommit?: boolean;
+}
+
+export interface HealthProbeResult {
+  healthy: boolean;
+  error: string | null;
+  checkedAt: string;
+  version: number;
+  recovered?: boolean;
+  needsReload?: boolean;
 }
 
 export interface StorageAdapter {
@@ -67,12 +78,23 @@ export interface StorageAdapter {
   init(): Promise<StorageInitResult>;
   load(): Promise<StorageLoadResult>;
   save(store: HubStore, expectedVersion?: number): Promise<StorageSaveResult>;
-  probeHealth(force?: boolean): Promise<{ healthy: boolean; error: string | null; checkedAt: string; version: number }>;
+  probeHealth(force?: boolean): Promise<HealthProbeResult>;
   getRuntimeInfo(): StorageRuntimeInfo;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'tim-tech-hub.json');
+
+export function isValidHubStoreSnapshot(candidate: unknown): candidate is HubStore {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false;
+  const obj = candidate as Record<string, unknown>;
+  return (
+    Array.isArray(obj.projects) &&
+    Array.isArray(obj.services) &&
+    Array.isArray(obj.factoryAgents) &&
+    Boolean(obj.meta && typeof obj.meta === 'object' && !Array.isArray(obj.meta))
+  );
+}
 
 export function isProductionMode(): boolean {
   return process.env.APP_MODE === 'production';
@@ -86,12 +108,6 @@ export function isSupabaseDbConfigured(): boolean {
   return Boolean(process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim());
 }
 
-/**
- * Determines persistence mode strictly:
- * - In Production (`APP_MODE=production`), Supabase MUST be configured.
- *   Never silently fall back to local JSON or ephemeral memory.
- * - Outside Production, use Supabase when configured, ephemeral memory on Vercel, or local JSON in dev.
- */
 export function detectPersistenceMode(): PersistenceMode {
   if (isSupabaseDbConfigured()) return 'supabase_postgres';
   if (isProductionMode()) return 'production_unconfigured';
@@ -99,14 +115,21 @@ export function detectPersistenceMode(): PersistenceMode {
   return 'local_json';
 }
 
-function formatStorageLabel(mode: PersistenceMode, dbHealthy: boolean, dbInitialized: boolean): string {
+function formatStorageLabel(
+  mode: PersistenceMode,
+  dbHealthy: boolean,
+  dbInitialized: boolean,
+  snapshotLoaded: boolean
+): string {
   if (mode === 'production_unconfigured') {
     return 'Production Misconfigured (missing SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY — fail-closed)';
   }
   if (mode === 'supabase_postgres') {
-    if (!dbInitialized) return 'Supabase PostgreSQL (initializing — fail-closed until ready)';
+    if (!dbInitialized || !snapshotLoaded) {
+      return 'Supabase PostgreSQL (awaiting valid committed snapshot — fail-closed)';
+    }
     return dbHealthy
-      ? 'Supabase PostgreSQL (async + optimistic lock + auto-recovery)'
+      ? 'Supabase PostgreSQL (async + optimistic lock + timeout-commit recovery)'
       : 'Supabase PostgreSQL (unreachable — fail-closed, auto-recovering)';
   }
   if (mode === 'experience_ephemeral') {
@@ -122,14 +145,16 @@ export function buildStorageRuntimeInfo(params: {
   version: number;
   dbInitialized: boolean;
   dbHealthy: boolean;
+  snapshotLoaded: boolean;
   lastHealthCheckAt: string | null;
   lastError: string | null;
 }): StorageRuntimeInfo {
   const isVercel = isVercelRuntime();
   const supabaseConfigured = isSupabaseDbConfigured();
-  const dbReady = params.mode === 'production_unconfigured'
-    ? false
-    : params.dbInitialized && params.dbHealthy;
+  const dbReady =
+    params.mode === 'production_unconfigured'
+      ? false
+      : params.dbInitialized && params.dbHealthy && params.snapshotLoaded;
 
   return {
     persistenceMode: params.mode,
@@ -139,10 +164,11 @@ export function buildStorageRuntimeInfo(params: {
     dbReady,
     dbHealthy: params.dbHealthy,
     dbInitialized: params.dbInitialized,
+    snapshotLoaded: params.snapshotLoaded,
     currentVersion: params.version,
     lastHealthCheckAt: params.lastHealthCheckAt,
     lastError: params.lastError,
-    label: formatStorageLabel(params.mode, params.dbHealthy, params.dbInitialized),
+    label: formatStorageLabel(params.mode, params.dbHealthy, params.dbInitialized, params.snapshotLoaded),
   };
 }
 
@@ -156,10 +182,6 @@ export function redactErrorMessage(err: unknown): string {
     .slice(0, 260);
 }
 
-/**
- * Bounded retry helper for transient network/5xx/429 failures.
- * Never retries optimistic lock errors or 4xx client errors.
- */
 async function withBoundedRetry<T>(
   operation: () => Promise<T>,
   options: { maxRetries?: number; baseDelayMs?: number; shouldRetry?: (err: unknown) => boolean } = {}
@@ -185,20 +207,31 @@ async function withBoundedRetry<T>(
 }
 
 /**
- * Serializes mutations inside a single Node.js process so concurrent requests
- * execute atomically with deterministic optimistic-version checks.
+ * Full-lifecycle async mutex.
+ * Supports both runExclusive(fn) and acquire() -> release() so HTTP mutation
+ * middleware can serialize the entire read -> modify -> commit lifecycle.
  */
 export class AsyncMutationMutex {
   private tail: Promise<void> = Promise.resolve();
 
-  async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
-    let release!: () => void;
+  async acquire(): Promise<() => void> {
+    let releaseFn!: () => void;
+    let released = false;
     const gate = new Promise<void>((resolve) => {
-      release = resolve;
+      releaseFn = () => {
+        if (released) return;
+        released = true;
+        resolve();
+      };
     });
     const prev = this.tail;
     this.tail = prev.then(() => gate);
     await prev;
+    return releaseFn;
+  }
+
+  async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const release = await this.acquire();
     try {
       return await fn();
     } finally {
@@ -207,40 +240,95 @@ export class AsyncMutationMutex {
   }
 }
 
-interface CachedIdempotencyResult {
-  status: number;
-  body: unknown;
-  version: number | null;
-  expiresAt: number;
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return value;
 }
 
-/**
- * Bounded in-memory idempotency store (TTL-scoped) preventing duplicate mutation
- * execution on client retries. Production distributed dedupe is backed by Supabase
- * unique constraints / workflow idempotency keys.
- */
+export function computeIdempotencyFingerprint(method: string, routePath: string, body: unknown): string {
+  const canonical = JSON.stringify({
+    m: method.toUpperCase(),
+    p: routePath,
+    b: canonicalizeValue(body ?? null),
+  });
+  return `sha256:${crypto.createHash('sha256').update(canonical).digest('hex')}`;
+}
+
+export interface IdempotencyLookupResult {
+  hit: boolean;
+  mismatch: boolean;
+  status?: number;
+  body?: unknown;
+  version?: number;
+}
+
 export class IdempotencyCache {
-  private readonly entries = new Map<string, CachedIdempotencyResult>();
+  private readonly entries = new Map<string, {
+    fingerprint: string;
+    status: number;
+    body: unknown;
+    version: number;
+    expiresAt: number;
+  }>();
   private readonly maxEntries: number;
   private readonly ttlMs: number;
 
-  constructor(maxEntries = 500, ttlMs = 5 * 60_000) {
+  constructor(maxEntries = 500, ttlMs = 24 * 60 * 60_000) {
     this.maxEntries = maxEntries;
     this.ttlMs = ttlMs;
   }
 
-  get(key: string): CachedIdempotencyResult | null {
-    const entry = this.entries.get(key);
-    if (!entry) return null;
-    if (entry.expiresAt <= Date.now()) {
-      this.entries.delete(key);
-      return null;
+  lookup(
+    scopedKey: string,
+    fingerprint: string,
+    durableMap?: Record<string, DurableIdempotencyRecord>
+  ): IdempotencyLookupResult {
+    const now = Date.now();
+    const mem = this.entries.get(scopedKey);
+    if (mem) {
+      if (mem.expiresAt <= now) {
+        this.entries.delete(scopedKey);
+      } else if (mem.fingerprint !== fingerprint) {
+        return { hit: true, mismatch: true };
+      } else {
+        return { hit: true, mismatch: false, status: mem.status, body: mem.body, version: mem.version };
+      }
     }
-    return entry;
+
+    const durable = durableMap?.[scopedKey];
+    if (durable) {
+      const exp = Date.parse(durable.expiresAt);
+      if (Number.isFinite(exp) && exp > now) {
+        if (durable.fingerprint !== fingerprint) {
+          return { hit: true, mismatch: true };
+        }
+        this.entries.set(scopedKey, {
+          fingerprint: durable.fingerprint,
+          status: durable.status,
+          body: durable.body,
+          version: durable.version,
+          expiresAt: exp,
+        });
+        return { hit: true, mismatch: false, status: durable.status, body: durable.body, version: durable.version };
+      }
+    }
+
+    return { hit: false, mismatch: false };
   }
 
-  set(key: string, value: Omit<CachedIdempotencyResult, 'expiresAt'>): void {
+  record(
+    scopedKey: string,
+    value: { fingerprint: string; status: number; body: unknown; version: number }
+  ): DurableIdempotencyRecord {
     const now = Date.now();
+    const expiresAtMs = now + this.ttlMs;
     if (this.entries.size >= this.maxEntries) {
       for (const [k, v] of this.entries.entries()) {
         if (v.expiresAt <= now) this.entries.delete(k);
@@ -250,7 +338,44 @@ export class IdempotencyCache {
         if (oldest) this.entries.delete(oldest);
       }
     }
-    this.entries.set(key, { ...value, expiresAt: now + this.ttlMs });
+    this.entries.set(scopedKey, { ...value, expiresAt: expiresAtMs });
+    return {
+      fingerprint: value.fingerprint,
+      status: value.status,
+      body: structuredClone(value.body),
+      version: value.version,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  // Convenience getter for compatibility
+  get(key: string) {
+    const entry = this.entries.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      this.entries.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  pruneDurableMap(durableMap: Record<string, DurableIdempotencyRecord>, maxDurable = 200): void {
+    const now = Date.now();
+    const validEntries = Object.entries(durableMap).filter(([, rec]) => {
+      const exp = Date.parse(rec.expiresAt);
+      return Number.isFinite(exp) && exp > now;
+    });
+    if (validEntries.length > maxDurable) {
+      validEntries.sort((a, b) => Date.parse(b[1].createdAt) - Date.parse(a[1].createdAt));
+      validEntries.length = maxDurable;
+    }
+    for (const k of Object.keys(durableMap)) {
+      delete durableMap[k];
+    }
+    for (const [k, v] of validEntries) {
+      durableMap[k] = v;
+    }
   }
 
   clear(): void {
@@ -258,10 +383,6 @@ export class IdempotencyCache {
   }
 }
 
-/**
- * Fail-closed adapter used when APP_MODE=production without Supabase credentials.
- * Never falls back to JSON or ephemeral memory.
- */
 class ProductionUnconfiguredAdapter implements StorageAdapter {
   readonly mode: PersistenceMode = 'production_unconfigured';
   readonly isEphemeral = false;
@@ -282,7 +403,7 @@ class ProductionUnconfiguredAdapter implements StorageAdapter {
     throw new DatabaseUnavailableError(this.errorMsg);
   }
 
-  async probeHealth(): Promise<{ healthy: boolean; error: string | null; checkedAt: string; version: number }> {
+  async probeHealth(): Promise<HealthProbeResult> {
     this.lastHealthCheckAt = new Date().toISOString();
     return { healthy: false, error: this.errorMsg, checkedAt: this.lastHealthCheckAt, version: 0 };
   }
@@ -293,6 +414,7 @@ class ProductionUnconfiguredAdapter implements StorageAdapter {
       version: 0,
       dbInitialized: false,
       dbHealthy: false,
+      snapshotLoaded: false,
       lastHealthCheckAt: this.lastHealthCheckAt,
       lastError: this.errorMsg,
     });
@@ -305,6 +427,7 @@ class LocalJsonStorageAdapter implements StorageAdapter {
   private version = 0;
   private initialized = false;
   private healthy = true;
+  private snapshotLoaded = false;
   private lastHealthCheckAt: string | null = null;
   private lastError: string | null = null;
   private readonly filePath: string;
@@ -320,12 +443,14 @@ class LocalJsonStorageAdapter implements StorageAdapter {
       const result = await this.load();
       this.initialized = true;
       this.healthy = true;
+      this.snapshotLoaded = Boolean(result.store);
       this.lastError = null;
       this.lastHealthCheckAt = new Date().toISOString();
       return { ...result, ready: true };
     } catch (err) {
       const msg = redactErrorMessage(err);
       this.healthy = false;
+      this.snapshotLoaded = false;
       this.lastError = msg;
       this.lastHealthCheckAt = new Date().toISOString();
       return { store: null, version: this.version, ready: false, error: msg };
@@ -336,10 +461,13 @@ class LocalJsonStorageAdapter implements StorageAdapter {
     try {
       if (fs.existsSync(this.filePath)) {
         const raw = await fs.promises.readFile(this.filePath, 'utf-8');
-        const parsed = JSON.parse(raw) as HubStore & { meta?: { storeVersion?: number } };
-        this.version = typeof parsed?.meta?.storeVersion === 'number' && parsed.meta.storeVersion >= 1
-          ? parsed.meta.storeVersion
-          : 1;
+        const parsed = JSON.parse(raw) as unknown;
+        if (!isValidHubStoreSnapshot(parsed)) {
+          throw new Error('Dữ liệu JSON cục bộ bị sai cấu trúc snapshot (malformed).');
+        }
+        const metaVer = (parsed.meta as { storeVersion?: number }).storeVersion;
+        this.version = typeof metaVer === 'number' && metaVer >= 1 ? metaVer : 1;
+        this.snapshotLoaded = true;
         this.healthy = true;
         this.lastError = null;
         return { store: parsed, version: this.version };
@@ -347,11 +475,13 @@ class LocalJsonStorageAdapter implements StorageAdapter {
     } catch (err) {
       const msg = redactErrorMessage(err);
       this.healthy = false;
+      this.snapshotLoaded = false;
       this.lastError = msg;
       console.error('[storage:local_json] Failed to read data file:', msg);
       throw new DatabaseUnavailableError(`Không thể đọc dữ liệu cục bộ: ${msg}`);
     }
     this.version = 0;
+    this.snapshotLoaded = false;
     return { store: null, version: 0 };
   }
 
@@ -361,10 +491,7 @@ class LocalJsonStorageAdapter implements StorageAdapter {
     }
     const nextVersion = Math.max(1, (expectedVersion ?? this.version) + 1);
     const snapshot = structuredClone(store);
-    snapshot.meta = {
-      ...snapshot.meta,
-      storeVersion: nextVersion,
-    };
+    snapshot.meta = { ...snapshot.meta, storeVersion: nextVersion };
 
     try {
       await fs.promises.mkdir(this.dataDir, { recursive: true });
@@ -375,6 +502,7 @@ class LocalJsonStorageAdapter implements StorageAdapter {
       this.version = nextVersion;
       this.initialized = true;
       this.healthy = true;
+      this.snapshotLoaded = true;
       this.lastError = null;
       this.lastHealthCheckAt = new Date().toISOString();
       return { version: this.version };
@@ -387,15 +515,23 @@ class LocalJsonStorageAdapter implements StorageAdapter {
     }
   }
 
-  async probeHealth(): Promise<{ healthy: boolean; error: string | null; checkedAt: string; version: number }> {
+  async probeHealth(): Promise<HealthProbeResult> {
     const checkedAt = new Date().toISOString();
+    const wasUnhealthy = !this.healthy;
     this.lastHealthCheckAt = checkedAt;
     try {
       await fs.promises.mkdir(this.dataDir, { recursive: true });
       await fs.promises.access(this.dataDir, fs.constants.R_OK | fs.constants.W_OK);
       this.healthy = true;
       this.lastError = null;
-      return { healthy: true, error: null, checkedAt, version: this.version };
+      return {
+        healthy: true,
+        error: null,
+        checkedAt,
+        version: this.version,
+        recovered: wasUnhealthy,
+        needsReload: wasUnhealthy,
+      };
     } catch (err) {
       const msg = redactErrorMessage(err);
       this.healthy = false;
@@ -410,6 +546,7 @@ class LocalJsonStorageAdapter implements StorageAdapter {
       version: this.version,
       dbInitialized: this.initialized,
       dbHealthy: this.healthy,
+      snapshotLoaded: this.snapshotLoaded,
       lastHealthCheckAt: this.lastHealthCheckAt,
       lastError: this.lastError,
     });
@@ -428,10 +565,12 @@ class EphemeralMemoryStorageAdapter implements StorageAdapter {
   readonly mode: PersistenceMode = 'experience_ephemeral';
   readonly isEphemeral = true;
   private initialized = false;
+  private snapshotLoaded = false;
   private lastHealthCheckAt: string | null = null;
 
   async init(): Promise<StorageInitResult> {
     this.initialized = true;
+    this.snapshotLoaded = Boolean(ephemeralSnapshot);
     this.lastHealthCheckAt = new Date().toISOString();
     return {
       store: ephemeralSnapshot ? structuredClone(ephemeralSnapshot) : null,
@@ -456,11 +595,12 @@ class EphemeralMemoryStorageAdapter implements StorageAdapter {
     cloned.meta = { ...cloned.meta, storeVersion: ephemeralVersion };
     ephemeralSnapshot = cloned;
     this.initialized = true;
+    this.snapshotLoaded = true;
     this.lastHealthCheckAt = new Date().toISOString();
     return { version: ephemeralVersion };
   }
 
-  async probeHealth(): Promise<{ healthy: boolean; error: string | null; checkedAt: string; version: number }> {
+  async probeHealth(): Promise<HealthProbeResult> {
     const checkedAt = new Date().toISOString();
     this.lastHealthCheckAt = checkedAt;
     return { healthy: true, error: null, checkedAt, version: ephemeralVersion };
@@ -472,6 +612,7 @@ class EphemeralMemoryStorageAdapter implements StorageAdapter {
       version: ephemeralVersion,
       dbInitialized: this.initialized,
       dbHealthy: true,
+      snapshotLoaded: this.snapshotLoaded,
       lastHealthCheckAt: this.lastHealthCheckAt,
       lastError: null,
     });
@@ -479,12 +620,12 @@ class EphemeralMemoryStorageAdapter implements StorageAdapter {
 }
 
 /**
- * Async Supabase PostgreSQL adapter (V3.2.0):
- * - Singleflight cold-start initialization.
- * - Checks remote state BEFORE any seed write (never clobbers existing DB data).
- * - Bounded retry on transient 5xx / 429 / network errors.
- * - Optimistic locking via `version` column (409 on conflict, never overwrites).
- * - Active probeHealth() with cooldown so runtime recovers automatically after DB outages.
+ * Async Supabase PostgreSQL adapter (V3.2.1):
+ * - Validates snapshot integrity strictly (never treats malformed data as empty!).
+ * - Never reports dbReady=true before a valid committed snapshot is loaded or saved.
+ * - Handles cold-start race on initial seed (409 -> caller reloads committed snapshot).
+ * - Handles timeout-after-commit on PATCH by verifying remote version before retrying.
+ * - Active probeHealth() detects DB recovery and signals `needsReload` when remote version drifted.
  */
 class SupabasePostgresStorageAdapter implements StorageAdapter {
   readonly mode: PersistenceMode = 'supabase_postgres';
@@ -492,10 +633,18 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
   private version = 0;
   private initialized = false;
   private healthy = false;
+  private snapshotLoaded = false;
   private lastHealthCheckAt: string | null = null;
   private lastProbeEpochMs = 0;
   private lastError: string | null = null;
   private memoryCache: HubStore | null = null;
+  private readonly requestTimeoutMs: number;
+  private readonly probeCooldownMs: number;
+
+  constructor(options?: { requestTimeoutMs?: number; probeCooldownMs?: number }) {
+    this.requestTimeoutMs = options?.requestTimeoutMs ?? 6000;
+    this.probeCooldownMs = options?.probeCooldownMs ?? 5000;
+  }
 
   private getCredentials(): { baseUrl: string; serviceKey: string } {
     const baseUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
@@ -519,11 +668,18 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
     try {
       const result = await withBoundedRetry(() => this.load(), {
         maxRetries: 2,
-        baseDelayMs: 150,
-        shouldRetry: (err) => this.isTransientError(err),
+        baseDelayMs: 120,
+        shouldRetry: (err) => {
+          // Never retry malformed snapshot errors
+          if (err instanceof DatabaseUnavailableError && /malformed|sai cấu trúc/i.test(err.message)) {
+            return false;
+          }
+          return this.isTransientError(err);
+        },
       });
       this.initialized = true;
       this.healthy = true;
+      this.snapshotLoaded = Boolean(result.store);
       this.lastError = null;
       this.lastHealthCheckAt = new Date().toISOString();
       this.lastProbeEpochMs = Date.now();
@@ -532,6 +688,7 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
       const msg = redactErrorMessage(err);
       this.initialized = false;
       this.healthy = false;
+      this.snapshotLoaded = false;
       this.lastError = msg;
       this.lastHealthCheckAt = new Date().toISOString();
       this.lastProbeEpochMs = Date.now();
@@ -550,28 +707,60 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
         Accept: 'application/json',
       },
       redirect: 'error',
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
     if (!res.ok) {
-      const code = res.status >= 500 || res.status === 429 ? 503 : 503;
       this.healthy = false;
+      this.snapshotLoaded = false;
       this.lastError = `Supabase load HTTP ${res.status}. Kiểm tra migration 0001_tim_tech_hub_schema.sql.`;
       this.lastHealthCheckAt = new Date().toISOString();
-      throw new DatabaseUnavailableError(this.lastError, code);
+      throw new DatabaseUnavailableError(this.lastError, res.status >= 500 || res.status === 429 ? res.status : 503);
     }
-    const rows = (await res.json()) as Array<{ payload?: HubStore; version?: number }>;
-    this.healthy = true;
-    this.lastError = null;
+
+    let rows: unknown;
+    try {
+      rows = await res.json();
+    } catch {
+      this.healthy = false;
+      this.snapshotLoaded = false;
+      this.lastError = 'Supabase snapshot response malformed JSON — refuse to overwrite.';
+      throw new DatabaseUnavailableError(this.lastError, 503);
+    }
+
+    if (!Array.isArray(rows)) {
+      this.healthy = false;
+      this.snapshotLoaded = false;
+      this.lastError = 'Supabase snapshot response malformed (expected array) — refuse to overwrite.';
+      throw new DatabaseUnavailableError(this.lastError, 503);
+    }
+
     this.lastHealthCheckAt = new Date().toISOString();
     this.lastProbeEpochMs = Date.now();
-    if (Array.isArray(rows) && rows[0]?.payload && Array.isArray(rows[0].payload.projects)) {
-      this.memoryCache = structuredClone(rows[0].payload);
-      this.version = typeof rows[0].version === 'number' ? rows[0].version : 1;
-      this.initialized = true;
-      return { store: structuredClone(this.memoryCache), version: this.version };
+
+    if (rows.length === 0) {
+      // Genuinely empty table (verified HTTP 200 []). NOT ready until valid seed is saved!
+      this.version = 0;
+      this.healthy = true;
+      this.snapshotLoaded = false;
+      this.lastError = null;
+      return { store: null, version: 0 };
     }
-    this.version = 0;
-    return { store: null, version: 0 };
+
+    const row = rows[0] as { payload?: unknown; version?: unknown };
+    if (!isValidHubStoreSnapshot(row?.payload) || typeof row?.version !== 'number' || !Number.isInteger(row.version) || row.version < 1) {
+      this.healthy = false;
+      this.snapshotLoaded = false;
+      this.lastError = 'Malformed production snapshot detected in tim_hub_snapshots — fail-closed, never overwrite!';
+      throw new DatabaseUnavailableError(this.lastError, 503);
+    }
+
+    this.memoryCache = structuredClone(row.payload);
+    this.version = row.version;
+    this.initialized = true;
+    this.healthy = true;
+    this.snapshotLoaded = true;
+    this.lastError = null;
+    return { store: structuredClone(this.memoryCache), version: this.version };
   }
 
   async save(store: HubStore, expectedVersion?: number): Promise<StorageSaveResult> {
@@ -579,7 +768,7 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
     const targetExpected = expectedVersion !== undefined ? expectedVersion : this.version;
     const payloadToPersist = structuredClone(store);
 
-    // First-time insert only when remote row does not yet exist (version === 0)
+    // First-time insert only when remote row was confirmed empty (version === 0)
     if (targetExpected === 0) {
       payloadToPersist.meta = { ...payloadToPersist.meta, storeVersion: 1 };
       const insertRes = await withBoundedRetry(
@@ -600,7 +789,7 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
               version: 1,
               updated_at: new Date().toISOString(),
             }),
-            signal: AbortSignal.timeout(6000),
+            signal: AbortSignal.timeout(this.requestTimeoutMs),
           });
           if (r.status === 409) {
             throw new OptimisticLockError(0, Math.max(1, this.version));
@@ -610,13 +799,21 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
           }
           return r;
         },
-        { maxRetries: 2, shouldRetry: (err) => this.isTransientError(err) }
-      ).catch((err) => {
-        if (!(err instanceof OptimisticLockError)) {
-          this.healthy = false;
-          this.lastError = redactErrorMessage(err);
-          this.lastHealthCheckAt = new Date().toISOString();
+        { maxRetries: 1, shouldRetry: (err) => this.isTransientError(err) }
+      ).catch(async (err) => {
+        if (err instanceof OptimisticLockError) throw err;
+        // Timeout-after-commit check on initial insert
+        try {
+          const check = await this.load();
+          if (check.version >= 1) {
+            throw new OptimisticLockError(0, check.version);
+          }
+        } catch (checkErr) {
+          if (checkErr instanceof OptimisticLockError) throw checkErr;
         }
+        this.healthy = false;
+        this.lastError = redactErrorMessage(err);
+        this.lastHealthCheckAt = new Date().toISOString();
         throw err;
       });
       await insertRes.text().catch(() => '');
@@ -624,18 +821,21 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
       this.version = 1;
       this.initialized = true;
       this.healthy = true;
+      this.snapshotLoaded = true;
       this.lastError = null;
       this.lastHealthCheckAt = new Date().toISOString();
       return { version: this.version };
     }
 
-    // Optimistic locking PATCH matching expected version
+    // Optimistic locking PATCH matching expected version with timeout-after-commit reconciliation
     const nextVersion = targetExpected + 1;
     payloadToPersist.meta = { ...payloadToPersist.meta, storeVersion: nextVersion };
 
-    const patchRes = await withBoundedRetry(
-      async () => {
-        const r = await fetch(
+    const maxAttempts = 2;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const patchRes = await fetch(
           `${baseUrl}/rest/v1/tim_hub_snapshots?id=eq.primary&version=eq.${targetExpected}`,
           {
             method: 'PATCH',
@@ -652,40 +852,68 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
               version: nextVersion,
               updated_at: new Date().toISOString(),
             }),
-            signal: AbortSignal.timeout(6000),
+            signal: AbortSignal.timeout(this.requestTimeoutMs),
           }
         );
-        if (!r.ok) {
-          throw new DatabaseUnavailableError(`Supabase persist HTTP ${r.status}.`, r.status >= 500 || r.status === 429 ? r.status : 503);
+        if (!patchRes.ok) {
+          throw new DatabaseUnavailableError(
+            `Supabase persist HTTP ${patchRes.status}.`,
+            patchRes.status >= 500 || patchRes.status === 429 ? patchRes.status : 503
+          );
         }
-        return r;
-      },
-      { maxRetries: 2, shouldRetry: (err) => this.isTransientError(err) }
-    ).catch((err) => {
-      this.healthy = false;
-      this.lastError = redactErrorMessage(err);
-      this.lastHealthCheckAt = new Date().toISOString();
-      throw err;
-    });
+        const updated = (await patchRes.json()) as Array<{ version?: number }>;
+        if (!Array.isArray(updated) || updated.length === 0) {
+          throw new OptimisticLockError(targetExpected, this.version);
+        }
+        const confirmedVersion = typeof updated[0]?.version === 'number' ? updated[0].version : nextVersion;
+        this.memoryCache = payloadToPersist;
+        this.version = confirmedVersion;
+        this.initialized = true;
+        this.healthy = true;
+        this.snapshotLoaded = true;
+        this.lastError = null;
+        this.lastHealthCheckAt = new Date().toISOString();
+        return { version: this.version };
+      } catch (err) {
+        lastErr = err;
+        if (err instanceof OptimisticLockError) throw err;
 
-    const updated = (await patchRes.json()) as Array<{ version?: number }>;
-    if (!Array.isArray(updated) || updated.length === 0) {
-      throw new OptimisticLockError(targetExpected, this.version);
+        // Reconcile timeout-after-commit BEFORE retrying or failing!
+        if (this.isTransientError(err)) {
+          try {
+            const remote = await this.load();
+            if (remote.version === nextVersion) {
+              // The timed-out PATCH actually committed durably on PostgreSQL!
+              this.healthy = true;
+              this.snapshotLoaded = true;
+              this.lastError = null;
+              return { version: nextVersion, recoveredFromTimeoutCommit: true };
+            }
+            if (remote.version > targetExpected) {
+              throw new OptimisticLockError(targetExpected, remote.version);
+            }
+            // Remote is still at targetExpected — safe to retry once.
+            if (attempt + 1 < maxAttempts) {
+              await new Promise((r) => setTimeout(r, 120));
+              continue;
+            }
+          } catch (reconcileErr) {
+            if (reconcileErr instanceof OptimisticLockError) throw reconcileErr;
+          }
+        }
+        break;
+      }
     }
-    const confirmedVersion = typeof updated[0]?.version === 'number' ? updated[0].version : nextVersion;
-    this.memoryCache = payloadToPersist;
-    this.version = confirmedVersion;
-    this.initialized = true;
-    this.healthy = true;
-    this.lastError = null;
+
+    this.healthy = false;
+    this.lastError = redactErrorMessage(lastErr);
     this.lastHealthCheckAt = new Date().toISOString();
-    return { version: this.version };
+    throw lastErr instanceof Error ? lastErr : new DatabaseUnavailableError(this.lastError);
   }
 
-  async probeHealth(force = false): Promise<{ healthy: boolean; error: string | null; checkedAt: string; version: number }> {
+  async probeHealth(force = false): Promise<HealthProbeResult> {
     const nowMs = Date.now();
-    // Avoid hammering Supabase on rapid health checks while still recovering quickly (5s cooldown)
-    if (!force && this.lastHealthCheckAt && nowMs - this.lastProbeEpochMs < 5000) {
+    if (!force && this.lastHealthCheckAt && nowMs - this.lastProbeEpochMs < this.probeCooldownMs) {
       return {
         healthy: this.healthy,
         error: this.lastError,
@@ -693,6 +921,8 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
         version: this.version,
       };
     }
+    const wasUnhealthy = !this.healthy;
+    const prevVersion = this.version;
     this.lastProbeEpochMs = nowMs;
     const checkedAt = new Date().toISOString();
     this.lastHealthCheckAt = checkedAt;
@@ -707,7 +937,7 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
           Accept: 'application/json',
         },
         redirect: 'error',
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(Math.min(this.requestTimeoutMs, 4500)),
       });
       if (!res.ok) {
         this.healthy = false;
@@ -715,12 +945,39 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
         return { healthy: false, error: this.lastError, checkedAt, version: this.version };
       }
       const rows = (await res.json()) as Array<{ version?: number }>;
-      if (Array.isArray(rows) && typeof rows[0]?.version === 'number') {
-        this.version = rows[0].version;
+      if (!Array.isArray(rows)) {
+        this.healthy = false;
+        this.snapshotLoaded = false;
+        this.lastError = 'Malformed Supabase health response.';
+        return { healthy: false, error: this.lastError, checkedAt, version: this.version };
       }
+      if (rows.length > 0 && typeof rows[0]?.version === 'number') {
+        const remoteVer = rows[0].version;
+        const versionDrifted = remoteVer !== prevVersion;
+        this.version = remoteVer;
+        this.healthy = true;
+        this.lastError = null;
+        return {
+          healthy: true,
+          error: null,
+          checkedAt,
+          version: remoteVer,
+          recovered: wasUnhealthy,
+          needsReload: wasUnhealthy || versionDrifted || !this.snapshotLoaded,
+        };
+      }
+      // Empty table: connected, but snapshot is NOT loaded yet -> dbReady remains false!
       this.healthy = true;
+      this.snapshotLoaded = false;
       this.lastError = null;
-      return { healthy: true, error: null, checkedAt, version: this.version };
+      return {
+        healthy: true,
+        error: null,
+        checkedAt,
+        version: 0,
+        recovered: wasUnhealthy,
+        needsReload: true,
+      };
     } catch (err) {
       this.healthy = false;
       this.lastError = redactErrorMessage(err);
@@ -734,6 +991,7 @@ class SupabasePostgresStorageAdapter implements StorageAdapter {
       version: this.version,
       dbInitialized: this.initialized,
       dbHealthy: this.healthy,
+      snapshotLoaded: this.snapshotLoaded,
       lastHealthCheckAt: this.lastHealthCheckAt,
       lastError: this.lastError,
     });

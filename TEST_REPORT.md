@@ -1,4 +1,4 @@
-# TEST REPORT — TIM TECH HUB V3.2.0
+# TEST REPORT — TIM TECH HUB V3.2.1
 
 Generated on actual executed runs in this environment. No unexecuted check is marked PASS.
 
@@ -7,22 +7,24 @@ Generated on actual executed runs in this environment. No unexecuted check is ma
 | TypeScript typecheck | `npm run lint` (`tsc --noEmit`) | **PASS** | 0 errors |
 | Production build | `npm run build` (`vite build`) | **PASS** | Built cleanly |
 | Smoke & API tests | `npm test` (`tests/smoke.test.mjs`) | **PASS** | 16 / 16 passed |
-| Reliability & Security tests | `npm run test:reliability` (`tests/reliability.test.mjs`) | **PASS** | 9 / 9 passed |
+| Reliability, Concurrency, Idempotency & Supabase Recovery tests | `npm run test:reliability` (`tests/reliability.test.mjs`) | **PASS** | 7 / 7 passed |
+| Secret hygiene scan (CI regex) | `grep -rnE ...` (excluding lockfiles/dist/node_modules) | **PASS** | 0 hits |
+| Sanitized fixture email check | `grep -rnE '@gmail\.com' data/tim-tech-hub.fixture.json src/seedData.ts` | **PASS** | 0 hits |
+| Production dependency audit | `npm audit --omit=dev --audit-level=high` | **PASS** | 0 vulnerabilities |
 | Playwright test discovery | `npx playwright test --list` | **PASS** | 6 tests listed (3 desktop, 3 mobile) |
-| Desktop E2E browser run | `npm run test:e2e:desktop` | **NOT_RUN** | Chromium browser binaries not installed in sandbox (configured in `.github/workflows/ci.yml`) |
-| Mobile E2E browser run | `npm run test:e2e:mobile` | **NOT_RUN** | Chromium browser binaries not installed in sandbox (configured in `.github/workflows/ci.yml`) |
+| Desktop E2E browser run | `npm run test:e2e:desktop` | **NOT_RUN** | Chromium binary missing at `/ms-playwright/chromium_headless_shell-1260/...` in sandbox (CI installs via `npx playwright install --with-deps chromium`) |
+| Mobile E2E browser run | `npm run test:e2e:mobile` | **NOT_RUN** | Chromium binary missing in sandbox (CI installs via `npx playwright install --with-deps chromium`) |
+| Remote GitHub Actions CI run | `.github/workflows/ci.yml` | **NOT_RUN** | Sandbox has no `.git` directory / remote push access |
 | Live Supabase outage/recovery | Against live Supabase instance | **NOT_RUN** | No `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` configured in sandbox |
 
-## Key Scenarios Verified by Automated Tests
+## Key V3.2.1 Scenarios Verified by Automated Tests
 
-1. Fail-closed production mode rejects writes and reports `dbReady: false`, `dbHealthy: false`, `dbInitialized: false` when Supabase credentials are missing.
-2. Atomic `LocalJsonStorageAdapter` enforces strict optimistic locking (stale version `0` cannot overwrite version `1`) and leaves zero leftover temp files.
-3. `AsyncMutationMutex` serializes concurrent overlapping mutations deterministically.
-4. `IdempotencyCache` deduplicates keys and evicts bounded entries cleanly.
-5. DNS-resolved SSRF guard blocks IPv4 private/loopback/CGNAT/metadata, IPv6 loopback/ULA/link-local, and IPv4-mapped IPv6 addresses.
-6. Secret detection and redaction strip keys, bearer tokens, and `apikey=` strings without leaking values.
-7. Service Connection Center exposes all 15 required integrations with valid honest states and metadata.
-8. `/api/health/live`, `/api/health/ready`, `/api/health`, and `/api/runtime` return synchronized state.
-9. Stale `x-expected-version` returns HTTP `409 VERSION_CONFLICT`.
-10. Automated Error Resolution Engine classifies database errors accurately as `DATABASE_ERROR` with honest `MANUAL_HANDOFF` status and root cause.
-11. Zero raw `@gmail.com` addresses remain in `data/tim-tech-hub.fixture.json` or `src/seedData.ts`.
+1. Fail-closed production mode rejects writes and reports `dbReady: false`, `dbHealthy: false`, `dbInitialized: false`, `snapshotLoaded: false` when Supabase credentials are missing.
+2. Atomic `LocalJsonStorageAdapter` enforces strict optimistic locking (`expectedVersion` mismatch throws `OptimisticLockError`), rejects malformed snapshots, and leaves zero temp files.
+3. **Real HTTP concurrency**: 3 overlapping mutations to different records preserve all 3 updates; 2 overlapping mutations with identical `x-expected-version` return `[201, 409]`; a failed `503` write rolls back cleanly without contaminating shared memory or subsequent reads/writes.
+4. **Real HTTP idempotency**: sequential replay returns cached body with `X-Idempotent-Replay: true`; concurrent duplicate requests execute mutation only once; reused key with different payload returns `422`; cross-actor isolation prevents leaking cached responses across actors; durable cross-instance replay works on a cold-started Express app instance.
+5. **Mock Supabase recovery**: malformed row fails closed without overwriting; empty database keeps `dbReady: false` until seed commits; cold-start seed race (`409`) recovers cleanly; timeout-after-commit reconciles committed state; outage-to-recovery probe synchronizes `needsReload`.
+6. DNS-resolved SSRF guard blocks IPv4 private/loopback/CGNAT/metadata, IPv6 loopback/ULA/link-local, and IPv4-mapped IPv6 addresses; secret redaction strips leaked keys/tokens without exposing values.
+7. Service Connection Center exposes all 15 required integrations with honest 6-state status and metadata.
+8. Unified health endpoints (`/api/health`, `/api/health/live`, `/api/health/ready`, `/api/runtime`) stay synchronized and Automated Error Resolution Engine classifies errors cleanly.
+9. Master fixture preserves all 44 projects (`TIM001`–`TIM044`), 18 factory agents, 17 services, and 0 personal `@gmail.com` addresses / 0 sessions / 0 login history entries.

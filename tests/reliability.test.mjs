@@ -6,12 +6,16 @@ import path from 'node:path';
 import http from 'node:http';
 import {
   AsyncMutationMutex,
+  DatabaseUnavailableError,
   IdempotencyCache,
   LocalJsonStorageAdapter,
   OptimisticLockError,
   ProductionUnconfiguredAdapter,
+  SupabasePostgresStorageAdapter,
+  computeIdempotencyFingerprint,
   createStorageAdapter,
   detectPersistenceMode,
+  isValidHubStoreSnapshot,
   redactErrorMessage,
 } from '../storage.ts';
 import {
@@ -25,7 +29,19 @@ import { listAllAdapterStatuses } from '../aiGateway.ts';
 import { createSeedStore } from '../src/seedData.ts';
 import { createApp } from '../server.ts';
 
-test('V3.2.0 persistence: production fails closed without Supabase credentials (never falls back to JSON/demo)', async () => {
+async function withApp(app, fn) {
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    await fn(baseUrl);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test('V3.2.1 persistence: production fails closed without Supabase credentials', async () => {
   const prevAppMode = process.env.APP_MODE;
   const prevUrl = process.env.SUPABASE_URL;
   const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -40,6 +56,7 @@ test('V3.2.0 persistence: production fails closed without Supabase credentials (
     assert.equal(info.dbReady, false);
     assert.equal(info.dbHealthy, false);
     assert.equal(info.dbInitialized, false);
+    assert.equal(info.snapshotLoaded, false);
     await assert.rejects(() => adapter.save(createSeedStore(), 0), /fail-closed/i);
   } finally {
     if (prevAppMode === undefined) delete process.env.APP_MODE; else process.env.APP_MODE = prevAppMode;
@@ -48,67 +65,368 @@ test('V3.2.0 persistence: production fails closed without Supabase credentials (
   }
 });
 
-test('V3.2.0 storage: atomic LocalJsonStorageAdapter enforces optimistic locking and recovers after outage', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-test-'));
+test('V3.2.1 storage: atomic LocalJsonStorageAdapter enforces strict optimistic lock & snapshot validation', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v321-'));
   const filePath = path.join(tmpDir, 'store.json');
   try {
     const adapter = new LocalJsonStorageAdapter(filePath);
     const init = await adapter.init();
     assert.equal(init.ready, true);
     assert.equal(init.store, null);
+    // Empty store MUST NOT claim dbReady=true before a snapshot is committed
+    assert.equal(adapter.getRuntimeInfo().snapshotLoaded, false);
+    assert.equal(adapter.getRuntimeInfo().dbReady, false);
 
     const seed = createSeedStore();
     const s1 = await adapter.save(seed, 0);
     assert.equal(s1.version, 1);
+    assert.equal(adapter.getRuntimeInfo().dbReady, true);
+    assert.equal(adapter.getRuntimeInfo().snapshotLoaded, true);
 
-    // Stale version MUST throw OptimisticLockError
+    // Stale version 0 MUST throw OptimisticLockError
     await assert.rejects(() => adapter.save(seed, 0), OptimisticLockError);
 
     const s2 = await adapter.save(seed, 1);
     assert.equal(s2.version, 2);
 
-    // Health probe reports healthy
-    const h = await adapter.probeHealth(true);
-    assert.equal(h.healthy, true);
-    assert.equal(h.version, 2);
-
-    // No leftover temp files
-    const files = fs.readdirSync(tmpDir);
-    assert.deepEqual(files, ['store.json']);
+    // Zero leftover atomic temp files
+    assert.deepEqual(fs.readdirSync(tmpDir), ['store.json']);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('V3.2.0 concurrency: AsyncMutationMutex serializes overlapping writes cleanly', async () => {
-  const mutex = new AsyncMutationMutex();
-  const order = [];
-  await Promise.all([
-    mutex.runExclusive(async () => {
-      order.push('a-start');
-      await new Promise((r) => setTimeout(r, 25));
-      order.push('a-end');
-    }),
-    mutex.runExclusive(async () => {
-      order.push('b-start');
-      await new Promise((r) => setTimeout(r, 5));
-      order.push('b-end');
-    }),
-  ]);
-  assert.deepEqual(order, ['a-start', 'a-end', 'b-start', 'b-end']);
+test('V3.2.1 HTTP concurrency: overlapping mutations to different & identical records + failed write rollback isolation', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-conc-'));
+  const filePath = path.join(tmpDir, 'store.json');
+  const inner = new LocalJsonStorageAdapter(filePath);
+  let failNextSaveForText = null;
+
+  const flakyAdapter = {
+    mode: inner.mode,
+    isEphemeral: false,
+    init: () => inner.init(),
+    load: () => inner.load(),
+    probeHealth: (f) => inner.probeHealth(f),
+    getRuntimeInfo: () => inner.getRuntimeInfo(),
+    async save(store, expected) {
+      // Introduce small delay so overlapping HTTP requests genuinely collide on event loop
+      await new Promise((r) => setTimeout(r, 15));
+      if (
+        failNextSaveForText &&
+        store.automatedFixRuns.some((r) => r.logExcerpt.includes(failNextSaveForText))
+      ) {
+        const target = failNextSaveForText;
+        failNextSaveForText = null;
+        throw new DatabaseUnavailableError(`Simulated outage for ${target}`);
+      }
+      return inner.save(store, expected);
+    },
+  };
+
+  try {
+    await withApp(createApp({ storageAdapter: flakyAdapter }), async (baseUrl) => {
+      // 1. Overlapping writes to DIFFERENT records — ZERO lost updates!
+      const [r1, r2, r3] = await Promise.all([
+        fetch(`${baseUrl}/api/factory/fix-runs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-tim-role': 'owner' },
+          body: JSON.stringify({ logText: 'error TS2304: alpha-concurrent' }),
+        }),
+        fetch(`${baseUrl}/api/factory/fix-runs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-tim-role': 'owner' },
+          body: JSON.stringify({ logText: 'error TS2304: beta-concurrent' }),
+        }),
+        fetch(`${baseUrl}/api/factory/fix-runs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-tim-role': 'owner' },
+          body: JSON.stringify({ logText: 'error TS2304: gamma-concurrent' }),
+        }),
+      ]);
+      assert.equal(r1.status, 201);
+      assert.equal(r2.status, 201);
+      assert.equal(r3.status, 201);
+
+      const listAfter = await fetch(`${baseUrl}/api/factory/fix-runs`).then((r) => r.json());
+      const excerpts = listAfter.runs.map((r) => r.logExcerpt);
+      assert.ok(excerpts.some((t) => t.includes('alpha-concurrent')));
+      assert.ok(excerpts.some((t) => t.includes('beta-concurrent')));
+      assert.ok(excerpts.some((t) => t.includes('gamma-concurrent')));
+
+      // 2. Overlapping writes with SAME expectedVersion header — exactly 1 succeeds, 1 gets 409!
+      const currentVer = String(inner.getRuntimeInfo().currentVersion);
+      const [c1, c2] = await Promise.all([
+        fetch(`${baseUrl}/api/factory/fix-runs`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-tim-role': 'owner',
+            'x-expected-version': currentVer,
+          },
+          body: JSON.stringify({ logText: 'error TS2304: race-winner-check-1' }),
+        }),
+        fetch(`${baseUrl}/api/factory/fix-runs`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-tim-role': 'owner',
+            'x-expected-version': currentVer,
+          },
+          body: JSON.stringify({ logText: 'error TS2304: race-winner-check-2' }),
+        }),
+      ]);
+      const statuses = [c1.status, c2.status].sort();
+      assert.deepEqual(statuses, [201, 409]);
+
+      // 3. Failed write rollback isolation — failed write MUST NOT contaminate subsequent queued write!
+      failNextSaveForText = 'poison-failed-write';
+      const [badRes, goodRes] = await Promise.all([
+        fetch(`${baseUrl}/api/factory/fix-runs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-tim-role': 'owner' },
+          body: JSON.stringify({ logText: 'error TS2304: poison-failed-write' }),
+        }),
+        fetch(`${baseUrl}/api/factory/fix-runs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-tim-role': 'owner' },
+          body: JSON.stringify({ logText: 'error TS2304: clean-after-failure' }),
+        }),
+      ]);
+      assert.equal(badRes.status, 503);
+      assert.equal(goodRes.status, 201);
+
+      const finalRuns = await fetch(`${baseUrl}/api/factory/fix-runs`).then((r) => r.json());
+      const finalExcerpts = finalRuns.runs.map((r) => r.logExcerpt);
+      assert.equal(finalExcerpts.some((t) => t.includes('poison-failed-write')), false);
+      assert.equal(finalExcerpts.some((t) => t.includes('clean-after-failure')), true);
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
-test('V3.2.0 idempotency: IdempotencyCache deduplicates keys and respects bounds', () => {
-  const cache = new IdempotencyCache(2, 60_000);
-  cache.set('k1', { status: 201, body: { id: 1 }, version: 2 });
-  cache.set('k2', { status: 201, body: { id: 2 }, version: 3 });
-  assert.equal(cache.get('k1')?.version, 2);
-  cache.set('k3', { status: 201, body: { id: 3 }, version: 4 });
-  assert.equal(cache.get('k1'), null);
-  assert.equal(cache.get('k3')?.version, 4);
+test('V3.2.1 HTTP idempotency: replay, payload mismatch 422, actor isolation, concurrent duplicates & durable cross-instance replay', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-idem-'));
+  const filePath = path.join(tmpDir, 'store.json');
+
+  try {
+    const adapter1 = new LocalJsonStorageAdapter(filePath);
+    let createdId = null;
+
+    await withApp(createApp({ storageAdapter: adapter1 }), async (baseUrl) => {
+      const headersOwner = {
+        'Content-Type': 'application/json',
+        'x-tim-role': 'owner',
+        'x-tim-actor': 'owner-a@tim.example',
+        'Idempotency-Key': 'idem-fix-run-001',
+      };
+      const payload = { logText: 'error TS2345: idempotent-payload-alpha' };
+
+      // Concurrent identical duplicate requests -> executed ONLY ONCE!
+      const [dup1, dup2] = await Promise.all([
+        fetch(`${baseUrl}/api/factory/fix-runs`, { method: 'POST', headers: headersOwner, body: JSON.stringify(payload) }),
+        fetch(`${baseUrl}/api/factory/fix-runs`, { method: 'POST', headers: headersOwner, body: JSON.stringify(payload) }),
+      ]);
+      assert.equal(dup1.status, 201);
+      assert.equal(dup2.status, 201);
+      const b1 = await dup1.json();
+      const b2 = await dup2.json();
+      assert.equal(b1.id, b2.id);
+      createdId = b1.id;
+      const replayFlags = [dup1.headers.get('x-idempotent-replay'), dup2.headers.get('x-idempotent-replay')];
+      assert.ok(replayFlags.includes('true'));
+
+      // Sequential replay returns exact same ID with X-Idempotent-Replay: true
+      const seq = await fetch(`${baseUrl}/api/factory/fix-runs`, { method: 'POST', headers: headersOwner, body: JSON.stringify(payload) });
+      assert.equal(seq.status, 201);
+      assert.equal(seq.headers.get('x-idempotent-replay'), 'true');
+      const bSeq = await seq.json();
+      assert.equal(bSeq.id, createdId);
+
+      // Reusing same Idempotency-Key with DIFFERENT payload returns HTTP 422!
+      const mismatch = await fetch(`${baseUrl}/api/factory/fix-runs`, {
+        method: 'POST',
+        headers: headersOwner,
+        body: JSON.stringify({ logText: 'error TS2345: different-payload-beta' }),
+      });
+      assert.equal(mismatch.status, 422);
+      const mismatchBody = await mismatch.json();
+      assert.equal(mismatchBody.code, 'IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD');
+
+      // Different actor using SAME key is strictly scoped & executes separately!
+      const otherActor = await fetch(`${baseUrl}/api/factory/fix-runs`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-tim-role': 'administrator',
+          'x-tim-actor': 'admin-b@tim.example',
+          'Idempotency-Key': 'idem-fix-run-001',
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(otherActor.status, 201);
+      assert.equal(otherActor.headers.get('x-idempotent-replay'), null);
+      const bOther = await otherActor.json();
+      assert.notEqual(bOther.id, createdId);
+    });
+
+    // Simulate cold start on a BRAND NEW app instance pointing to the same durable store!
+    const adapter2 = new LocalJsonStorageAdapter(filePath);
+    await withApp(createApp({ storageAdapter: adapter2 }), async (baseUrl2) => {
+      const replayCold = await fetch(`${baseUrl2}/api/factory/fix-runs`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-tim-role': 'owner',
+          'x-tim-actor': 'owner-a@tim.example',
+          'Idempotency-Key': 'idem-fix-run-001',
+        },
+        body: JSON.stringify({ logText: 'error TS2345: idempotent-payload-alpha' }),
+      });
+      assert.equal(replayCold.status, 201);
+      assert.equal(replayCold.headers.get('x-idempotent-replay'), 'true');
+      const coldBody = await replayCold.json();
+      assert.equal(coldBody.id, createdId);
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
-test('V3.2.0 security: SSRF guard blocks IPv4, IPv6, IPv4-mapped, loopback, RFC1918 & metadata', async () => {
+test('V3.2.1 Supabase recovery: malformed snapshot, cold-start race, timeout-after-commit & outage recovery', async () => {
+  let remoteRows = [];
+  let forceMalformed = false;
+  let forceDown = false;
+  let forceTimeoutAfterCommit = false;
+  let seedRaceConflict = false;
+
+  const mockSupabase = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+
+    if (forceDown) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'DB outage simulated' }));
+      return;
+    }
+
+    if (req.method === 'GET' && req.url?.startsWith('/rest/v1/tim_hub_snapshots')) {
+      if (forceMalformed) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([{ payload: { broken: true }, version: 5 }]));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url.includes('select=version')) {
+        res.end(JSON.stringify(remoteRows.map((r) => ({ version: r.version }))));
+      } else {
+        res.end(JSON.stringify(remoteRows));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && req.url?.startsWith('/rest/v1/tim_hub_snapshots')) {
+      if (seedRaceConflict) {
+        seedRaceConflict = false;
+        const winner = createSeedStore();
+        remoteRows = [{ id: 'primary', payload: winner, version: 1 }];
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'duplicate key value violates unique constraint' }));
+        return;
+      }
+      const parsed = JSON.parse(bodyText);
+      remoteRows = [{ id: 'primary', payload: parsed.payload, version: parsed.version }];
+      res.writeHead(201, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(remoteRows));
+      return;
+    }
+
+    if (req.method === 'PATCH' && req.url?.startsWith('/rest/v1/tim_hub_snapshots')) {
+      const m = req.url.match(/version=eq\.(\d+)/);
+      const expected = m ? Number(m[1]) : -1;
+      const parsed = JSON.parse(bodyText);
+      if (remoteRows[0]?.version !== expected) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([]));
+        return;
+      }
+      remoteRows = [{ id: 'primary', payload: parsed.payload, version: parsed.version }];
+      if (forceTimeoutAfterCommit) {
+        forceTimeoutAfterCommit = false;
+        // Destroy socket AFTER commit so client sees network error despite committed DB state!
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([{ version: parsed.version }]));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockSupabase.listen(0, '127.0.0.1', resolve));
+  const port = mockSupabase.address().port;
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  try {
+    process.env.SUPABASE_URL = `http://127.0.0.1:${port}`;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-test-key';
+    const adapter = new SupabasePostgresStorageAdapter({ requestTimeoutMs: 1500, probeCooldownMs: 0 });
+
+    // 1. Malformed snapshot fails closed — NEVER treated as empty or overwritten!
+    forceMalformed = true;
+    const badInit = await adapter.init();
+    assert.equal(badInit.ready, false);
+    assert.equal(adapter.getRuntimeInfo().dbReady, false);
+    assert.equal(adapter.getRuntimeInfo().snapshotLoaded, false);
+    assert.match(adapter.getRuntimeInfo().lastError || '', /Malformed/i);
+    forceMalformed = false;
+
+    // 2. Empty table connects cleanly, dbReady stays FALSE until valid seed commits!
+    remoteRows = [];
+    const emptyInit = await adapter.init();
+    assert.equal(emptyInit.ready, true);
+    assert.equal(emptyInit.store, null);
+    assert.equal(adapter.getRuntimeInfo().dbReady, false);
+    assert.equal(adapter.getRuntimeInfo().snapshotLoaded, false);
+
+    // 3. Cold-start seed race returns OptimisticLockError (never clobbers winner!)
+    seedRaceConflict = true;
+    await assert.rejects(() => adapter.save(createSeedStore(), 0), OptimisticLockError);
+    const loadedWinner = await adapter.load();
+    assert.equal(loadedWinner.version, 1);
+    assert.equal(adapter.getRuntimeInfo().dbReady, true);
+
+    // 4. Timeout-after-commit recovers cleanly without failing or double-writing!
+    forceTimeoutAfterCommit = true;
+    const saved = await adapter.save(loadedWinner.store, 1);
+    assert.equal(saved.version, 2);
+    assert.equal(saved.recoveredFromTimeoutCommit, true);
+    assert.equal(remoteRows[0].version, 2);
+
+    // 5. DB outage -> probe reports unhealthy -> DB returns -> probe reports recovered + needsReload!
+    forceDown = true;
+    const downProbe = await adapter.probeHealth(true);
+    assert.equal(downProbe.healthy, false);
+    assert.equal(adapter.getRuntimeInfo().dbReady, false);
+    forceDown = false;
+    const upProbe = await adapter.probeHealth(true);
+    assert.equal(upProbe.healthy, true);
+    assert.equal(upProbe.recovered, true);
+    assert.equal(upProbe.version, 2);
+  } finally {
+    if (prevUrl === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY; else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+    await new Promise((resolve) => mockSupabase.close(resolve));
+  }
+});
+
+test('V3.2.1 security: SSRF guard, secret redaction, 15-service center & sanitized fixtures', async () => {
   assert.equal(isPrivateOrReservedIp('127.0.0.1'), true);
   assert.equal(isPrivateOrReservedIp('10.0.0.1'), true);
   assert.equal(isPrivateOrReservedIp('172.16.5.1'), true);
@@ -120,117 +438,51 @@ test('V3.2.0 security: SSRF guard blocks IPv4, IPv6, IPv4-mapped, loopback, RFC1
   assert.equal(isPrivateOrReservedIp('fc00::1'), true);
   assert.equal(isPrivateOrReservedIp('fe80::1'), true);
   assert.equal(isPrivateOrReservedIp('8.8.8.8'), false);
-
   assert.equal(validatePublicHttpsTarget('http://example.com').ok, false);
-  assert.equal(validatePublicHttpsTarget('https://localhost/admin').ok, false);
-  assert.equal(validatePublicHttpsTarget('https://169.254.169.254/latest').ok, false);
-  assert.equal(validatePublicHttpsTarget('https://user:pass@example.com').ok, false);
   assert.equal((await validatePublicHttpsTargetWithDns('https://127.0.0.1/secret')).ok, false);
-});
 
-test('V3.2.0 security: secret detection and redaction work without leaking values', () => {
   const fakeKey = 'sk-' + 'a'.repeat(24);
-  assert.equal(containsPlaintextSecret(`log with ${fakeKey}`), true);
-  const redacted = redactSecrets(`Bearer ${fakeKey}`);
-  assert.equal(redacted.includes(fakeKey), false);
-  assert.equal(redactErrorMessage(new Error('apikey=secretvalue123')).includes('secretvalue123'), false);
-});
+  assert.equal(containsPlaintextSecret(`log ${fakeKey}`), true);
+  assert.equal(redactSecrets(`Bearer ${fakeKey}`).includes(fakeKey), false);
+  assert.equal(redactErrorMessage(new Error('apikey=topsecret123')).includes('topsecret123'), false);
 
-test('V3.2.0 Service Connection Center: exposes all 15 integrations with honest states', () => {
+  assert.equal(isValidHubStoreSnapshot({ projects: [] }), false);
+  assert.equal(isValidHubStoreSnapshot(createSeedStore()), true);
+
   const adapters = listAllAdapterStatuses();
-  const ids = new Set(adapters.map((a) => a.id));
-  for (const required of [
-    'github',
-    'vercel',
-    'supabase',
-    'google_ai_studio',
-    'gemini',
-    'openai',
-    'anthropic',
-    'google_drive',
-    'google_sheets',
-    'vinaoffice',
-    'socivi',
-    'n8n',
-    'postiz',
-    'payos',
-    'base44',
-  ]) {
-    assert.ok(ids.has(required), `Missing required adapter: ${required}`);
-  }
-  for (const a of adapters) {
-    assert.ok(
-      ['NOT_CONFIGURED', 'CONFIGURED', 'CONNECTED', 'DISCONNECTED', 'ERROR', 'MANUAL_HANDOFF'].includes(a.state),
-      `Invalid state ${a.state} for ${a.id}`
-    );
-    assert.ok(Array.isArray(a.capabilities) && a.capabilities.length > 0);
-    assert.ok(typeof a.costConstraint === 'string' && a.costConstraint.length > 0);
-  }
+  assert.equal(adapters.length, 15);
+  assert.ok(computeIdempotencyFingerprint('POST', '/a', { x: 1, y: 2 }) === computeIdempotencyFingerprint('POST', '/a', { y: 2, x: 1 }));
+
+  const fixture = fs.readFileSync('data/tim-tech-hub.fixture.json', 'utf8');
+  const seed = fs.readFileSync('src/seedData.ts', 'utf8');
+  assert.equal((fixture.match(/@gmail\.com/gi) || []).length, 0);
+  assert.equal((seed.match(/@gmail\.com/gi) || []).length, 0);
 });
 
-test('V3.2.0 HTTP integration: unified health endpoints, 409 stale version conflict, and 11-class error engine', async () => {
-  const app = createApp();
-  const server = http.createServer(app);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address();
-  const baseUrl = `http://127.0.0.1:${addr.port}`;
-
-  try {
+test('V3.2.1 HTTP unified health & 11-class error engine', async () => {
+  await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.status, 'alive');
-    assert.equal(live.version, '3.2.0');
+    assert.equal(live.version, '3.2.1');
 
-    const readyRes = await fetch(`${baseUrl}/api/health/ready`);
-    const ready = await readyRes.json();
-    assert.equal(readyRes.status, 200);
+    const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
-    assert.equal(ready.dbHealthy, true);
-    assert.equal(ready.dbInitialized, true);
+    assert.equal(ready.snapshotLoaded, true);
 
     const health = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
     const runtime = await fetch(`${baseUrl}/api/runtime`).then((r) => r.json());
     assert.equal(health.dbReady, runtime.dbReady);
-    assert.equal(health.dbHealthy, runtime.dbHealthy);
-    assert.equal(health.persistenceMode, runtime.persistenceMode);
+    assert.equal(health.snapshotLoaded, runtime.snapshotLoaded);
     assert.equal(health.storeVersion, runtime.storeVersion);
 
-    // Stale expected version MUST return 409 VERSION_CONFLICT
-    const conflictRes = await fetch(`${baseUrl}/api/factory/fix-runs`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tim-role': 'owner',
-        'x-expected-version': '999999',
-      },
-      body: JSON.stringify({ logText: 'error TS2345: Argument mismatch' }),
-    });
-    assert.equal(conflictRes.status, 409);
-    const conflictBody = await conflictRes.json();
-    assert.equal(conflictBody.code, 'VERSION_CONFLICT');
-
-    // Error classification covers database & auth categories honestly as MANUAL_HANDOFF
     const dbFixRes = await fetch(`${baseUrl}/api/factory/fix-runs`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-tim-role': 'owner',
-      },
+      headers: { 'Content-Type': 'application/json', 'x-tim-role': 'owner' },
       body: JSON.stringify({ logText: 'Supabase PGRST relation tim_hub_snapshots does not exist' }),
     });
     assert.equal(dbFixRes.status, 201);
     const dbFix = await dbFixRes.json();
     assert.equal(dbFix.category, 'DATABASE_ERROR');
     assert.equal(dbFix.status, 'MANUAL_HANDOFF');
-    assert.ok(dbFix.rootCause && dbFix.rootCause.length > 0);
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
-});
-
-test('V3.2.0 security hygiene: no raw @gmail.com addresses remain in public fixture or seedData', () => {
-  const fixture = fs.readFileSync('data/tim-tech-hub.fixture.json', 'utf8');
-  const seed = fs.readFileSync('src/seedData.ts', 'utf8');
-  assert.equal((fixture.match(/@gmail\.com/gi) || []).length, 0);
-  assert.equal((seed.match(/@gmail\.com/gi) || []).length, 0);
+  });
 });

@@ -1015,6 +1015,16 @@ export interface HubStore {
     storeVersion?: number;
     fixture?: boolean;
   };
+  idempotencyRecords?: Record<string, DurableIdempotencyRecord>;
+}
+
+export interface DurableIdempotencyRecord {
+  fingerprint: string;
+  status: number;
+  body: unknown;
+  version: number;
+  createdAt: string;
+  expiresAt: string;
 }
 
 export type FixErrorCategory =

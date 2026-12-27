@@ -1,4 +1,4 @@
-# ARCHITECTURE — TIM TECH HUB V3.2.0
+# ARCHITECTURE — TIM TECH HUB V3.2.1
 
 ## High-Level Topology
 
