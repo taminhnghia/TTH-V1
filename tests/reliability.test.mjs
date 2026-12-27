@@ -486,3 +486,146 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
     assert.equal(dbFix.status, 'MANUAL_HANDOFF');
   });
 });
+
+test('Go-Live: production meta.mode, missingProductionEnv diagnostics, cross-instance GET /api/store reload & non-simulated service action', async () => {
+  const seedV1 = createSeedStore();
+  seedV1.meta.mode = 'experience_demo'; // Even if old snapshot had experience_demo, normalizeLoadedStore upgrades to production
+  const seedV2 = createSeedStore();
+  seedV2.projects[0].name = 'TIM001 Cross-Instance Reloaded';
+
+  let remoteRow = { id: 'primary', payload: seedV1, version: 1 };
+  const mockSupabase = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+
+    if (req.method === 'GET' && req.url?.startsWith('/auth/v1/user')) {
+      const authHeader = req.headers.authorization || '';
+      if (authHeader === 'Bearer valid-owner-jwt') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'usr-owner-golive',
+            email: 'owner@tim.example',
+            app_metadata: { role: 'owner' },
+          }),
+        );
+        return;
+      }
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Invalid token' }));
+      return;
+    }
+
+    if (req.method === 'GET' && req.url?.startsWith('/rest/v1/tim_hub_snapshots')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url.includes('select=version')) {
+        res.end(JSON.stringify([{ version: remoteRow.version }]));
+      } else {
+        res.end(JSON.stringify([remoteRow]));
+      }
+      return;
+    }
+
+    if (req.method === 'PATCH' && req.url?.startsWith('/rest/v1/tim_hub_snapshots')) {
+      const parsed = JSON.parse(bodyText);
+      remoteRow = { id: 'primary', payload: parsed.payload, version: parsed.version };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([{ version: parsed.version }]));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockSupabase.listen(0, '127.0.0.1', resolve));
+  const port = mockSupabase.address().port;
+
+  const savedEnv = {
+    APP_MODE: process.env.APP_MODE,
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  };
+
+  try {
+    // 1. Check fail-closed missingProductionEnv names-only diagnostics
+    process.env.APP_MODE = 'production';
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const failClosedAdapter = createStorageAdapter();
+    assert.ok(failClosedAdapter instanceof ProductionUnconfiguredAdapter);
+    await withApp(createApp({ storageAdapter: failClosedAdapter }), async (baseUrl) => {
+      const readyRes = await fetch(`${baseUrl}/api/health/ready`);
+      assert.equal(readyRes.status, 503);
+      const readyBody = await readyRes.json();
+      assert.equal(readyBody.ok, false);
+      assert.equal(readyBody.status, 'unavailable');
+      assert.equal(readyBody.dbReady, false);
+      assert.equal(readyBody.snapshotLoaded, false);
+      assert.equal(readyBody.persistenceMode, undefined);
+    });
+
+    // 2. Production with mock Supabase Auth + Postgres
+    process.env.SUPABASE_URL = `http://127.0.0.1:${port}`;
+    process.env.SUPABASE_ANON_KEY = 'anon-mock-key-never-leaked';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-mock-key-never-leaked';
+
+    const prodAdapter = new SupabasePostgresStorageAdapter({ requestTimeoutMs: 1500, probeCooldownMs: 0 });
+    await prodAdapter.init();
+    await withApp(createApp({ storageAdapter: prodAdapter }), async (baseUrl) => {
+      const authHeaders = {
+        Authorization: 'Bearer valid-owner-jwt',
+        'Content-Type': 'application/json',
+      };
+
+      const runtimeRes = await fetch(`${baseUrl}/api/runtime`, { headers: authHeaders });
+      assert.equal(runtimeRes.status, 200);
+      const runtimeJson = await runtimeRes.json();
+      assert.equal(runtimeJson.appMode, 'production');
+      assert.equal(runtimeJson.supabaseUrlConfigured, true);
+      assert.equal(runtimeJson.supabaseAnonKeyConfigured, true);
+      assert.equal(runtimeJson.supabaseServiceKeyConfigured, true);
+      assert.equal(runtimeJson.supabaseProjectHost, null);
+      assert.deepEqual(runtimeJson.missingProductionEnv, []);
+      assert.equal(JSON.stringify(runtimeJson).includes('service-mock-key-never-leaked'), false);
+      assert.equal(JSON.stringify(runtimeJson).includes('anon-mock-key-never-leaked'), false);
+
+      // Verify meta.mode is upgraded to 'production'
+      const store1Res = await fetch(`${baseUrl}/api/store`, { headers: authHeaders });
+      assert.equal(store1Res.status, 200);
+      const store1 = await store1Res.json();
+      assert.equal(store1.meta.mode, 'production');
+      assert.equal(store1Res.headers.get('x-store-version'), '1');
+
+      // Simulate another serverless instance committing version 2 directly in Supabase
+      remoteRow = { id: 'primary', payload: seedV2, version: 2 };
+      const store2Res = await fetch(`${baseUrl}/api/store`, { headers: authHeaders });
+      assert.equal(store2Res.status, 200);
+      const store2 = await store2Res.json();
+      assert.equal(store2Res.headers.get('x-store-version'), '2');
+      assert.equal(store2.projects[0].name, 'TIM001 Cross-Instance Reloaded');
+
+      // Verify POST /api/services/supabase/action is NEVER simulated in production
+      const svcRes = await fetch(`${baseUrl}/api/services/supabase/action`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ action: 'test' }),
+      });
+      assert.equal(svcRes.status, 200);
+      const svcJson = await svcRes.json();
+      assert.equal(svcJson.simulated, false);
+      assert.equal(svcJson.connected, true);
+      assert.equal(svcJson.service.status, 'connected');
+    });
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await new Promise((resolve) => mockSupabase.close(resolve));
+  }
+});
+

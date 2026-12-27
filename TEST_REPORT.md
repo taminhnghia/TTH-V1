@@ -8,15 +8,16 @@ Generated from actual executed commands in this environment. No unexecuted check
 | TypeScript typecheck | `npm run lint` (`tsc --noEmit`) | **PASS** | 0 errors |
 | Production build & splitting | `npm run build` (`vite build`) | **PASS** | 20 JS chunks; entry chunk **94 KB** (down from 2.2 MB) |
 | Smoke & API tests | `npm test` (`tests/smoke.test.mjs`) | **PASS** | 16 / 16 passed |
-| Reliability, Concurrency, Idempotency & Supabase Recovery | `npm run test:reliability` (`tests/reliability.test.mjs`) | **PASS** | 7 / 7 passed |
-| Secret hygiene scan (CI regex) | `grep -rnE ...` | **PASS** | 0 hits |
-| Sanitized fixture email check | `grep -rnE '@gmail\.com' data/tim-tech-hub.fixture.json src/seedData.ts` | **PASS** | 0 hits |
+| Reliability, Concurrency, Idempotency, Supabase Recovery & Go-Live | `npm run test:reliability` (`tests/reliability.test.mjs`) | **PASS** | 8 / 8 passed (includes cross-instance `GET /api/store` reload, `meta.mode === 'production'`, non-simulated service action, fail-closed `503` minimal payload) |
+| Secret hygiene scan (CI regex) | `grep -rnE ...` | **PASS** | 0 hits (code, tests, `.env.production.example`, `supabase/`) |
+| Sanitized fixture email check | `grep -rnE '@gmail\.com' ...` | **PASS** | 0 hits (`fixture`, `seedData`, `.env.production.example`, `supabase/`) |
+| Unified SQL migration safety check | `grep -niE '\b(drop table|truncate|delete from)\b'` + policy guard check | **PASS** | 0 destructive SQL statements; every `create policy` preceded by `drop policy if exists` |
 | Playwright test discovery | `npx playwright test --list` | **PASS** | 6 tests listed (3 desktop, 3 mobile, `retries: 0`) |
 | Desktop E2E browser run | `npm run test:e2e:desktop` | **NOT_RUN** | Chromium binary missing in sandbox (CI installs via `npx playwright install --with-deps chromium`) |
 | Mobile E2E browser run | `npm run test:e2e:mobile` | **NOT_RUN** | Chromium binary missing in sandbox (CI installs via `npx playwright install --with-deps chromium`) |
 | GitHub push & Vercel deploy | Remote `git push` / Vercel CLI | **NOT_RUN** | No `.git` directory or Vercel CLI/token in this sandbox |
 | Live Production Health Probe | `GET https://tth-v1.vercel.app/api/health{,/live,/ready}` | **DIAGNOSED (EXPERIENCE MODE)** | Currently running `3.2.1`, `appMode: "experience"`, `persistenceMode: "experience_ephemeral"`, `supabaseConfigured: false` |
-| Live Supabase Auth / CRUD / Cold-Start | Against live Supabase instance | **NOT_RUN** | Vercel deployment does not yet have `APP_MODE=production` / Supabase env vars active |
+| Live Supabase Auth / CRUD / Cold-Start | Against `wgtlknioxjpnbbtehaoq` | **NOT_RUN** | Supabase host reachable (`HTTP 401` unauthenticated), but Vercel env vars + unified SQL migration are not yet applied |
 
 ## Performance Evidence (V3.2.1 → V3.2.2)
 

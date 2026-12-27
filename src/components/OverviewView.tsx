@@ -20,8 +20,8 @@ import {
   Sparkles,
   Activity,
 } from 'lucide-react';
-import type { HubStore, Lang, ModuleId, Project } from '../types.ts';
-import { apiRequest, fetchAdaptersStatus, type ExternalAdapterStatus } from '../api.ts';
+import type { Lang, ModuleId, Project } from '../types.ts';
+import { apiRequest, fetchAdaptersStatus, type ExternalAdapterStatus, type StoreResponse } from '../api.ts';
 import {
   LIFECYCLE_LABELS,
   LIFECYCLE_ORDER,
@@ -31,7 +31,7 @@ import {
 } from '../i18n.ts';
 
 interface OverviewViewProps {
-  store: HubStore;
+  store: StoreResponse;
   lang: Lang;
   geminiConfigured: boolean;
   onNavigate: (module: ModuleId) => void;
@@ -204,18 +204,26 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               />
               <div className="min-w-0">
                 <p className="text-[11px] font-medium text-blue-200 truncate">
-                  {tr(
-                    lang,
-                    `Chế độ trải nghiệm · ${store.factoryAgents.length} tác nhân AI · 100+ phân hệ · Chưa bật vận hành thật`,
-                    `Experience Mode · ${store.factoryAgents.length} AI Agents · 100+ modules · Production Locked`
-                  )}
+                  {store.runtime?.appMode === 'production'
+                    ? store.runtime?.persistenceMode === 'supabase_postgres' && store.runtime?.dbReady
+                      ? tr(
+                          lang,
+                          `Production · Supabase PostgreSQL · ${store.factoryAgents.length} tác nhân AI · Lưu trữ vĩnh viễn`,
+                          `Production · Supabase PostgreSQL · ${store.factoryAgents.length} AI Agents · Persistent`
+                        )
+                      : tr(
+                          lang,
+                          'Production · Fail-Closed · Chưa hoàn tất kết nối Supabase',
+                          'Production · Fail-Closed · Supabase connection pending'
+                        )
+                    : tr(
+                        lang,
+                        `Chế độ trải nghiệm · ${store.factoryAgents.length} tác nhân AI · 100+ phân hệ · Chưa bật vận hành thật`,
+                        `Experience Mode · ${store.factoryAgents.length} AI Agents · 100+ modules · Production Locked`
+                      )}
                 </p>
                 <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-white">
-                  {tr(
-                    lang,
-                    'TIM TECH HUB V3.0 · Customer Zero',
-                    'TIM TECH HUB V3.0 · Customer Zero'
-                  )}
+                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.2.2'} · Customer Zero`}
                 </h1>
               </div>
             </div>

@@ -22,7 +22,12 @@ export interface RuntimeMetadata {
   anthropicConfigured?: boolean;
   openaiCompatConfigured?: boolean;
   supabaseConfigured?: boolean;
+  supabaseUrlConfigured?: boolean;
+  supabaseAnonKeyConfigured?: boolean;
+  supabaseServiceKeyConfigured?: boolean;
   supabaseAuthConfigured?: boolean;
+  supabaseProjectHost?: string | null;
+  missingProductionEnv?: string[];
   githubTokenConfigured?: boolean;
   vercelTokenConfigured?: boolean;
 }

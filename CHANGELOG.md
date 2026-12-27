@@ -19,6 +19,13 @@
 - Verified live Vercel deployment is currently serving `schemaVersion: "3.2.1"` with `appMode: "experience"`, `authMode: "experience_demo_isolated"`, `persistenceMode: "experience_ephemeral"`, `supabaseConfigured: false`, and `supabaseAuthConfigured: false` (all 15 adapters honestly report `NOT_CONFIGURED` or `MANUAL_HANDOFF`).
 - Confirmed fail-closed production logic remains intact when `APP_MODE=production` is enabled with missing credentials; documented exact manual Vercel env configuration required to activate existing Supabase without creating new databases or services.
 
+### Production Go-Live Hardening (Targeting `wgtlknioxjpnbbtehaoq`)
+- Added consolidated template `.env.production.example` (zero real secrets) targeting `https://wgtlknioxjpnbbtehaoq.supabase.co`.
+- Added single unified, idempotent, non-destructive migration `supabase/migrations/20261227_production_go_live_unified.sql` combining `0001` and `0002`, fixing missing `drop policy if exists` guards on `tim_hub_snapshots`, `audit_logs`, and `approval_gates`, enabling RLS across all 23 tables, with zero `DROP TABLE` / `TRUNCATE` / `DELETE` statements.
+- Upgraded `normalizeLoadedStore()` to set `meta.mode = 'production'` when `APP_MODE=production`, made `GET /api/store` probe remote Supabase version and reload drifted snapshots across serverless instances, and prevented `POST /api/services/:id/action` from ever returning `simulated: true` in Production (added real checks for `supabase`, `gemini`, `github`, `vercel`, `openai`, `anthropic`).
+- Added names/booleans-only diagnostics (`supabaseUrlConfigured`, `supabaseAnonKeyConfigured`, `supabaseServiceKeyConfigured`, `supabaseProjectHost`, `missingProductionEnv`) to authenticated runtime metadata and surfaced a fail-closed alert banner in `App.tsx` plus dynamic mode/version status in `OverviewView.tsx` (typed cleanly via `StoreResponse`).
+- Added Go-Live regression test in `tests/reliability.test.mjs` (`8/8` PASS) covering minimal unauthenticated `/api/health/ready`, `meta.mode === 'production'`, cross-instance `GET /api/store` reload, non-simulated Supabase service action, and zero secret leakage.
+
 ## V3.2.1 (2026-12-27) — Production Reliability Hotfix
 
 ### CI/CD & Lockfile Reconciliation

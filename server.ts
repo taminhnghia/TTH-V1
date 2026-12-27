@@ -440,6 +440,26 @@ function classifyBuildLog(rawLog: string): {
 }
 
 
+function extractSafeSupabaseHost(): string | null {
+  const raw = (process.env.SUPABASE_URL || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.hostname : null;
+  } catch {
+    return null;
+  }
+}
+
+function getMissingProductionEnvNames(): string[] {
+  const missing: string[] = [];
+  if (getAppMode() !== 'production') missing.push('APP_MODE=production');
+  if (!process.env.SUPABASE_URL?.trim()) missing.push('SUPABASE_URL');
+  if (!process.env.SUPABASE_ANON_KEY?.trim()) missing.push('SUPABASE_ANON_KEY');
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  return missing;
+}
+
 function buildRuntimeMetadata(adapter: StorageAdapter = defaultStorageAdapter) {
   const storage = adapter.getRuntimeInfo();
   const appMode = getAppMode();
@@ -448,6 +468,9 @@ function buildRuntimeMetadata(adapter: StorageAdapter = defaultStorageAdapter) {
   const dbHealthy = storage.dbHealthy;
   const dbInitialized = storage.dbInitialized;
   const snapshotLoaded = storage.snapshotLoaded;
+  const supabaseUrlConfigured = Boolean(process.env.SUPABASE_URL?.trim());
+  const supabaseAnonKeyConfigured = Boolean(process.env.SUPABASE_ANON_KEY?.trim());
+  const supabaseServiceKeyConfigured = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim());
   return {
     appMode,
     authMode,
@@ -470,7 +493,12 @@ function buildRuntimeMetadata(adapter: StorageAdapter = defaultStorageAdapter) {
     anthropicConfigured: Boolean(process.env.ANTHROPIC_API_KEY),
     openaiCompatConfigured: Boolean(process.env.OPENAI_COMPAT_BASE_URL && process.env.OPENAI_COMPAT_API_KEY),
     supabaseConfigured: storage.supabaseConfigured,
+    supabaseUrlConfigured,
+    supabaseAnonKeyConfigured,
+    supabaseServiceKeyConfigured,
     supabaseAuthConfigured: isSupabaseAuthConfigured(),
+    supabaseProjectHost: extractSafeSupabaseHost(),
+    missingProductionEnv: getMissingProductionEnvNames(),
     githubTokenConfigured: Boolean(process.env.GITHUB_TOKEN),
     vercelTokenConfigured: Boolean(process.env.VERCEL_TOKEN),
   };
@@ -546,14 +574,17 @@ function normalizeLoadedStore(parsed: Partial<HubStore>): HubStore {
   ensureMasterPortfolio(merged, buildDefaultReadiness);
   merged.meta = {
     initializedAt: parsed.meta?.initializedAt || new Date().toISOString(),
-    mode: 'experience_demo',
+    mode: getAppMode() === 'production' ? 'production' : (parsed.meta?.mode || 'experience_demo'),
     schemaVersion: SCHEMA_VERSION,
+    ...(typeof parsed.meta?.storeVersion === 'number' ? { storeVersion: parsed.meta.storeVersion } : {}),
   };
   return merged;
 }
 
 function loadStoreSyncFallback(): HubStore {
-  return createSeedStore();
+  const seed = createSeedStore();
+  seed.meta.mode = getAppMode() === 'production' ? 'production' : 'experience_demo';
+  return seed;
 }
 
 function parseExpectedVersion(req: Request): number | undefined {
@@ -618,6 +649,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
   app.use(express.json({ limit: '2mb' }));
 
   let store = loadStoreSyncFallback();
+  let storeHydratedFromAdapter = false;
   let initPromise: Promise<void> | null = null;
   const mutationMutex = new AsyncMutationMutex();
   const idempotencyCache = new IdempotencyCache(500, 24 * 60 * 60_000);
@@ -629,6 +661,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
       const fresh = await storageAdapter.load();
       if (fresh.store && isValidHubStoreSnapshot(fresh.store)) {
         store = normalizeLoadedStore(fresh.store);
+        storeHydratedFromAdapter = true;
       }
     } catch (err) {
       console.warn('[storage] Reload latest failed:', redactErrorMessage(err));
@@ -637,7 +670,12 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
 
   const ensureInitialized = async () => {
     const info = storageAdapter.getRuntimeInfo();
-    if (info.dbInitialized && info.dbHealthy && info.snapshotLoaded) return;
+    if (info.dbInitialized && info.dbHealthy && info.snapshotLoaded) {
+      if (!storeHydratedFromAdapter) {
+        await reloadLatestStore();
+      }
+      return;
+    }
     if (!initPromise) {
       initPromise = (async () => {
         try {
@@ -647,12 +685,15 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
           }
           if (result.store && isValidHubStoreSnapshot(result.store)) {
             store = normalizeLoadedStore(result.store);
+            storeHydratedFromAdapter = true;
           } else if (result.store === null && result.version === 0) {
             // ONLY seed when storage was positively verified empty (HTTP 200 [] / file absent).
             const freshSeed = createSeedStore();
+            freshSeed.meta.mode = getAppMode() === 'production' ? 'production' : 'experience_demo';
             try {
               await storageAdapter.save(freshSeed, 0);
               store = freshSeed;
+              storeHydratedFromAdapter = true;
             } catch (seedErr) {
               if (seedErr instanceof OptimisticLockError) {
                 // Another instance won the cold-start seed race — load its committed snapshot!
@@ -968,8 +1009,10 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
               res.statusCode = origStatus;
               origJson(body);
             })
-            .catch(() => {
+            .catch((idemPersistErr) => {
               // Primary mutation already committed; replay remains available in memory cache.
+              // Log redacted error and keep runtime version aligned with committed remote state.
+              console.warn('[idempotency] Durable replay record save failed:', redactErrorMessage(idemPersistErr));
               res.statusCode = origStatus;
               origJson(body);
             });
@@ -1025,7 +1068,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         { id: 'workflow_gate_enforcement', name: 'Backend GATE 01-04 & retry-limit enforcement', category: 'governance', status: 'PASSED', note: 'Chặn advance/resume qua GATE chưa duyệt và retry vượt maxRetries.' },
         { id: 'adapter_honesty_6state', name: '6-state external adapter honesty', category: 'integration', status: 'PASSED', note: 'Chỉ có key trả về CONFIGURED, chỉ CONNECTED sau probe thật.' },
         { id: 'playwright_e2e', name: 'Playwright E2E (Desktop 1280×720 & Mobile 390×844)', category: 'e2e', status: 'NOT_RUN', note: 'Đã tạo playwright.config.ts & tests/e2e/smoke.spec.ts; chưa chạy Chromium trong container.' },
-        { id: 'live_supabase_rls', name: 'Live Supabase PostgreSQL & RLS verification', category: 'database', status: storage.supabaseConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED', note: storage.supabaseConfigured ? 'Đã cấu hình biến môi trường, chưa kiểm chứng RLS trực tiếp.' : 'Chưa cấu hình SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY.' },
+        { id: 'live_supabase_rls', name: 'Live Supabase PostgreSQL & RLS verification', category: 'database', status: storage.persistenceMode === 'supabase_postgres' && storage.dbReady ? 'CONFIGURED' : storage.supabaseConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED', note: storage.persistenceMode === 'supabase_postgres' && storage.dbReady ? 'Đã kết nối Supabase PostgreSQL thật; cần chạy thêm kiểm chứng RLS/Auth sau khi áp dụng unified migration.' : storage.supabaseConfigured ? 'Đã cấu hình biến môi trường, chưa xác minh kết nối hoặc RLS trực tiếp.' : 'Chưa cấu hình SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY.' },
         { id: 'live_vercel_preview', name: 'Live Vercel Preview deployment verification', category: 'deployment', status: 'BLOCKED', note: 'Cần push lên GitHub và triển khai Vercel để kiểm chứng URL thật.' },
         { id: 'external_gemini_probe', name: 'Live Gemini API probe', category: 'ai', status: gemini?.state || 'NOT_CONFIGURED', note: gemini?.note || 'Chưa cấu hình.' },
       ],
@@ -1075,7 +1118,23 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
   });
 
   // Get full store (sanitized + strict default-deny project scope filtering)
-  app.get('/api/store', (req: Request, res: Response) => {
+  // In Supabase mode, verify remote snapshot version on read so page reloads across
+  // serverless instances never serve stale in-memory state.
+  app.get('/api/store', async (req: Request, res: Response) => {
+    await ensureInitialized();
+    if (storageAdapter.getRuntimeInfo().persistenceMode === 'supabase_postgres') {
+      const probe = await storageAdapter.probeHealth(true);
+      if (!probe.healthy) {
+        res.status(503).json({
+          error: 'Không thể kết nối Supabase PostgreSQL để đọc dữ liệu mới nhất (fail-closed).',
+          code: 'DATABASE_UNAVAILABLE',
+        });
+        return;
+      }
+      if (probe.needsReload || !storeHydratedFromAdapter) {
+        await mutationMutex.runExclusive(() => reloadLatestStore());
+      }
+    }
     const actor = getVerifiedActor(req);
     const sanitized = sanitizeStoreForClient(store, storageAdapter);
     const scoped = filterStoreByProjectScope(sanitized, actor);
@@ -1705,14 +1764,58 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
 
     let message = '';
     let connected = false;
+    let isRealCheck = false;
 
     if (service.id === 'gemini' && action === 'test') {
-      connected = Boolean(process.env.GEMINI_API_KEY);
+      isRealCheck = true;
+      connected = Boolean(process.env.GEMINI_API_KEY?.trim());
       service.lastTestedAt = now;
       service.status = connected ? 'configured' : 'not_connected';
       service.lastTestResult = connected
-        ? 'Server-side GEMINI_API_KEY đã sẵn sàng (không lộ ra trình duyệt).'
+        ? 'Server-side GEMINI_API_KEY đã sẵn sàng (dùng nút Probe để kiểm tra gọi API thật).'
         : 'Chưa phát hiện biến môi trường GEMINI_API_KEY trên máy chủ.';
+      message = service.lastTestResult;
+    } else if (service.id === 'supabase' && action === 'test') {
+      isRealCheck = true;
+      const probe = await storageAdapter.probeHealth(true);
+      connected = probe.healthy && storageAdapter.getRuntimeInfo().persistenceMode === 'supabase_postgres';
+      service.lastTestedAt = now;
+      service.status = connected ? 'connected' : storageAdapter.getRuntimeInfo().supabaseConfigured ? 'error' : 'not_connected';
+      service.lastTestResult = connected
+        ? `Đã xác minh kết nối Supabase PostgreSQL (v${probe.version}).`
+        : probe.error || 'Chưa cấu hình SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY.';
+      message = service.lastTestResult;
+    } else if (service.id === 'github' && action === 'test') {
+      isRealCheck = true;
+      const hasToken = Boolean(process.env.GITHUB_TOKEN?.trim());
+      connected = false;
+      service.lastTestedAt = now;
+      service.status = hasToken ? 'configured' : 'not_connected';
+      service.lastTestResult = hasToken
+        ? 'Đã phát hiện GITHUB_TOKEN phía máy chủ (chạy Probe để xác minh quyền thật).'
+        : 'Chưa cấu hình GITHUB_TOKEN phía máy chủ.';
+      message = service.lastTestResult;
+    } else if (service.id === 'vercel' && action === 'test') {
+      isRealCheck = true;
+      const hasToken = Boolean(process.env.VERCEL_TOKEN?.trim());
+      connected = false;
+      service.lastTestedAt = now;
+      service.status = hasToken ? 'configured' : 'not_connected';
+      service.lastTestResult = hasToken
+        ? 'Đã phát hiện VERCEL_TOKEN phía máy chủ (chạy Probe để xác minh quyền thật).'
+        : 'Chưa cấu hình VERCEL_TOKEN phía máy chủ.';
+      message = service.lastTestResult;
+    } else if ((service.id === 'openai' || service.id === 'anthropic') && action === 'test') {
+      isRealCheck = true;
+      const hasKey =
+        service.id === 'openai'
+          ? Boolean(process.env.OPENAI_API_KEY?.trim())
+          : Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+      service.lastTestedAt = now;
+      service.status = hasKey ? 'configured' : 'not_connected';
+      service.lastTestResult = hasKey
+        ? `Đã phát hiện API key của ${service.name} phía máy chủ (chạy Probe để xác minh thật).`
+        : `Chưa cấu hình API key của ${service.name} phía máy chủ.`;
       message = service.lastTestResult;
     } else if (action === 'disconnect') {
       service.status = service.apiCapable ? 'not_connected' : 'manual_only';
@@ -1742,7 +1845,13 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
     });
 
     if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
-    res.json({ service, connected, message, simulated: service.id !== 'gemini' });
+    const isProd = getAppMode() === 'production';
+    res.json({
+      service,
+      connected,
+      message,
+      simulated: isProd ? false : !isRealCheck && service.id !== 'gemini',
+    });
   });
 
   // Environment variable registry (blocks plaintext secrets!)

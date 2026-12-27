@@ -1010,7 +1010,7 @@ export interface HubStore {
   factoryExecutionLogs: FactoryExecutionLog[];
   meta: {
     initializedAt: string;
-    mode: 'experience_demo';
+    mode: 'experience_demo' | 'production';
     schemaVersion: string;
     storeVersion?: number;
     fixture?: boolean;
