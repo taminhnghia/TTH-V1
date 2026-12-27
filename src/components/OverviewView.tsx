@@ -182,9 +182,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       {/* Compact Executive Command Banner + One Command Quick Launch */}
       <section className="relative overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-[#0B1E3B]">
         <img
-          src="/src/assets/images/tim_og_thumbnail_1798277168545.jpg"
+          src="/src/assets/images/tim_og_thumbnail_1798277168545.webp"
           alt="TIM TECH HUB thumbnail"
           referrerPolicy="no-referrer"
+          loading="eager"
+          decoding="async"
           className="absolute inset-0 h-full w-full object-cover opacity-55"
         />
         <div

@@ -1,5 +1,24 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.2.2 (2026-12-27) — Production Hotfix (Playwright E2E, Code Splitting, WebP Optimization & Activation Audit)
+
+### Playwright E2E & Navigation Hardening (CI run `52116022721`)
+- Replaced hidden-DOM `.first()` selectors in `tests/e2e/smoke.spec.ts` with scoped real-surface test IDs (`desktop-sidebar`, `tablet-sidebar`, `mobile-bottom-nav`, `mobile-nav-drawer`).
+- Added full Mobile drawer navigation test (open via **Thêm**, verify `TIM TECH HUB` & `Trung tâm AI`, close cleanly, then click **One Command** CTA and verify `#/factory` navigation) alongside Desktop sidebar navigation & **One Command** CTA test.
+- Fixed flaky Command Palette shortcuts (`Ctrl+K` / `Cmd+K` / click trigger): registered capture-phase `keydown` listener ignoring IME composition and supporting `e.code === 'KeyK'`, moved `<CommandPalette />` outside the `{store && ...}` guard so it opens instantly even before store load completes, exposed `data-app-ready` / `data-shortcuts-ready` / `data-store-ready` readiness attributes, added `Tab` focus trap, `requestAnimationFrame` autofocus, `Escape` closing, and focus restoration to trigger.
+- Added accessible `aria-label` on header Command Palette trigger (`data-testid="command-palette-trigger"`) and a Quick Search button inside the Mobile drawer.
+- Set `retries: 0` in `playwright.config.ts` and removed all test masking (`trace: 'retain-on-failure'`, zero `.skip()`).
+
+### Performance Optimization
+- Route-level code splitting via `React.lazy()` + `<Suspense>` across business view modules in `src/App.tsx` (keeping `CommandPalette` eager for zero-latency `Ctrl+K`), plus `manualChunks` in `vite.config.ts` (`vendor-react`, `vendor-icons`, `vendor-charts`).
+- Reduced entry JS bundle (`index-*.js`) from **2.2 MB → 94 KB (−95.7%)**, splitting into **20** cached chunks.
+- Optimized hero/OG thumbnail (`tim_og_thumbnail_1798277168545.jpg`, **712 KB**) to full-resolution `1376×768` WebP (**83 KB, −88.4%**) and updated `OverviewView.tsx` + `index.html` OpenGraph/Twitter tags.
+- Optimized owner avatar (`tim_owner_avatar_1798277165204.jpg`, **659 KB**) to retina `256×256` WebP (**4.8 KB, −99.3%**) and updated all 3 `App.tsx` avatar tags.
+
+### Production Activation Audit (`https://tth-v1.vercel.app/`)
+- Verified live Vercel deployment is currently serving `schemaVersion: "3.2.1"` with `appMode: "experience"`, `authMode: "experience_demo_isolated"`, `persistenceMode: "experience_ephemeral"`, `supabaseConfigured: false`, and `supabaseAuthConfigured: false` (all 15 adapters honestly report `NOT_CONFIGURED` or `MANUAL_HANDOFF`).
+- Confirmed fail-closed production logic remains intact when `APP_MODE=production` is enabled with missing credentials; documented exact manual Vercel env configuration required to activate existing Supabase without creating new databases or services.
+
 ## V3.2.1 (2026-12-27) — Production Reliability Hotfix
 
 ### CI/CD & Lockfile Reconciliation

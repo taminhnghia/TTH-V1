@@ -1,30 +1,32 @@
-# TEST REPORT — TIM TECH HUB V3.2.1
+# TEST REPORT — TIM TECH HUB V3.2.2
 
-Generated on actual executed runs in this environment. No unexecuted check is marked PASS.
+Generated from actual executed commands in this environment. No unexecuted check is marked PASS.
 
 | Check | Command | Status | Result |
 |---|---|---|---|
+| Locked install check | `npm ci --dry-run --no-audit --no-fund` | **PASS** | Clean dry-run (`package-lock.json` synced to `3.2.2`, 0 conflicts) |
 | TypeScript typecheck | `npm run lint` (`tsc --noEmit`) | **PASS** | 0 errors |
-| Production build | `npm run build` (`vite build`) | **PASS** | Built cleanly |
+| Production build & splitting | `npm run build` (`vite build`) | **PASS** | 20 JS chunks; entry chunk **94 KB** (down from 2.2 MB) |
 | Smoke & API tests | `npm test` (`tests/smoke.test.mjs`) | **PASS** | 16 / 16 passed |
-| Reliability, Concurrency, Idempotency & Supabase Recovery tests | `npm run test:reliability` (`tests/reliability.test.mjs`) | **PASS** | 7 / 7 passed |
-| Secret hygiene scan (CI regex) | `grep -rnE ...` (excluding lockfiles/dist/node_modules) | **PASS** | 0 hits |
+| Reliability, Concurrency, Idempotency & Supabase Recovery | `npm run test:reliability` (`tests/reliability.test.mjs`) | **PASS** | 7 / 7 passed |
+| Secret hygiene scan (CI regex) | `grep -rnE ...` | **PASS** | 0 hits |
 | Sanitized fixture email check | `grep -rnE '@gmail\.com' data/tim-tech-hub.fixture.json src/seedData.ts` | **PASS** | 0 hits |
-| Production dependency audit | `npm audit --omit=dev --audit-level=high` | **PASS** | 0 vulnerabilities |
-| Playwright test discovery | `npx playwright test --list` | **PASS** | 6 tests listed (3 desktop, 3 mobile) |
-| Desktop E2E browser run | `npm run test:e2e:desktop` | **NOT_RUN** | Chromium binary missing at `/ms-playwright/chromium_headless_shell-1260/...` in sandbox (CI installs via `npx playwright install --with-deps chromium`) |
+| Playwright test discovery | `npx playwright test --list` | **PASS** | 6 tests listed (3 desktop, 3 mobile, `retries: 0`) |
+| Desktop E2E browser run | `npm run test:e2e:desktop` | **NOT_RUN** | Chromium binary missing in sandbox (CI installs via `npx playwright install --with-deps chromium`) |
 | Mobile E2E browser run | `npm run test:e2e:mobile` | **NOT_RUN** | Chromium binary missing in sandbox (CI installs via `npx playwright install --with-deps chromium`) |
-| Remote GitHub Actions CI run | `.github/workflows/ci.yml` | **NOT_RUN** | Sandbox has no `.git` directory / remote push access |
-| Live Supabase outage/recovery | Against live Supabase instance | **NOT_RUN** | No `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` configured in sandbox |
+| GitHub push & Vercel deploy | Remote `git push` / Vercel CLI | **NOT_RUN** | No `.git` directory or Vercel CLI/token in this sandbox |
+| Live Production Health Probe | `GET https://tth-v1.vercel.app/api/health{,/live,/ready}` | **DIAGNOSED (EXPERIENCE MODE)** | Currently running `3.2.1`, `appMode: "experience"`, `persistenceMode: "experience_ephemeral"`, `supabaseConfigured: false` |
+| Live Supabase Auth / CRUD / Cold-Start | Against live Supabase instance | **NOT_RUN** | Vercel deployment does not yet have `APP_MODE=production` / Supabase env vars active |
 
-## Key V3.2.1 Scenarios Verified by Automated Tests
+## Performance Evidence (V3.2.1 → V3.2.2)
 
-1. Fail-closed production mode rejects writes and reports `dbReady: false`, `dbHealthy: false`, `dbInitialized: false`, `snapshotLoaded: false` when Supabase credentials are missing.
-2. Atomic `LocalJsonStorageAdapter` enforces strict optimistic locking (`expectedVersion` mismatch throws `OptimisticLockError`), rejects malformed snapshots, and leaves zero temp files.
-3. **Real HTTP concurrency**: 3 overlapping mutations to different records preserve all 3 updates; 2 overlapping mutations with identical `x-expected-version` return `[201, 409]`; a failed `503` write rolls back cleanly without contaminating shared memory or subsequent reads/writes.
-4. **Real HTTP idempotency**: sequential replay returns cached body with `X-Idempotent-Replay: true`; concurrent duplicate requests execute mutation only once; reused key with different payload returns `422`; cross-actor isolation prevents leaking cached responses across actors; durable cross-instance replay works on a cold-started Express app instance.
-5. **Mock Supabase recovery**: malformed row fails closed without overwriting; empty database keeps `dbReady: false` until seed commits; cold-start seed race (`409`) recovers cleanly; timeout-after-commit reconciles committed state; outage-to-recovery probe synchronizes `needsReload`.
-6. DNS-resolved SSRF guard blocks IPv4 private/loopback/CGNAT/metadata, IPv6 loopback/ULA/link-local, and IPv4-mapped IPv6 addresses; secret redaction strips leaked keys/tokens without exposing values.
-7. Service Connection Center exposes all 15 required integrations with honest 6-state status and metadata.
-8. Unified health endpoints (`/api/health`, `/api/health/live`, `/api/health/ready`, `/api/runtime`) stay synchronized and Automated Error Resolution Engine classifies errors cleanly.
-9. Master fixture preserves all 44 projects (`TIM001`–`TIM044`), 18 factory agents, 17 services, and 0 personal `@gmail.com` addresses / 0 sessions / 0 login history entries.
+- **Entry JS (`dist/assets/index-*.js`)**: `2.2 MB` → `94 KB` (**−95.7%**)
+- **JS chunking**: `1` monolithic bundle → `20` route/module/vendor chunks
+- **Hero / OG thumbnail (`tim_og_thumbnail_1798277168545`)**: `728,916 B` JPG → `84,658 B` WebP (**−88.4%**, full `1376×768`)
+- **Owner avatar (`tim_owner_avatar_1798277165204`)**: `674,774 B` JPG → `4,910 B` WebP (**−99.3%**, `256×256`)
+
+## Key V3.2.2 Verification Notes
+
+1. `tests/e2e/smoke.spec.ts` asserts real visible Desktop sidebar vs real Mobile bottom nav + Mobile drawer + One Command CTA + `Ctrl+K`/`Cmd+K`/click trigger/Escape/focus restore with `retries: 0`.
+2. `CommandPalette` opens even before `store` finishes loading and keeps focus trapped cleanly inside the dialog until closed.
+3. Master dataset integrity preserved: **44 projects**, **18 AI agents**, **17 services**, **15 integrations**.

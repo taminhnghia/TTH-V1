@@ -6,7 +6,7 @@ import { MODULE_META, LIFECYCLE_LABELS, tr } from '../i18n.ts';
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
-  store: HubStore;
+  store: HubStore | null;
   lang: Lang;
   onNavigate: (module: ModuleId) => void;
   onOpenProject: (project: Project) => void;
@@ -27,14 +27,61 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleLang,
 }) => {
   const [query, setQuery] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setQuery('');
-      setTimeout(() => inputRef.current?.focus(), 20);
+      const rafId = window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+      wasOpenRef.current = true;
+      return () => window.cancelAnimationFrame(rafId);
+    }
+
+    if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target && document.contains(target)) {
+        window.requestAnimationFrame(() => target.focus());
+      }
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || !dialogRef.current.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (active === last || !dialogRef.current.contains(active))) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -49,7 +96,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id.includes(q)
       );
     });
-    const projects = store.projects
+    const projects = (store?.projects || [])
       .filter((p) => !p.isDeleted)
       .filter((p) => {
         if (!q) return p.favorite;
@@ -62,7 +109,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       })
       .slice(0, 8);
     return { modules: modules.slice(0, 8), projects };
-  }, [query, store.projects]);
+  }, [query, store?.projects]);
 
   if (!open) return null;
 
@@ -72,9 +119,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={tr(lang, 'Bảng lệnh nhanh', 'Command Palette')}
+        data-testid="command-palette"
         className="w-full max-w-xl rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -82,6 +131,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
             ref={inputRef}
+            data-testid="command-palette-input"
+            aria-label={tr(lang, 'Tìm kiếm lệnh nhanh', 'Search commands')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={tr(
@@ -92,7 +143,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             className="w-full bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
           <button
+            type="button"
             onClick={onClose}
+            aria-label={tr(lang, 'Đóng bảng lệnh nhanh', 'Close Command Palette')}
             className="text-xs font-mono text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 cursor-pointer"
           >
             Esc
@@ -106,6 +159,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               {tr(lang, 'Thao tác nhanh', 'Quick Actions')}
             </p>
             <button
+              type="button"
               onClick={() => {
                 onClose();
                 onNavigate('factory');
@@ -119,11 +173,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
             </button>
             <button
+              type="button"
+              disabled={!store}
               onClick={() => {
                 onClose();
                 onNewProject();
               }}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
             >
               <span className="inline-flex items-center gap-2.5">
                 <Plus className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -132,6 +188,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
             </button>
             <button
+              type="button"
               onClick={() => {
                 onToggleTheme();
                 onClose();
@@ -145,6 +202,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               </span>
             </button>
             <button
+              type="button"
               onClick={() => {
                 onToggleLang();
                 onClose();
@@ -166,6 +224,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               </p>
               {results.projects.map((p) => (
                 <button
+                  type="button"
                   key={p.id}
                   onClick={() => {
                     onOpenProject(p);
@@ -192,6 +251,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             </p>
             {results.modules.map((id) => (
               <button
+                type="button"
                 key={id}
                 onClick={() => {
                   onNavigate(id);

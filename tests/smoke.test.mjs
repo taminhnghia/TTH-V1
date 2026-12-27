@@ -21,7 +21,7 @@ async function withServer(app, fn) {
 
 test('Master seed V3.0.0 contains 44 TIM001-TIM044 profiles, 18 agents, and Anthropic/OpenAI/Gemini gateways', () => {
   const store = createSeedStore();
-  assert.equal(store.meta.schemaVersion, '3.2.1');
+  assert.equal(store.meta.schemaVersion, '3.2.2');
   const timProjects = store.projects.filter((p) => /^TIM\d{3}$/.test(p.code));
   assert.equal(timProjects.length, 44);
   assert.equal(store.factoryAgents.length, 18);
@@ -70,7 +70,7 @@ test('Core Experience Mode API endpoints, workflow states, testing matrix, adapt
     assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
     const healthJson = await health.json();
     assert.equal(healthJson.ok, true);
-    assert.equal(healthJson.schemaVersion, '3.2.1');
+    assert.equal(healthJson.schemaVersion, '3.2.2');
     assert.equal(healthJson.projectsCount, 44);
     assert.equal(healthJson.agentsCount, 18);
 
@@ -89,13 +89,13 @@ test('Core Experience Mode API endpoints, workflow states, testing matrix, adapt
     const adpRes = await fetch(`${base}/api/adapters/status`);
     assert.equal(adpRes.status, 200);
     const adpJson = await adpRes.json();
-    assert.equal(adpJson.schemaVersion, '3.2.1');
+    assert.equal(adpJson.schemaVersion, '3.2.2');
     assert.ok(adpJson.adapters.some((a) => a.id === 'google_ai_studio' && a.state === 'MANUAL_HANDOFF'));
 
     const matrixRes = await fetch(`${base}/api/testing/matrix`);
     assert.equal(matrixRes.status, 200);
     const matrixJson = await matrixRes.json();
-    assert.equal(matrixJson.schemaVersion, '3.2.1');
+    assert.equal(matrixJson.schemaVersion, '3.2.2');
     assert.ok(matrixJson.checks.some((c) => c.id === 'playwright_e2e' && c.status === 'NOT_RUN'));
     assert.ok(matrixJson.checks.some((c) => c.id === 'live_vercel_preview' && c.status === 'BLOCKED'));
 
@@ -251,7 +251,7 @@ test('Production mode blocks unauthenticated reads/writes, blocks reset-demo unc
       const hJson = await health.json();
       assert.equal(hJson.ok, true);
       assert.equal(hJson.status, 'ok');
-      assert.equal(hJson.version, '3.2.1');
+      assert.equal(hJson.version, '3.2.2');
       assert.equal(hJson.projectsCount, undefined);
       assert.equal(hJson.persistenceMode, undefined);
     });
@@ -351,7 +351,7 @@ test('Store sanitization never leaks passcodeHash or passcodeSalt to client', as
     const store = await res.json();
     assert.equal(store.ownerIdentity.passcodeHash, null);
     assert.equal(store.ownerIdentity.passcodeSalt, null);
-    assert.equal(store.runtime.schemaVersion, '3.2.1');
+    assert.equal(store.runtime.schemaVersion, '3.2.2');
   });
 });
 
@@ -463,7 +463,7 @@ test('V3.0 Drive Registry, SOCIVI Orchestrator HOLD guards, and Customer Zero ho
     const sumRes = await fetch(`${base}/api/v3/customer-zero/summary`);
     assert.equal(sumRes.status, 200);
     const sum = await sumRes.json();
-    assert.equal(sum.schemaVersion, '3.2.1');
+    assert.equal(sum.schemaVersion, '3.2.2');
     assert.equal(sum.metrics.status, 'NOT_AVAILABLE');
     assert.equal(sum.metrics.intakeToPreviewLeadTimeMin, null);
 

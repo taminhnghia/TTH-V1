@@ -1,4 +1,4 @@
-# TIM TECH HUB (V3.2.1)
+# TIM TECH HUB (V3.2.2)
 
 Centralized Technology Operating System, AI Software Factory (TH01–TH100+), and Master Project Portfolio (`TIM001`–`TIM044`).
 
@@ -7,7 +7,7 @@ Centralized Technology Operating System, AI Software Factory (TH01–TH100+), an
 - **Experience Mode (default)**: Safe isolated demo environment (`APP_MODE=experience`). Works with zero external paid API keys. Role switching previews RBAC strictly inside the isolated demo store and cannot mutate external services.
 - **Production Mode (`APP_MODE=production`)**: Requires Supabase Auth + PostgreSQL (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`). **Fails closed** when credentials, migrations, or connectivity are missing — never silently falls back to local JSON or ephemeral memory.
 
-## Key V3.2.1 Capabilities
+## Key V3.2.2 Capabilities
 
 - **Full-Lifecycle Transactional Persistence (`storage.ts` + `server.ts`)**: Request-scoped read-modify-commit locking serializes concurrent `/api` mutations end-to-end (preventing dirty reads, lost updates, rollback contamination, and stale snapshots), returning HTTP `409 VERSION_CONFLICT` on stale versions and HTTP `503 PERSISTENCE_UNAVAILABLE` on storage failures.
 - **Actor-Scoped Durable Idempotency**: Duplicate requests (`Idempotency-Key` / `x-idempotency-key`) are checked **before** mutation execution using canonical payload fingerprinting (`422` on mismatched payload reuse), exact replay (`X-Idempotent-Replay: true`), actor scoping, and durable cross-instance persistence via `store.idempotencyRecords`.
@@ -45,6 +45,6 @@ npm run test:e2e:mobile    # requires Playwright Chromium
 - `VERCEL_DEPLOYMENT_GUIDE.md` — Safe Vercel deployment with Node.js 22 and fail-closed production mode.
 - `DATABASE_SCHEMA.md` — PostgreSQL schema, optimistic locking, and RLS overview (`supabase/migrations/`).
 - `MODULE_MATRIX.md` — Module status overview (TH01–TH100+).
-- `TEST_REPORT.md` — Honest V3.2.1 test execution report.
-- `RELEASE_REPORT_V3_2_1.md` — V3.2.1 Production Reliability Hotfix release report.
-- `CHANGELOG.md` — Version history (`3.1.0` → `3.2.1`).
+- `TEST_REPORT.md` — Honest V3.2.2 test execution report.
+- `RELEASE_REPORT_V3_2_2.md` — V3.2.2 Production Hotfix release report.
+- `CHANGELOG.md` — Version history (`3.1.0` → `3.2.2`).

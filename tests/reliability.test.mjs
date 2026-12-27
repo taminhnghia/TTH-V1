@@ -41,7 +41,7 @@ async function withApp(app, fn) {
   }
 }
 
-test('V3.2.1 persistence: production fails closed without Supabase credentials', async () => {
+test('V3.2.2 persistence: production fails closed without Supabase credentials', async () => {
   const prevAppMode = process.env.APP_MODE;
   const prevUrl = process.env.SUPABASE_URL;
   const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -65,7 +65,7 @@ test('V3.2.1 persistence: production fails closed without Supabase credentials',
   }
 });
 
-test('V3.2.1 storage: atomic LocalJsonStorageAdapter enforces strict optimistic lock & snapshot validation', async () => {
+test('V3.2.2 storage: atomic LocalJsonStorageAdapter enforces strict optimistic lock & snapshot validation', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v321-'));
   const filePath = path.join(tmpDir, 'store.json');
   try {
@@ -96,7 +96,7 @@ test('V3.2.1 storage: atomic LocalJsonStorageAdapter enforces strict optimistic 
   }
 });
 
-test('V3.2.1 HTTP concurrency: overlapping mutations to different & identical records + failed write rollback isolation', async () => {
+test('V3.2.2 HTTP concurrency: overlapping mutations to different & identical records + failed write rollback isolation', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-conc-'));
   const filePath = path.join(tmpDir, 'store.json');
   const inner = new LocalJsonStorageAdapter(filePath);
@@ -206,7 +206,7 @@ test('V3.2.1 HTTP concurrency: overlapping mutations to different & identical re
   }
 });
 
-test('V3.2.1 HTTP idempotency: replay, payload mismatch 422, actor isolation, concurrent duplicates & durable cross-instance replay', async () => {
+test('V3.2.2 HTTP idempotency: replay, payload mismatch 422, actor isolation, concurrent duplicates & durable cross-instance replay', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-idem-'));
   const filePath = path.join(tmpDir, 'store.json');
 
@@ -294,7 +294,7 @@ test('V3.2.1 HTTP idempotency: replay, payload mismatch 422, actor isolation, co
   }
 });
 
-test('V3.2.1 Supabase recovery: malformed snapshot, cold-start race, timeout-after-commit & outage recovery', async () => {
+test('V3.2.2 Supabase recovery: malformed snapshot, cold-start race, timeout-after-commit & outage recovery', async () => {
   let remoteRows = [];
   let forceMalformed = false;
   let forceDown = false;
@@ -426,7 +426,7 @@ test('V3.2.1 Supabase recovery: malformed snapshot, cold-start race, timeout-aft
   }
 });
 
-test('V3.2.1 security: SSRF guard, secret redaction, 15-service center & sanitized fixtures', async () => {
+test('V3.2.2 security: SSRF guard, secret redaction, 15-service center & sanitized fixtures', async () => {
   assert.equal(isPrivateOrReservedIp('127.0.0.1'), true);
   assert.equal(isPrivateOrReservedIp('10.0.0.1'), true);
   assert.equal(isPrivateOrReservedIp('172.16.5.1'), true);
@@ -459,11 +459,11 @@ test('V3.2.1 security: SSRF guard, secret redaction, 15-service center & sanitiz
   assert.equal((seed.match(/@gmail\.com/gi) || []).length, 0);
 });
 
-test('V3.2.1 HTTP unified health & 11-class error engine', async () => {
+test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.2.1');
+    assert.equal(live.version, '3.2.2');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);

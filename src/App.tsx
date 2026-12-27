@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Moon,
@@ -38,35 +38,106 @@ import {
   type StoreResponse,
   type VersionConflictEvent,
 } from './api.ts';
-import { OverviewView } from './components/OverviewView.tsx';
-import { ProjectsView } from './components/ProjectsView.tsx';
-import { Project360Drawer, ProjectFormModal } from './components/ProjectModals.tsx';
-import { ControlCentersView } from './components/ControlCentersView.tsx';
-import { SetupWizardView } from './components/SetupWizardView.tsx';
-import { AiOperationsView } from './components/AiOperationsView.tsx';
-import {
-  ApprovalsView,
-  AuditView,
-  CostsView,
-  DocsView,
-  EnvVarsView,
-  ReadinessView,
-  SecurityView,
-  TemplatesView,
-  TestingView,
-} from './components/GovernanceViews.tsx';
 import { CommandPalette } from './components/CommandPalette.tsx';
-import { IdentitySecurityView, ServiceAccountsView } from './components/IdentityViews.tsx';
-import { AutoConfigView, ModulesCatalogView } from './components/AutoConfigViews.tsx';
-import { FactoryView } from './components/FactoryView.tsx';
-import {
-  DurableWorkflowsView,
-  KnowledgeBaseView,
-  ReleaseCenterView,
-} from './components/FactoryOpsViews.tsx';
-import { DriveRegistryView } from './components/DriveRegistryView.tsx';
-import { SociviOrchestratorView } from './components/SociviOrchestratorView.tsx';
-import { PortfolioView } from './components/PortfolioView.tsx';
+
+// Lazy-loaded business route modules for route-level code splitting
+const OverviewView = lazy(() =>
+  import('./components/OverviewView.tsx').then((m) => ({ default: m.OverviewView }))
+);
+const ProjectsView = lazy(() =>
+  import('./components/ProjectsView.tsx').then((m) => ({ default: m.ProjectsView }))
+);
+const Project360Drawer = lazy(() =>
+  import('./components/ProjectModals.tsx').then((m) => ({ default: m.Project360Drawer }))
+);
+const ProjectFormModal = lazy(() =>
+  import('./components/ProjectModals.tsx').then((m) => ({ default: m.ProjectFormModal }))
+);
+const ControlCentersView = lazy(() =>
+  import('./components/ControlCentersView.tsx').then((m) => ({ default: m.ControlCentersView }))
+);
+const SetupWizardView = lazy(() =>
+  import('./components/SetupWizardView.tsx').then((m) => ({ default: m.SetupWizardView }))
+);
+const AiOperationsView = lazy(() =>
+  import('./components/AiOperationsView.tsx').then((m) => ({ default: m.AiOperationsView }))
+);
+const ApprovalsView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.ApprovalsView }))
+);
+const AuditView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.AuditView }))
+);
+const CostsView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.CostsView }))
+);
+const DocsView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.DocsView }))
+);
+const EnvVarsView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.EnvVarsView }))
+);
+const ReadinessView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.ReadinessView }))
+);
+const SecurityView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.SecurityView }))
+);
+const TemplatesView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.TemplatesView }))
+);
+const TestingView = lazy(() =>
+  import('./components/GovernanceViews.tsx').then((m) => ({ default: m.TestingView }))
+);
+const IdentitySecurityView = lazy(() =>
+  import('./components/IdentityViews.tsx').then((m) => ({ default: m.IdentitySecurityView }))
+);
+const ServiceAccountsView = lazy(() =>
+  import('./components/IdentityViews.tsx').then((m) => ({ default: m.ServiceAccountsView }))
+);
+const AutoConfigView = lazy(() =>
+  import('./components/AutoConfigViews.tsx').then((m) => ({ default: m.AutoConfigView }))
+);
+const ModulesCatalogView = lazy(() =>
+  import('./components/AutoConfigViews.tsx').then((m) => ({ default: m.ModulesCatalogView }))
+);
+const FactoryView = lazy(() =>
+  import('./components/FactoryView.tsx').then((m) => ({ default: m.FactoryView }))
+);
+const DurableWorkflowsView = lazy(() =>
+  import('./components/FactoryOpsViews.tsx').then((m) => ({ default: m.DurableWorkflowsView }))
+);
+const KnowledgeBaseView = lazy(() =>
+  import('./components/FactoryOpsViews.tsx').then((m) => ({ default: m.KnowledgeBaseView }))
+);
+const ReleaseCenterView = lazy(() =>
+  import('./components/FactoryOpsViews.tsx').then((m) => ({ default: m.ReleaseCenterView }))
+);
+const DriveRegistryView = lazy(() =>
+  import('./components/DriveRegistryView.tsx').then((m) => ({ default: m.DriveRegistryView }))
+);
+const SociviOrchestratorView = lazy(() =>
+  import('./components/SociviOrchestratorView.tsx').then((m) => ({
+    default: m.SociviOrchestratorView,
+  }))
+);
+const PortfolioView = lazy(() =>
+  import('./components/PortfolioView.tsx').then((m) => ({ default: m.PortfolioView }))
+);
+
+const ModuleFallback: React.FC = () => (
+  <div className="space-y-3" aria-busy="true">
+    <div className="h-24 rounded-xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      {[1, 2, 3, 4].map((i) => (
+        <div
+          key={i}
+          className="h-20 rounded-xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse"
+        />
+      ))}
+    </div>
+  </div>
+);
 
 function getInitialModuleFromHash(): ModuleId {
   try {
@@ -119,6 +190,7 @@ export default function App() {
   });
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsReady, setShortcutsReady] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' } | null>(null);
@@ -205,19 +277,27 @@ export default function App() {
   // Global keyboard shortcuts (Ctrl+K / Cmd+K / Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.isComposing) return;
+      const isK = e.key.toLowerCase() === 'k' || e.code === 'KeyK';
+      if ((e.metaKey || e.ctrlKey) && isK) {
         e.preventDefault();
         setPaletteOpen((v) => !v);
         setAccountMenuOpen(false);
         setNotifMenuOpen(false);
+        setMobileNavOpen(false);
       } else if (e.key === 'Escape') {
         setPaletteOpen(false);
         setAccountMenuOpen(false);
         setNotifMenuOpen(false);
+        setMobileNavOpen(false);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    setShortcutsReady(true);
+    return () => {
+      setShortcutsReady(false);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
   }, []);
 
   // Close popovers on outside click
@@ -366,9 +446,10 @@ export default function App() {
     <div className="w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 text-[13px] z-50">
       <div className="px-3 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2.5">
         <img
-          src="/src/assets/images/tim_owner_avatar_1798277165204.jpg"
+          src="/src/assets/images/tim_owner_avatar_1798277165204.webp"
           alt={shortOwnerName}
           referrerPolicy="no-referrer"
+          decoding="async"
           className="w-9 h-9 rounded-full object-cover object-top border border-slate-200 dark:border-slate-700 shrink-0"
         />
         <div className="min-w-0">
@@ -529,7 +610,7 @@ export default function App() {
       </div>
 
       {/* Prominent One Command Primary Action */}
-      <div className={`pt-2.5 pb-1.5 shrink-0 ${collapsed ? 'px-2' : 'px-2.5'}`}>
+      <div className={`pt-2.5 pb-1.5 shrink-0 space-y-1.5 ${collapsed ? 'px-2' : 'px-2.5'}`}>
         <button
           onClick={() => navigate('factory')}
           title="One Command"
@@ -540,6 +621,19 @@ export default function App() {
           <Sparkles className="w-[18px] h-[18px] shrink-0" />
           {!collapsed && <span>One Command</span>}
         </button>
+        {isMobileDrawer && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileNavOpen(false);
+              setPaletteOpen(true);
+            }}
+            className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[13px] font-medium flex items-center justify-center gap-2 px-3 cursor-pointer"
+          >
+            <Search className="w-4 h-4 shrink-0" />
+            <span>{tr(lang, 'Tìm kiếm nhanh', 'Quick Search')}</span>
+          </button>
+        )}
       </div>
 
       {/* Exactly 8 Accordion Navigation Groups */}
@@ -661,9 +755,10 @@ export default function App() {
           }`}
         >
           <img
-            src="/src/assets/images/tim_owner_avatar_1798277165204.jpg"
+            src="/src/assets/images/tim_owner_avatar_1798277165204.webp"
             alt={shortOwnerName}
             referrerPolicy="no-referrer"
+            decoding="async"
             className="w-7 h-7 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
           />
           {!collapsed && (
@@ -684,9 +779,15 @@ export default function App() {
   if (loginRequired) return <HubLogin />;
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 overflow-x-hidden">
+    <div
+      data-app-ready="true"
+      data-shortcuts-ready={shortcutsReady ? 'true' : 'false'}
+      data-store-ready={store ? 'true' : 'false'}
+      className="min-h-screen flex bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 overflow-x-hidden"
+    >
       {/* Desktop Sidebar (240px expanded / 64px collapsed) */}
       <aside
+        data-testid="desktop-sidebar"
         className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-[width] duration-200 ${
           sidebarCollapsed ? 'w-[64px]' : 'w-[240px]'
         }`}
@@ -695,7 +796,10 @@ export default function App() {
       </aside>
 
       {/* Tablet Icon Rail Sidebar (64px) */}
-      <aside className="hidden md:block lg:hidden w-[64px] shrink-0 sticky top-0 h-screen">
+      <aside
+        data-testid="tablet-sidebar"
+        className="hidden md:block lg:hidden w-[64px] shrink-0 sticky top-0 h-screen"
+      >
         {renderSidebar(true, false)}
       </aside>
 
@@ -705,7 +809,14 @@ export default function App() {
           className="fixed inset-0 z-50 md:hidden bg-slate-950/50 backdrop-blur-xs"
           onClick={() => setMobileNavOpen(false)}
         >
-          <div className="w-[240px] max-w-[82vw] h-full" onClick={(e) => e.stopPropagation()}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr(lang, 'Menu điều hướng di động', 'Mobile navigation drawer')}
+            data-testid="mobile-nav-drawer"
+            className="w-[240px] max-w-[82vw] h-full"
+            onClick={(e) => e.stopPropagation()}
+          >
             {renderSidebar(false, true)}
           </div>
         </div>
@@ -757,6 +868,9 @@ export default function App() {
           {/* Right: Global Search / Command Palette / Notifications / Account */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
+              type="button"
+              data-testid="command-palette-trigger"
+              aria-label={tr(lang, 'Mở bảng lệnh nhanh (Ctrl+K)', 'Open Command Palette (Ctrl+K)')}
               onClick={() => setPaletteOpen(true)}
               title={tr(lang, 'Tìm kiếm nhanh (Ctrl+K)', 'Global Search (Ctrl+K)')}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-500 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-600 whitespace-nowrap cursor-pointer"
@@ -864,9 +978,10 @@ export default function App() {
                 className="flex items-center gap-2 rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <img
-                  src="/src/assets/images/tim_owner_avatar_1798277165204.jpg"
+                  src="/src/assets/images/tim_owner_avatar_1798277165204.webp"
                   alt={shortOwnerName}
                   referrerPolicy="no-referrer"
+                  decoding="async"
                   className="w-7 h-7 rounded-full object-cover border border-slate-200 dark:border-slate-700"
                 />
               </button>
@@ -990,6 +1105,7 @@ export default function App() {
                   )}
                 </div>
               )}
+              <Suspense fallback={<ModuleFallback />}>
               {module === 'overview' && (
                 <OverviewView
                   store={store}
@@ -1195,14 +1311,15 @@ export default function App() {
               {module === 'modules_catalog' && (
                 <ModulesCatalogView lang={lang} onNavigate={(m) => navigate(m)} />
               )}
+              </Suspense>
             </>
           )}
         </main>
       </div>
 
       {/* Overlays */}
-      {store && (
-        <>
+      {store && (newProjectOpen || activeProject) && (
+        <Suspense fallback={null}>
           <ProjectFormModal
             open={newProjectOpen}
             onClose={() => setNewProjectOpen(false)}
@@ -1224,22 +1341,23 @@ export default function App() {
             onNavigate={navigate}
             onNotify={notify}
           />
-          <CommandPalette
-            open={paletteOpen}
-            onClose={() => setPaletteOpen(false)}
-            store={store}
-            lang={lang}
-            onNavigate={(m) => navigate(m)}
-            onOpenProject={openProject}
-            onNewProject={() => setNewProjectOpen(true)}
-            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            onToggleLang={() => setLang((l) => (l === 'vi' ? 'en' : 'vi'))}
-          />
-        </>
+        </Suspense>
       )}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        store={store}
+        lang={lang}
+        onNavigate={(m) => navigate(m)}
+        onOpenProject={openProject}
+        onNewProject={() => setNewProjectOpen(true)}
+        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+        onToggleLang={() => setLang((l) => (l === 'vi' ? 'en' : 'vi'))}
+      />
 
       {/* Mobile Bottom Navigation Bar (< md) */}
       <nav
+        data-testid="mobile-bottom-nav"
         aria-label={tr(lang, 'Điều hướng di động', 'Mobile navigation')}
         className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
       >
