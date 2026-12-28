@@ -440,6 +440,57 @@ function classifyBuildLog(rawLog: string): {
 }
 
 
+// Scope server-side Vercel reads to TIM's team; never fall back to personal scope.
+export function buildVercelScopedUrl(
+  endpoint: '/v10/projects' | '/v9/projects/tth-v1',
+  params: Record<string, string> = {},
+  env: NodeJS.ProcessEnv = process.env,
+): URL {
+  const url = new URL(endpoint, 'https://api.vercel.com');
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  const teamId = env.VERCEL_TEAM_ID?.trim();
+  const teamSlug = env.VERCEL_TEAM_SLUG?.trim() || 'tims-projects-e911dbce';
+  if (teamId) url.searchParams.set('teamId', teamId);
+  else url.searchParams.set('slug', teamSlug);
+  return url;
+}
+
+export async function fetchVercelTeamProjects(
+  token: string,
+  fetcher: typeof fetch = fetch,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Array<Record<string, unknown>>> {
+  const collected: Array<Record<string, unknown>> = [];
+  const seen = new Set<number>();
+  let until: number | undefined;
+  for (let page = 0; page < 10; page++) {
+    const params: Record<string, string> = { limit: '20' };
+    if (until !== undefined) params.until = String(until);
+    const response = await fetcher(buildVercelScopedUrl('/v10/projects', params, env), {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error(`Vercel API HTTP ${response.status}`);
+    const data = await response.json() as {
+      projects?: Array<Record<string, unknown>>;
+      pagination?: { next?: number | null };
+    };
+    if (!Array.isArray(data.projects) || data.projects.some(p => !p || typeof p.id !== 'string' || typeof p.name !== 'string')) {
+      throw new Error('Vercel API returned an invalid project list.');
+    }
+    collected.push(...data.projects);
+    const next = data.pagination?.next;
+    if (next == null) return collected;
+    if (!Number.isFinite(next) || next <= 0 || seen.has(next) || data.projects.length === 0) {
+      throw new Error('Vercel API returned an invalid pagination cursor.');
+    }
+    seen.add(next);
+    until = next;
+  }
+  throw new Error('Vercel project discovery exceeded its page limit; no partial sync saved.');
+}
+
 function extractSafeSupabaseHost(): string | null {
   const raw = (process.env.SUPABASE_URL || '').trim();
   if (!raw) return null;
@@ -4499,7 +4550,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
       res.status(403).json({ error: `Vai trò "${role}" không có quyền đồng bộ Vercel.` });
       return;
     }
-    const token = process.env.VERCEL_TOKEN || '';
+    const token = process.env.VERCEL_TOKEN?.trim() || '';
     if (!token) {
       store.discoverySync.vercel = {
         lastSyncedAt: new Date().toISOString(),
@@ -4513,20 +4564,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
     }
 
     try {
-      const collected: Array<Record<string, unknown>> = [];
-      let until: number | undefined;
-      for (let i = 0; i < 10; i++) {
-        const url = `https://api.vercel.com/v9/projects?limit=100${until ? `&until=${until}` : ''}`;
-        const vr = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-        if (!vr.ok) {
-          throw new Error(`Vercel API HTTP ${vr.status}`);
-        }
-        const data = (await vr.json()) as { projects?: Array<Record<string, unknown>>; pagination?: { next?: number } };
-        const batch = Array.isArray(data.projects) ? data.projects : [];
-        collected.push(...batch);
-        if (!data.pagination?.next || batch.length === 0) break;
-        until = data.pagination.next;
-      }
+      const collected = await fetchVercelTeamProjects(token.trim());
 
       const now = new Date().toISOString();
       for (const vp of collected) {
@@ -5546,14 +5584,14 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         return;
       }
       if (adapterId === 'vercel') {
-        const vcRes = await fetch('https://api.vercel.com/v2/user', {
+        const vcRes = await fetch(buildVercelScopedUrl('/v9/projects/tth-v1'), {
           headers: { Authorization: `Bearer ${process.env.VERCEL_TOKEN}` },
           redirect: 'error',
           signal: AbortSignal.timeout(5000),
         });
         if (!vcRes.ok) throw new Error(`Vercel HTTP ${vcRes.status}`);
         recordAdapterProbeResult('vercel', true);
-        res.json({ id: 'vercel', name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: new Date().toISOString(), message: 'Đã xác minh truy cập Vercel API thành công.' });
+        res.json({ id: 'vercel', name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: new Date().toISOString(), message: 'Đã xác minh quyền đọc project TTH-V1 trong team Vercel đã cấu hình.' });
         return;
       }
       if (adapterId === 'supabase') {
@@ -5627,6 +5665,8 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
       { key: 'SUPABASE_SERVICE_ROLE_KEY', service: 'supabase', requiredIn: ['preview', 'production'], note: 'Chỉ dùng server-side (KHÔNG expose client)' },
       { key: 'GITHUB_TOKEN', service: 'github', requiredIn: ['preview', 'production'], note: 'GitHub Discovery & PR inspection' },
       { key: 'VERCEL_TOKEN', service: 'vercel', requiredIn: ['preview', 'production'], note: 'Vercel Discovery & Preview inspection' },
+      { key: 'VERCEL_TEAM_ID', service: 'vercel', requiredIn: [], note: 'Tùy chọn: team ID chỉ định phạm vi đọc; mặc định dùng slug Tim’s projects.' },
+      { key: 'VERCEL_TEAM_SLUG', service: 'vercel', requiredIn: [], note: 'Tùy chọn: slug team nếu không đặt VERCEL_TEAM_ID.' },
       { key: 'RESEND_API_KEY', service: 'resend', requiredIn: ['production'], note: 'Email transactional' },
       { key: 'PAYOS_CLIENT_ID', service: 'payos', requiredIn: ['production'], note: 'Chỉ bật sau GATE 04' },
       { key: 'GOOGLE_DRIVE_OAUTH_CLIENT_ID', service: 'drive', requiredIn: ['preview', 'production'], note: 'Read-only Google Drive Registry' },
