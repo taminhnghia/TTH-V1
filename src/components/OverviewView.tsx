@@ -223,7 +223,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       )}
                 </p>
                 <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-white">
-                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.2.2'} · Customer Zero`}
+                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.3.0'} · Customer Zero`}
                 </h1>
               </div>
             </div>

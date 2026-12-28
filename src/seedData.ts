@@ -2108,7 +2108,7 @@ export const INITIAL_DEV_GATEWAYS: DevGatewayProvider[] = [
     kind: 'llm_api',
     status: 'server_configured',
     apiCapable: true,
-    endpointNote: 'Gọi qua backend /api/factory/* sử dụng gemini-helium (GEMINI_API_KEY không lộ ra trình duyệt).',
+    endpointNote: 'Gọi qua backend /api/factory/* sử dụng Gemini generateContent (tự chọn model Flash miễn phí hoặc GEMINI_MODEL; GEMINI_API_KEY không lộ ra trình duyệt).',
     handoffGuide: 'Đang hoạt động trực tiếp cho One Command Creation và AI Prompt Engine.',
     lastCheckedAt: NOW,
     lastCheckMessage: 'Sẵn sàng gọi từ máy chủ (kiểm tra runtime khi thực thi).',
@@ -2420,7 +2420,7 @@ export function createSeedStore(): HubStore {
     meta: {
       initializedAt: NOW,
       mode: 'experience_demo',
-      schemaVersion: '3.2.2',
+      schemaVersion: '3.3.0',
     },
   };
   return ensureMasterPortfolio(base, buildDefaultReadiness);

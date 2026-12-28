@@ -25,7 +25,24 @@ import {
   validatePublicHttpsTarget,
   validatePublicHttpsTargetWithDns,
 } from '../security.ts';
-import { listAllAdapterStatuses } from '../aiGateway.ts';
+import {
+  GatewayError,
+  clearMemoryProbeCache,
+  clearModelDiscoveryCache,
+  discoverGeminiModels,
+  isEligibleFreeFlashModel,
+  listAllAdapterStatuses,
+  probeGeminiLive,
+  rankCompatibleFlashModels,
+  runGeminiGenerateContent,
+} from '../aiGateway.ts';
+import {
+  FACTORY_PIPELINE_STAGES,
+  buildNormalizedProjectContext,
+  classifyOneCommandIntent,
+  clearProjectContextCache,
+  findPotentialDuplicateProject,
+} from '../contextEngine.ts';
 import { createSeedStore } from '../src/seedData.ts';
 import { createApp, buildVercelScopedUrl, fetchVercelTeamProjects } from '../server.ts';
 
@@ -463,7 +480,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.2.2');
+    assert.equal(live.version, '3.3.0');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -663,4 +680,617 @@ test('Vercel discovery: all pages stay in team; errors cannot return partial res
   await assert.rejects(() => fetchVercelTeamProjects('test-only-placeholder',
     async () => Response.json({ projects: [{ id: 'p1', name: 'one' }], pagination: { next: 123 } }), {}),
     /invalid pagination cursor/);
+});
+
+test('V3.2.3 Gemini Gateway unit: dynamic model ranking, deprecated/paid exclusion, errors 401/403/404/429/5xx, TIMEOUT 0-retry, empty/invalid response & secret scrubbing', async () => {
+  // 1. Dynamic model ranking & deprecated/non-text/paid exclusion
+  assert.equal(isEligibleFreeFlashModel('gemini-1.5-flash'), false);
+  assert.equal(isEligibleFreeFlashModel('gemini-2.0-flash'), false);
+  assert.equal(isEligibleFreeFlashModel('gemini-pro'), false);
+  assert.equal(isEligibleFreeFlashModel('gemini-2.5-flash-image'), false);
+  assert.equal(isEligibleFreeFlashModel('gemini-2.5-flash-preview-tts'), false);
+  assert.equal(isEligibleFreeFlashModel('gemini-4-carbon'), false);
+  assert.equal(isEligibleFreeFlashModel('gemini-4-neon'), false);
+  assert.equal(isEligibleFreeFlashModel('gemini-3.5-flash-lite'), true);
+  assert.equal(isEligibleFreeFlashModel('gemini-flash-lite-latest'), true);
+  assert.equal(isEligibleFreeFlashModel('gemini-2.5-flash'), true);
+  assert.equal(isEligibleFreeFlashModel('gemini-helium'), true);
+
+  const ranked = rankCompatibleFlashModels([
+    'models/gemini-1.5-flash',
+    'models/gemini-helium',
+    'models/gemini-2.5-flash',
+    'models/gemini-3.5-flash-lite',
+    'models/gemini-flash-lite-latest',
+    'models/gemini-4-carbon',
+  ]);
+  assert.equal(ranked[0], 'gemini-3.5-flash-lite');
+  assert.equal(ranked[1], 'gemini-flash-lite-latest');
+  assert.ok(ranked.includes('gemini-2.5-flash'));
+  assert.ok(ranked.includes('gemini-helium'));
+  assert.equal(ranked.includes('gemini-1.5-flash'), false);
+  assert.equal(ranked.includes('gemini-4-carbon'), false);
+
+  // 2. Mock Gemini REST server covering all failure modes + success
+  const TEST_KEY = 'FAKE_GEMINI_KEY_SHOULD_NEVER_LEAK_999';
+  let scenario = 'ok';
+  let generateCallCount = 0;
+  let lastSeenHeaderKey = '';
+  let lastSeenUrl = '';
+
+  const mockGemini = http.createServer((req, res) => {
+    const reqUrl = req.url || '';
+    lastSeenUrl = reqUrl;
+    lastSeenHeaderKey = String(req.headers['x-goog-api-key'] || '');
+
+    if (reqUrl.startsWith('/v1beta/models') && req.method === 'GET') {
+      if (scenario === 'auth_401') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: `API_KEY_INVALID for ${TEST_KEY}` } }));
+        return;
+      }
+      if (scenario === 'forbidden_403') {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Permission denied' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        models: [
+          { name: 'models/gemini-1.5-flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-flash-lite-latest', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+        ],
+      }));
+      return;
+    }
+
+    if (reqUrl.includes(':generateContent') && req.method === 'POST') {
+      generateCallCount += 1;
+      if (scenario === 'quota_429') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: `RESOURCE_EXHAUSTED quota exceeded key=${TEST_KEY}` } }));
+        return;
+      }
+      if (scenario === 'server_503') {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Service temporarily unavailable' } }));
+        return;
+      }
+      if (scenario === 'timeout') {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'too late' }] } }] }));
+          }
+        }, 1200);
+        return;
+      }
+      if (scenario === 'empty') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '   ' }] } }] }));
+        return;
+      }
+      if (scenario === 'invalid_json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{not-valid-json');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'OK' }] } }],
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 },
+      }));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockGemini.listen(0, '127.0.0.1', resolve));
+  const addr = mockGemini.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const savedKey = process.env.GEMINI_API_KEY;
+  const savedModel = process.env.GEMINI_MODEL;
+  process.env.GEMINI_API_KEY = TEST_KEY;
+  delete process.env.GEMINI_MODEL;
+
+  try {
+    // Success selects verified free Flash model & sends key strictly via header
+    scenario = 'ok';
+    const okRes = await probeGeminiLive({ baseUrl, timeoutMs: 3000 });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.model, 'gemini-3.5-flash-lite');
+    assert.equal(lastSeenHeaderKey, TEST_KEY);
+    assert.equal(lastSeenUrl.includes(TEST_KEY), false);
+
+    // Invalid explicit GEMINI_MODEL returns MODEL_NOT_FOUND_404 with Flash suggestions
+    process.env.GEMINI_MODEL = 'gemini-does-not-exist';
+    await assert.rejects(
+      () => probeGeminiLive({ baseUrl, timeoutMs: 3000 }),
+      (err) => err instanceof GatewayError && err.code === 'MODEL_NOT_FOUND_404' && err.availableFlashModels?.includes('gemini-3.5-flash-lite'),
+    );
+    delete process.env.GEMINI_MODEL;
+
+    // 401 Auth error + secret scrubbing
+    scenario = 'auth_401';
+    await assert.rejects(
+      () => probeGeminiLive({ baseUrl, timeoutMs: 3000 }),
+      (err) => err instanceof GatewayError && err.code === 'AUTH_401' && !err.message.includes(TEST_KEY) && !err.remediation.includes(TEST_KEY),
+    );
+
+    // 403 Forbidden
+    scenario = 'forbidden_403';
+    await assert.rejects(
+      () => probeGeminiLive({ baseUrl, timeoutMs: 3000 }),
+      (err) => err instanceof GatewayError && err.code === 'FORBIDDEN_403',
+    );
+
+    // 429 Quota + secret scrubbing
+    scenario = 'quota_429';
+    await assert.rejects(
+      () => probeGeminiLive({ baseUrl, timeoutMs: 3000 }),
+      (err) => err instanceof GatewayError && err.code === 'QUOTA_429' && !err.message.includes(TEST_KEY),
+    );
+
+    // 503 Upstream 5xx
+    scenario = 'server_503';
+    await assert.rejects(
+      () => probeGeminiLive({ baseUrl, timeoutMs: 3000 }),
+      (err) => err instanceof GatewayError && err.code === 'UPSTREAM_5XX',
+    );
+
+    // TIMEOUT enforces real abort with ZERO retries
+    scenario = 'timeout';
+    generateCallCount = 0;
+    await assert.rejects(
+      () => probeGeminiLive({ baseUrl, timeoutMs: 250 }),
+      (err) => err instanceof GatewayError && err.code === 'TIMEOUT',
+    );
+    assert.equal(generateCallCount, 1);
+
+    // Empty response MUST NOT report CONNECTED
+    scenario = 'empty';
+    await assert.rejects(
+      () => probeGeminiLive({ baseUrl, timeoutMs: 3000 }),
+      (err) => err instanceof GatewayError && err.code === 'EMPTY_RESPONSE',
+    );
+
+    // Invalid JSON MUST NOT report CONNECTED
+    scenario = 'invalid_json';
+    await assert.rejects(
+      () => probeGeminiLive({ baseUrl, timeoutMs: 3000 }),
+      (err) => err instanceof GatewayError && err.code === 'INVALID_RESPONSE',
+    );
+  } finally {
+    clearMemoryProbeCache();
+    if (savedKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = savedKey;
+    if (savedModel === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = savedModel;
+    await new Promise((resolve) => mockGemini.close(resolve));
+  }
+});
+
+test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Software Factory routes (no fake success)', async () => {
+  const TEST_KEY = 'FAKE_GEMINI_HTTP_KEY_888';
+  const mockGemini = http.createServer((req, res) => {
+    const reqUrl = req.url || '';
+    if (reqUrl.startsWith('/v1beta/models') && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        models: [
+          { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-flash-lite-latest', supportedGenerationMethods: ['generateContent'] },
+        ],
+      }));
+      return;
+    }
+    if (reqUrl.includes(':generateContent') && req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const isJson = body.includes('responseSchema');
+        const text = isJson
+          ? JSON.stringify({
+              title: 'TIM Test Blueprint',
+              code: 'TIM-TEST',
+              summary: 'Blueprint kiểm thử thật.',
+              market: 'VN',
+              customers: 'SME',
+              competitors: 'None',
+              businessModel: 'SaaS',
+              positioning: 'Lean',
+              features: ['Auth', 'CRUD'],
+              businessArch: 'Web',
+              techArch: 'React + Express',
+              uiUxPlan: 'Clean',
+              roadmap: ['MVP'],
+              estimatedCostUsd: 0,
+              risks: ['Quota'],
+              acceptanceCriteria: ['Pass tests'],
+              recommendedServices: ['github', 'vercel'],
+              recommendedStack: ['TypeScript'],
+            })
+          : 'OK — Super Mega Prompt verified';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          candidates: [{ content: { parts: [{ text }] } }],
+          usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 34 },
+        }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v323-'));
+  const filePath = path.join(tmpDir, 'store.json');
+  const adapter1 = new LocalJsonStorageAdapter(filePath);
+  const adapter2 = new LocalJsonStorageAdapter(filePath);
+
+  await new Promise((resolve) => mockGemini.listen(0, '127.0.0.1', resolve));
+  const addr = mockGemini.address();
+  const geminiBaseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const savedKey = process.env.GEMINI_API_KEY;
+  const savedModel = process.env.GEMINI_MODEL;
+  process.env.GEMINI_API_KEY = TEST_KEY;
+  delete process.env.GEMINI_MODEL;
+
+  try {
+    // Instance 1 probes Gemini and runs One Command + Prompt Generation
+    await withApp(createApp({ storageAdapter: adapter1, geminiBaseUrl }), async (baseUrl) => {
+      const headers = { 'Content-Type': 'application/json', 'x-tim-role': 'owner', 'x-tim-session': '1' };
+
+      const probeRes = await fetch(`${baseUrl}/api/adapters/gemini/probe`, { method: 'POST', headers });
+      assert.equal(probeRes.status, 200);
+      const probeJson = await probeRes.json();
+      assert.equal(probeJson.state, 'CONNECTED');
+      assert.equal(probeJson.persisted, true);
+      assert.equal(probeJson.model, 'gemini-3.5-flash-lite');
+
+      const ocRes = await fetch(`${baseUrl}/api/factory/one-command`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ requestText: 'Xây dựng hệ thống quản lý lịch hẹn nội bộ miễn phí.' }),
+      });
+      assert.equal(ocRes.status, 201);
+      const ocJson = await ocRes.json();
+      assert.equal(ocJson.blueprint.modelUsed, 'gemini-3.5-flash-lite');
+      assert.equal(ocJson.gate.gateCode, 'GATE_01');
+      assert.equal(ocJson.gate.status, 'pending');
+      assert.equal(ocJson.usageTokens, 46);
+
+      const promptRes = await fetch(`${baseUrl}/api/factory/prompts/generate`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ goal: 'Thêm bộ lọc ngày cho lịch hẹn', kind: 'feature' }),
+      });
+      assert.equal(promptRes.status, 201);
+      const promptJson = await promptRes.json();
+      assert.equal(promptJson.modelUsed, 'gemini-3.5-flash-lite');
+      assert.equal(promptJson.approved, false);
+    });
+
+    // Clear ephemeral process memory, boot brand-new Instance 2 (cold start)
+    clearMemoryProbeCache();
+    await withApp(createApp({ storageAdapter: adapter2, geminiBaseUrl }), async (baseUrl2) => {
+      const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
+      assert.equal(statusRes.status, 200);
+      const statusJson = await statusRes.json();
+      assert.equal(statusJson.schemaVersion, '3.3.0');
+      const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
+      assert.equal(gemini.state, 'CONNECTED');
+      assert.equal(gemini.model, 'gemini-3.5-flash-lite');
+      assert.ok(Array.isArray(gemini.availableFlashModels) && gemini.availableFlashModels.length >= 2);
+    });
+  } finally {
+    clearMemoryProbeCache();
+    if (savedKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = savedKey;
+    if (savedModel === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = savedModel;
+    await new Promise((resolve) => mockGemini.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('V3.3.0 unit: 6-mode intent classification, 18-agent canonical pipeline, Live Context Engine & secret scrubbing', () => {
+  const seed = createSeedStore();
+  const tim001 = seed.projects.find((p) => p.code === 'TIM001');
+  assert.ok(tim001);
+
+  // 1. All 18 agents mapped cleanly with zero overlap
+  const allMappedAgents = FACTORY_PIPELINE_STAGES.flatMap((s) => s.agentIds);
+  assert.equal(allMappedAgents.length, 18);
+  assert.equal(new Set(allMappedAgents).size, 18);
+  for (const agent of seed.factoryAgents) {
+    assert.ok(allMappedAgents.includes(agent.id), `Agent ${agent.id} missing from canonical pipeline`);
+  }
+
+  // 2. All 6 business modes + explicit TIM code detection + selected project safe default
+  assert.equal(classifyOneCommandIntent({ requestText: 'Xây dựng ứng dụng quản lý lịch học mới hoàn toàn', projects: seed.projects }).mode, 'new_project');
+  const upg = classifyOneCommandIntent({ requestText: 'Nâng cấp TIM001 thêm bộ lọc báo cáo', projects: seed.projects });
+  assert.equal(upg.mode, 'upgrade_project');
+  assert.equal(upg.matchedProjectId, tim001.id);
+  assert.equal(classifyOneCommandIntent({ requestText: 'Kiểm toán bảo mật RLS cho dự án', targetProjectId: tim001.id, projects: seed.projects }).mode, 'audit_project');
+  assert.equal(classifyOneCommandIntent({ requestText: 'Sửa lỗi timeout 503 khi gọi API', targetProjectId: tim001.id, projects: seed.projects }).mode, 'fix_project');
+  assert.equal(classifyOneCommandIntent({ requestText: 'Chuẩn bị Go-Live production cho hệ thống', targetProjectId: tim001.id, projects: seed.projects }).mode, 'golive_project');
+  assert.equal(classifyOneCommandIntent({ requestText: 'Giám sát chi phí và quota API hàng tháng', targetProjectId: tim001.id, projects: seed.projects }).mode, 'operate_project');
+  assert.equal(classifyOneCommandIntent({ requestText: 'Yêu cầu chung chung không có từ khóa', targetProjectId: tim001.id, projects: seed.projects }).mode, 'upgrade_project');
+
+  // 3. Duplicate detector finds existing project by code or title
+  assert.equal(findPotentialDuplicateProject(seed.projects, 'Any Title', 'TIM001')?.id, tim001.id);
+  assert.equal(findPotentialDuplicateProject(seed.projects, 'Brand New Unique App XYZ-999', 'TIM-XYZ-999'), null);
+
+  // 4. Live Context Engine: secret redaction, VERIFIED/INFERRED/UNKNOWN, and 60s cache hit
+  clearProjectContextCache();
+  const fakeSecret = 'sk-' + 'secretvalue1234567890abcdef';
+  seed.envVars.push({
+    id: 'env-test-secret',
+    projectId: tim001.id,
+    key: 'API_KEY_DEMO',
+    environment: 'production',
+    status: 'configured',
+    note: fakeSecret,
+  });
+  seed.adapterVerifications = {
+    gemini: {
+      id: 'gemini',
+      state: 'CONNECTED',
+      lastVerifiedAt: new Date().toISOString(),
+      lastError: null,
+      model: 'gemini-3.5-flash-lite',
+      latencyMs: 850,
+      source: 'live_probe',
+    },
+  };
+  const runtime = {
+    appMode: 'production',
+    persistenceMode: 'supabase_postgres',
+    dbReady: true,
+    dbHealthy: true,
+    supabaseProjectHost: 'wgtlknioxjpnbbtehaoq.supabase.co',
+    geminiModelLabel: 'gemini-3.5-flash-lite',
+    geminiConfigured: true,
+  };
+  const ctx1 = buildNormalizedProjectContext({ store: seed, storeVersion: 1, projectId: tim001.id, runtime });
+  assert.equal(ctx1.cacheHit, false);
+  assert.equal(ctx1.compactPromptText.includes(fakeSecret), false);
+  assert.ok(ctx1.facts.some((f) => f.source === 'gemini' && f.confidence === 'VERIFIED'));
+  assert.ok(ctx1.facts.some((f) => f.source === 'supabase' && f.confidence === 'VERIFIED'));
+  assert.ok(ctx1.facts.some((f) => f.source === 'github' && f.confidence === 'UNKNOWN'));
+  assert.ok(ctx1.counts.verified >= 2 && ctx1.counts.unknown >= 1);
+
+  const ctx2 = buildNormalizedProjectContext({ store: seed, storeVersion: 1, projectId: tim001.id, runtime });
+  assert.equal(ctx2.cacheHit, true);
+  clearProjectContextCache();
+});
+
+test('V3.3.0 Gemini discovery cache: 5-min cache hit, live probe bypass & 404 eviction', async () => {
+  const TEST_KEY = 'FAKE_CACHE_TEST_KEY_777';
+  let modelsListCalls = 0;
+  let forceGenerate404 = false;
+
+  const mockGemini = http.createServer((req, res) => {
+    const reqUrl = req.url || '';
+    if (reqUrl.startsWith('/v1beta/models') && req.method === 'GET') {
+      modelsListCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        models: [
+          { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-flash-lite-latest', supportedGenerationMethods: ['generateContent'] },
+        ],
+      }));
+      return;
+    }
+    if (reqUrl.includes(':generateContent') && req.method === 'POST') {
+      if (forceGenerate404) {
+        forceGenerate404 = false;
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Model not found' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'OK' }] } }],
+        usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2 },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockGemini.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${mockGemini.address().port}`;
+  const savedKey = process.env.GEMINI_API_KEY;
+  const savedModel = process.env.GEMINI_MODEL;
+  process.env.GEMINI_API_KEY = TEST_KEY;
+  delete process.env.GEMINI_MODEL;
+  clearModelDiscoveryCache();
+
+  try {
+    const d1 = await discoverGeminiModels({ apiKey: TEST_KEY, baseUrl, deadlineMs: Date.now() + 3000 });
+    assert.equal(d1.cacheHit, false);
+    assert.equal(modelsListCalls, 1);
+
+    const d2 = await discoverGeminiModels({ apiKey: TEST_KEY, baseUrl, deadlineMs: Date.now() + 3000 });
+    assert.equal(d2.cacheHit, true);
+    assert.equal(modelsListCalls, 1);
+
+    // Live probe MUST bypass cache
+    const probe = await probeGeminiLive({ baseUrl, timeoutMs: 3000 });
+    assert.equal(probe.ok, true);
+    assert.equal(modelsListCalls, 2);
+
+    // HTTP 404 on generateContent MUST evict discovery cache
+    forceGenerate404 = true;
+    await assert.rejects(
+      () => runGeminiGenerateContent({ prompt: 'test', baseUrl, timeoutMs: 3000 }),
+      (err) => err instanceof GatewayError && err.code === 'MODEL_NOT_FOUND_404'
+    );
+    const dAfter404 = await discoverGeminiModels({ apiKey: TEST_KEY, baseUrl, deadlineMs: Date.now() + 3000 });
+    assert.equal(dAfter404.cacheHit, false);
+    assert.equal(modelsListCalls, 3);
+  } finally {
+    clearModelDiscoveryCache();
+    if (savedKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedKey;
+    if (savedModel === undefined) delete process.env.GEMINI_MODEL; else process.env.GEMINI_MODEL = savedModel;
+    await new Promise((resolve) => mockGemini.close(resolve));
+  }
+});
+
+test('V3.3.0 HTTP One Command 2.0: EXISTING_PROJECT_REQUIRED, durable runs, non-duplicating attach & POTENTIAL_DUPLICATE_PROJECT guard', async () => {
+  const TEST_KEY = 'FAKE_OC2_KEY_555';
+  let blueprintTitle = 'TIM001 Nâng cấp báo cáo';
+  let blueprintCode = 'TIM001';
+
+  const mockGemini = http.createServer((req, res) => {
+    const reqUrl = req.url || '';
+    if (reqUrl.startsWith('/v1beta/models') && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        models: [{ name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] }],
+      }));
+      return;
+    }
+    if (reqUrl.includes(':generateContent') && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                title: blueprintTitle,
+                code: blueprintCode,
+                summary: 'Kế hoạch nâng cấp giữ nguyên kiến trúc và dữ liệu hiện hữu.',
+                features: ['Giữ nguyên 44 dự án', 'Bổ sung tiến độ AI'],
+                businessArch: 'Web OS',
+                techArch: 'React + Express',
+                uiUxPlan: 'Minimal clean UI',
+                roadmap: ['Phase 1'],
+                estimatedCostUsd: 0,
+                risks: ['Rate limit'],
+                acceptanceCriteria: ['PASS tests'],
+                recommendedServices: ['github', 'vercel'],
+                recommendedStack: ['TypeScript'],
+              }),
+            }],
+          },
+        }],
+        usageMetadata: { promptTokenCount: 25, candidatesTokenCount: 55 },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v330-'));
+  const filePath = path.join(tmpDir, 'store.json');
+  const storageAdapter = new LocalJsonStorageAdapter(filePath);
+  await new Promise((resolve) => mockGemini.listen(0, '127.0.0.1', resolve));
+  const geminiBaseUrl = `http://127.0.0.1:${mockGemini.address().port}`;
+  const savedKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = TEST_KEY;
+  clearModelDiscoveryCache();
+  clearProjectContextCache();
+
+  try {
+    await withApp(createApp({ storageAdapter, geminiBaseUrl }), async (baseUrl) => {
+      const headers = { 'Content-Type': 'application/json', 'x-tim-role': 'owner', 'x-tim-session': '1' };
+
+      // 1. Live Context endpoint returns normalized facts + 6 modes + canonical 18-agent pipeline
+      const ctxRes = await fetch(`${baseUrl}/api/factory/context/ecosystem`);
+      assert.equal(ctxRes.status, 200);
+      const ctxJson = await ctxRes.json();
+      assert.equal(ctxJson.modes.length, 6);
+      assert.equal(ctxJson.pipelineStages.flatMap((s) => s.agentIds).length, 18);
+      assert.ok(ctxJson.context.facts.length >= 4);
+
+      // 2. Non-new mode without target project MUST return 400 EXISTING_PROJECT_REQUIRED
+      const reqErrRes = await fetch(`${baseUrl}/api/factory/one-command`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ mode: 'upgrade_project', requestText: 'Nâng cấp thêm bộ lọc báo cáo nội bộ' }),
+      });
+      assert.equal(reqErrRes.status, 400);
+      const reqErrJson = await reqErrRes.json();
+      assert.equal(reqErrJson.code, 'EXISTING_PROJECT_REQUIRED');
+
+      // 3. Upgrade TIM001 -> creates durable OneCommandRun & attaches without creating duplicate Project 360
+      const storeBefore = await fetch(`${baseUrl}/api/store`).then((r) => r.json());
+      const tim001 = storeBefore.projects.find((p) => p.code === 'TIM001');
+      assert.ok(tim001);
+      const originalName = tim001.name;
+      const countBefore = storeBefore.projects.length;
+
+      const upgRes = await fetch(`${baseUrl}/api/factory/one-command`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mode: 'upgrade_project',
+          targetProjectId: tim001.id,
+          requestText: 'Nâng cấp tiến độ AI và ngữ cảnh thật cho dự án',
+        }),
+      });
+      assert.equal(upgRes.status, 201);
+      const upgJson = await upgRes.json();
+      assert.equal(upgJson.blueprint.mode, 'upgrade_project');
+      assert.equal(upgJson.blueprint.targetProjectId, tim001.id);
+      assert.equal(upgJson.run.status, 'awaiting_approval');
+      assert.ok(Array.isArray(upgJson.run.steps) && upgJson.run.steps.length === 5);
+
+      const runsRes = await fetch(`${baseUrl}/api/factory/one-command/runs`).then((r) => r.json());
+      assert.ok(runsRes.runs.some((r) => r.id === upgJson.run.id));
+
+      const promoteUpg = await fetch(`${baseUrl}/api/factory/blueprints/${upgJson.blueprint.id}/promote`, {
+        method: 'POST',
+        headers,
+      });
+      assert.equal(promoteUpg.status, 200);
+      const promoteUpgJson = await promoteUpg.json();
+      assert.equal(promoteUpgJson.attachedExisting, true);
+      assert.equal(promoteUpgJson.project.id, tim001.id);
+      assert.equal(promoteUpgJson.project.name, originalName); // Owner field preserved!
+
+      const storeAfter = await fetch(`${baseUrl}/api/store`).then((r) => r.json());
+      assert.equal(storeAfter.projects.length, countBefore); // ZERO duplicates!
+
+      // 4. NEW PROJECT blueprint colliding with existing TIM001 MUST return 409 POTENTIAL_DUPLICATE_PROJECT
+      blueprintTitle = tim001.name;
+      blueprintCode = 'TIM001';
+      const dupOc = await fetch(`${baseUrl}/api/factory/one-command`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mode: 'new_project',
+          requestText: 'Khởi tạo lại một bản sao trùng với hệ thống cũ',
+        }),
+      });
+      assert.equal(dupOc.status, 201);
+      const dupOcJson = await dupOc.json();
+      const dupPromote = await fetch(`${baseUrl}/api/factory/blueprints/${dupOcJson.blueprint.id}/promote`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      });
+      assert.equal(dupPromote.status, 409);
+      const dupPromoteJson = await dupPromote.json();
+      assert.equal(dupPromoteJson.code, 'POTENTIAL_DUPLICATE_PROJECT');
+    });
+  } finally {
+    clearModelDiscoveryCache();
+    clearProjectContextCache();
+    if (savedKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedKey;
+    await new Promise((resolve) => mockGemini.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

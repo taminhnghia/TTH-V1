@@ -651,6 +651,83 @@ export interface FactoryBlueprint {
   databaseSchemaPlan?: string[];
   securityAnalysis?: string[];
   simulationFlag?: boolean;
+  // V3.3.0 One Command 2.0 extensions
+  mode?: OneCommandMode;
+  targetProjectId?: string | null;
+  intentSource?: 'explicit' | 'auto_detected';
+  runId?: string | null;
+  usageTokens?: number | null;
+  elapsedMs?: number | null;
+  contextSummary?: string;
+  evidenceSummary?: { verified: number; inferred: number; unknown: number };
+  potentialDuplicateProjectId?: string | null;
+}
+
+export type OneCommandMode =
+  | 'new_project'
+  | 'upgrade_project'
+  | 'audit_project'
+  | 'fix_project'
+  | 'golive_project'
+  | 'operate_project';
+
+export type EvidenceConfidence = 'VERIFIED' | 'INFERRED' | 'UNKNOWN';
+
+export interface ContextFact {
+  source: 'github' | 'vercel' | 'supabase' | 'gemini' | 'project360';
+  label: string;
+  value: string;
+  confidence: EvidenceConfidence;
+}
+
+export interface NormalizedProjectContext {
+  generatedAt: string;
+  scope: 'project' | 'ecosystem';
+  projectId: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  cacheHit: boolean;
+  summaryLine: string;
+  counts: { verified: number; inferred: number; unknown: number };
+  facts: ContextFact[];
+  compactPromptText: string;
+}
+
+export interface OneCommandStep {
+  id: 'intent_detection' | 'context_collection' | 'ai_analysis' | 'blueprint_persist' | 'gate01_queue';
+  label: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  startedAt?: string | null;
+  completedAt?: string | null;
+  durationMs?: number | null;
+  detail?: string;
+}
+
+export interface OneCommandRun {
+  id: string;
+  idempotencyKey: string | null;
+  requestText: string;
+  mode: OneCommandMode;
+  intentSource: 'explicit' | 'auto_detected';
+  targetProjectId: string | null;
+  targetProjectCode: string | null;
+  status: 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'duplicate_blocked';
+  steps: OneCommandStep[];
+  modelUsed: string | null;
+  usageTokens: number | null;
+  elapsedMs: number | null;
+  cacheHitContext: boolean;
+  cacheHitModelDiscovery?: boolean;
+  blueprintId: string | null;
+  gateId: string | null;
+  contextCounts: { verified: number; inferred: number; unknown: number };
+  errorCode: string | null;
+  errorMessage: string | null;
+  remediation: string | null;
+  assignedAgents: string[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface FactoryAgent {
@@ -1016,6 +1093,22 @@ export interface HubStore {
     fixture?: boolean;
   };
   idempotencyRecords?: Record<string, DurableIdempotencyRecord>;
+  adapterVerifications?: Record<string, PersistedAdapterVerification>;
+  oneCommandRuns?: OneCommandRun[];
+}
+
+export interface PersistedAdapterVerification {
+  id: string;
+  state: 'CONNECTED' | 'ERROR' | 'DISCONNECTED';
+  lastVerifiedAt: string;
+  latencyMs?: number | null;
+  model?: string | null;
+  availableFlashModels?: string[];
+  errorCode?: string | null;
+  httpStatus?: number | null;
+  lastError?: string | null;
+  remediation?: string | null;
+  source?: 'live_probe' | 'runtime_call';
 }
 
 export interface DurableIdempotencyRecord {

@@ -3,7 +3,6 @@ import path from 'path';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
 import {
   AsyncMutationMutex,
   computeIdempotencyFingerprint,
@@ -37,12 +36,28 @@ import {
   securityHeadersMiddleware,
 } from './auth.ts';
 import {
+  GEMINI_PROBE_TIMEOUT_MS,
+  classifyHttpProviderError,
+  getActiveGeminiModelLabel,
+  getConfiguredGeminiModel,
   listAiProviderStatuses,
   listAllAdapterStatuses,
+  normalizeGatewayError,
+  probeGeminiLive,
   recordAdapterProbeResult,
   runAiCompletion,
+  runGeminiGenerateContent,
   type AiProviderId,
 } from './aiGateway.ts';
+import {
+  FACTORY_PIPELINE_STAGES,
+  ONE_COMMAND_MODES,
+  buildNormalizedProjectContext,
+  classifyOneCommandIntent,
+  clearProjectContextCache,
+  computeOneCommandFingerprint,
+  findPotentialDuplicateProject,
+} from './contextEngine.ts';
 import {
   buildDefaultReadiness,
   createSeedStore,
@@ -97,6 +112,10 @@ import type {
   HumanCheckpoint,
   KnowledgeEntry,
   LifecycleStatus,
+  OneCommandMode,
+  OneCommandRun,
+  OneCommandStep,
+  PersistedAdapterVerification,
   PortfolioAuditReport,
   Project,
   ProjectClassification,
@@ -119,7 +138,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.2.2';
+const SCHEMA_VERSION = '3.3.0';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -539,7 +558,9 @@ function buildRuntimeMetadata(adapter: StorageAdapter = defaultStorageAdapter) {
     externalMutationsDisabled: !areExternalMutationsAllowed(),
     schemaVersion: SCHEMA_VERSION,
     productionFailClosed: appMode === 'production' && (!dbReady || !dbHealthy || !snapshotLoaded),
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    geminiModelLabel: getActiveGeminiModelLabel(),
+    geminiModelOverride: getConfiguredGeminiModel(),
     openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
     anthropicConfigured: Boolean(process.env.ANTHROPIC_API_KEY),
     openaiCompatConfigured: Boolean(process.env.OPENAI_COMPAT_BASE_URL && process.env.OPENAI_COMPAT_API_KEY),
@@ -621,6 +642,11 @@ function normalizeLoadedStore(parsed: Partial<HubStore>): HubStore {
       : structuredClone(V3_INITIAL_SOCIVI_PACKAGES),
     automatedFixRuns: Array.isArray(parsed.automatedFixRuns) ? parsed.automatedFixRuns : [],
     factoryExecutionLogs: Array.isArray(parsed.factoryExecutionLogs) ? parsed.factoryExecutionLogs : [],
+    adapterVerifications:
+      parsed.adapterVerifications && typeof parsed.adapterVerifications === 'object' && !Array.isArray(parsed.adapterVerifications)
+        ? { ...parsed.adapterVerifications }
+        : {},
+    oneCommandRuns: Array.isArray(parsed.oneCommandRuns) ? parsed.oneCommandRuns.slice(0, 80) : [],
   };
   ensureMasterPortfolio(merged, buildDefaultReadiness);
   merged.meta = {
@@ -680,19 +706,9 @@ function appendAudit(
   }
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY chưa được cấu hình trên máy chủ (Settings > Secrets).');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-}
-
-export function createApp(options?: { storageAdapter?: StorageAdapter }) {
+export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBaseUrl?: string }) {
   const storageAdapter = options?.storageAdapter || defaultStorageAdapter;
+  const geminiBaseUrl = options?.geminiBaseUrl;
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -717,6 +733,63 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
     } catch (err) {
       console.warn('[storage] Reload latest failed:', redactErrorMessage(err));
     }
+  };
+
+  // Keep multi-instance serverless reads fresh from Supabase when remote version advances.
+  const syncStoreForRead = async () => {
+    await ensureInitialized();
+    if (storageAdapter.getRuntimeInfo().persistenceMode === 'supabase_postgres') {
+      const probe = await storageAdapter.probeHealth(false);
+      if (probe.healthy && (probe.needsReload || !storeHydratedFromAdapter)) {
+        await mutationMutex.runExclusive(() => reloadLatestStore());
+      }
+    }
+  };
+
+  // Persist adapter/provider verification records into existing DB store (not serverless RAM).
+  const persistAdapterVerification = async (
+    req: Request,
+    verification: PersistedAdapterVerification,
+    detail: string,
+  ): Promise<{ persisted: boolean; error?: string }> => {
+    const { actor, role } = getActor(req);
+    return mutationMutex.runExclusive(async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await ensureInitialized();
+        if (attempt > 0 || storageAdapter.getRuntimeInfo().persistenceMode === 'supabase_postgres') {
+          await reloadLatestStore();
+        }
+        const prevSnapshot = structuredClone(store);
+        try {
+          const nextMap = {
+            ...(store.adapterVerifications && typeof store.adapterVerifications === 'object' ? store.adapterVerifications : {}),
+            [verification.id]: verification,
+          };
+          store.adapterVerifications = nextMap;
+          appendAudit(store, {
+            actor,
+            role,
+            action: verification.state === 'CONNECTED' ? 'adapter.probe_connected' : 'adapter.probe_failed',
+            resourceType: 'service',
+            resourceId: verification.id,
+            resourceName: verification.id,
+            detail: redactSecrets(detail).slice(0, 300),
+            severity: verification.state === 'CONNECTED' ? 'info' : 'warning',
+          });
+          await storageAdapter.save(store, getCurrentVersion());
+          return { persisted: true };
+        } catch (err) {
+          store = prevSnapshot;
+          if (err instanceof OptimisticLockError && attempt === 0) {
+            continue;
+          }
+          const safeErr = redactErrorMessage(err);
+          console.warn('[storage] Persist adapter verification failed:', safeErr);
+          return { persisted: false, error: safeErr };
+        }
+      }
+      return { persisted: false, error: 'Xung đột phiên bản khi lưu kết quả probe.' };
+    });
   };
 
   const ensureInitialized = async () => {
@@ -857,6 +930,8 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
     reqPath.startsWith('/adapters/') && reqPath.endsWith('/probe') ||
     reqPath.startsWith('/factory/providers/') && reqPath.endsWith('/probe') ||
     reqPath === '/smp05/deployments/probe' ||
+    reqPath === '/factory/one-command' ||
+    reqPath === '/factory/one-command/preview-intent' ||
     reqPath.startsWith('/session/');
 
   /**
@@ -1090,22 +1165,25 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
     res.json({ states: SMP03_WORKFLOW_STATES });
   });
 
-  // Real Multi-AI Provider Gateway statuses & probe (SMP04 6-state honest contract)
-  app.get('/api/factory/providers', (_req: Request, res: Response) => {
-    res.json({ providers: listAiProviderStatuses() });
+  // Real Multi-AI Provider Gateway statuses & probe (SMP04 6-state honest contract, DB-backed)
+  app.get('/api/factory/providers', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({ providers: listAiProviderStatuses(store.adapterVerifications) });
   });
 
-  app.get('/api/adapters/status', (_req: Request, res: Response) => {
+  app.get('/api/adapters/status', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
     res.json({
       schemaVersion: SCHEMA_VERSION,
       appMode: getAppMode(),
-      adapters: listAllAdapterStatuses(),
+      adapters: listAllAdapterStatuses(store.adapterVerifications),
     });
   });
 
-  app.get('/api/testing/matrix', (_req: Request, res: Response) => {
+  app.get('/api/testing/matrix', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
     const storage = storageAdapter.getRuntimeInfo();
-    const providers = listAiProviderStatuses();
+    const providers = listAiProviderStatuses(store.adapterVerifications);
     const gemini = providers.find((p) => p.id === 'gemini');
     res.json({
       schemaVersion: SCHEMA_VERSION,
@@ -1127,43 +1205,97 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
   });
 
   app.post('/api/factory/providers/:id/probe', async (req: Request, res: Response) => {
+    await syncStoreForRead();
     const providerId = req.params.id as AiProviderId;
-    const statuses = listAiProviderStatuses();
+    const statuses = listAiProviderStatuses(store.adapterVerifications);
     const match = statuses.find((s) => s.id === providerId);
     if (!match) {
       res.status(404).json({ error: 'Không tìm thấy nhà cung cấp AI.' });
       return;
     }
     if (match.state === 'NOT_CONFIGURED') {
-      res.json({ ...match, probed: false, message: 'Chưa cấu hình API key phía máy chủ (NOT_CONFIGURED).' });
+      res.json({ ...match, probed: false, persisted: false, message: 'Chưa cấu hình API key phía máy chủ (NOT_CONFIGURED).' });
       return;
     }
     try {
-      const result = await runAiCompletion({
-        provider: providerId,
-        prompt: 'Reply with exactly: OK',
-        timeoutMs: 12_000,
-        maxRetries: 0,
+      let latencyMs = 0;
+      let model = match.defaultModel;
+      let availableFlashModels: string[] | undefined;
+
+      if (providerId === 'gemini') {
+        const probeResult = await probeGeminiLive({
+          timeoutMs: GEMINI_PROBE_TIMEOUT_MS,
+          baseUrl: geminiBaseUrl,
+        });
+        latencyMs = probeResult.latencyMs;
+        model = probeResult.model;
+        availableFlashModels = probeResult.availableFlashModels;
+      } else {
+        const result = await runAiCompletion({
+          provider: providerId,
+          prompt: 'Reply strictly with OK',
+          timeoutMs: GEMINI_PROBE_TIMEOUT_MS,
+          maxRetries: 0,
+          geminiBaseUrl,
+        });
+        latencyMs = result.latencyMs;
+        model = result.model;
+      }
+
+      const rec = recordAdapterProbeResult(providerId, true, undefined, 'CONNECTED', {
+        latencyMs,
+        model,
+        availableFlashModels,
+        source: 'live_probe',
       });
-      recordAdapterProbeResult(providerId, true);
+      const persistRes = await persistAdapterVerification(
+        req,
+        rec,
+        `Probe ${match.name} thành công (model: ${model}, ${latencyMs}ms).`,
+      );
       res.json({
         ...match,
         state: 'CONNECTED',
-        lastVerifiedAt: new Date().toISOString(),
+        lastVerifiedAt: rec.lastVerifiedAt,
+        lastError: null,
+        errorCode: null,
+        httpStatus: 200,
+        remediation: null,
         probed: true,
-        latencyMs: result.latencyMs,
-        model: result.model,
-        message: 'Kết nối API thật thành công.',
+        persisted: persistRes.persisted,
+        persistenceWarning: persistRes.persisted ? undefined : persistRes.error,
+        latencyMs,
+        model,
+        availableFlashModels,
+        message: `Kết nối API thật thành công (${model}, ${latencyMs}ms).`,
       });
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Lỗi kiểm tra nhà cung cấp AI.';
-      recordAdapterProbeResult(providerId, false, errMsg);
+      const gwErr = normalizeGatewayError(err, match.name);
+      const rec = recordAdapterProbeResult(providerId, false, gwErr.message, 'ERROR', {
+        errorCode: gwErr.code,
+        httpStatus: gwErr.httpStatus,
+        remediation: gwErr.remediation,
+        availableFlashModels: gwErr.availableFlashModels,
+        source: 'live_probe',
+      });
+      const persistRes = await persistAdapterVerification(
+        req,
+        rec,
+        `Probe ${match.name} thất bại [${gwErr.code}]: ${gwErr.message}`,
+      );
       res.status(502).json({
         ...match,
         state: 'ERROR',
-        lastVerifiedAt: new Date().toISOString(),
+        lastVerifiedAt: rec.lastVerifiedAt,
+        lastError: gwErr.message,
+        errorCode: gwErr.code,
+        httpStatus: gwErr.httpStatus,
+        remediation: gwErr.remediation,
+        availableFlashModels: gwErr.availableFlashModels,
         probed: true,
-        message: errMsg,
+        persisted: persistRes.persisted,
+        persistenceWarning: persistRes.persisted ? undefined : persistRes.error,
+        message: gwErr.message,
       });
     }
   });
@@ -2322,18 +2454,18 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
     ].join('\n');
 
     try {
-      const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        system_instruction:
+      const result = await runGeminiGenerateContent({
+        system:
           'Bạn là kỹ sư kiến trúc trưởng vận hành nền tảng TIM TECH HUB. Hãy trả lời ngắn gọn, có cấu trúc rõ ràng, thực tế bằng tiếng Việt (hoặc theo ngôn ngữ câu hỏi). Luôn phân biệt rõ việc đã kết nối thật và việc chưa kết nối/cần cấp quyền. Tuyệt đối không yêu cầu người dùng gửi mật khẩu, OTP hoặc API key, và không tuyên bố có thể điều khiển máy tính người dùng hay tài khoản bên ngoài chưa được cấp quyền.',
-        input: `${contextLines}\n\nTask type: ${task.type}\nUser request:\n${userPrompt}`,
-        store: false,
+        prompt: `${contextLines}\n\nTask type: ${task.type}\nUser request:\n${userPrompt}`,
+        timeoutMs: 30_000,
+        baseUrl: geminiBaseUrl,
+        requireText: true,
       });
 
       task.status = 'completed';
-      task.result = interaction.output_text || 'Không nhận được nội dung phản hồi từ mô hình.';
-      task.modelUsed = 'gemini-helium';
+      task.result = result.text;
+      task.modelUsed = result.model;
       task.completedAt = new Date().toISOString();
 
       store.aiTasks.unshift(task);
@@ -2344,15 +2476,15 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         resourceType: 'ai_task',
         resourceId: task.id,
         resourceName: task.title,
-        detail: `Hoàn tất tác vụ AI (${task.type}) bằng gemini-helium trên metadata chỉ đọc.`,
+        detail: `Hoàn tất tác vụ AI (${task.type}) bằng ${result.model} trên metadata chỉ đọc.`,
         severity: 'info',
       });
       if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(201).json(task);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Lỗi gọi Gemini API phía máy chủ.';
+      const gwErr = normalizeGatewayError(err, 'Gemini');
       task.status = 'failed';
-      task.result = message;
+      task.result = gwErr.message;
       task.completedAt = new Date().toISOString();
       store.aiTasks.unshift(task);
       appendAudit(store, {
@@ -2362,11 +2494,22 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         resourceType: 'ai_task',
         resourceId: task.id,
         resourceName: task.title,
-        detail: `Tác vụ AI lỗi: ${message}`,
+        detail: `Tác vụ AI lỗi [${gwErr.code}]: ${gwErr.message}`,
         severity: 'warning',
       });
       if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
-      res.status(502).json({ error: message, task });
+      const statusCode =
+        gwErr.code === 'NOT_CONFIGURED' ? 503 :
+        gwErr.code === 'QUOTA_429' ? 429 :
+        gwErr.code === 'TIMEOUT' ? 504 :
+        502;
+      res.status(statusCode).json({
+        error: gwErr.message,
+        errorCode: gwErr.code,
+        remediation: gwErr.remediation,
+        httpStatus: gwErr.httpStatus,
+        task,
+      });
     }
   });
 
@@ -3110,8 +3253,106 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
 
   // --- TH61-TH100: AI SOFTWARE FACTORY ---
 
-  // TH61-66: One Command Project Creation (REAL Server-Side Gemini structured analysis)
+  // --- V3.3.0 LIVE CONTEXT ENGINE & ONE COMMAND 2.0 ---
+
+  app.get('/api/factory/context/:projectId', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const rawId = String(req.params.projectId || '').trim();
+    const projectId = rawId === 'ecosystem' || rawId === 'all' ? null : rawId;
+    if (projectId && !store.projects.some((p) => p.id === projectId && !p.isDeleted)) {
+      res.status(404).json({ error: 'Không tìm thấy dự án trong danh mục.' });
+      return;
+    }
+    const skipCache = req.query.refresh === '1' || req.query.refresh === 'true';
+    const ctx = buildNormalizedProjectContext({
+      store,
+      storeVersion: getCurrentVersion(),
+      projectId,
+      runtime: buildRuntimeMetadata(storageAdapter),
+      skipCache,
+    });
+    res.json({
+      context: ctx,
+      modes: Object.values(ONE_COMMAND_MODES),
+      pipelineStages: FACTORY_PIPELINE_STAGES,
+    });
+  });
+
+  app.get('/api/factory/one-command/runs', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      runs: (store.oneCommandRuns || []).slice(0, 30),
+      modes: Object.values(ONE_COMMAND_MODES),
+      pipelineStages: FACTORY_PIPELINE_STAGES,
+    });
+  });
+
+  app.get('/api/factory/one-command/runs/:id', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = (store.oneCommandRuns || []).find((r) => r.id === req.params.id);
+    if (!run) {
+      res.status(404).json({ error: 'Không tìm thấy phiên One Command.' });
+      return;
+    }
+    res.json({ run });
+  });
+
+  app.post('/api/factory/one-command/preview-intent', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const requestText = String(req.body?.requestText || '').trim();
+    const explicitMode = typeof req.body?.mode === 'string' ? req.body.mode.trim() : null;
+    const requestedProjectId = typeof req.body?.targetProjectId === 'string' && req.body.targetProjectId.trim()
+      ? req.body.targetProjectId.trim()
+      : null;
+
+    const intent = classifyOneCommandIntent({
+      requestText,
+      explicitMode,
+      targetProjectId: requestedProjectId,
+      projects: store.projects,
+    });
+    const modeDef = ONE_COMMAND_MODES[intent.mode];
+    const ctx = buildNormalizedProjectContext({
+      store,
+      storeVersion: getCurrentVersion(),
+      projectId: intent.matchedProjectId,
+      runtime: buildRuntimeMetadata(storageAdapter),
+    });
+    res.json({
+      intent,
+      modeDef,
+      context: ctx,
+    });
+  });
+
+  // Helper to commit short state updates without holding mutationMutex across AI calls.
+  const commitStorePatch = async (patchFn: () => void): Promise<boolean> => {
+    return mutationMutex.runExclusive(async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await ensureInitialized();
+        if (attempt > 0 || storageAdapter.getRuntimeInfo().persistenceMode === 'supabase_postgres') {
+          await reloadLatestStore();
+        }
+        const prev = structuredClone(store);
+        try {
+          patchFn();
+          await storageAdapter.save(store, getCurrentVersion());
+          return true;
+        } catch (err) {
+          store = prev;
+          if (err instanceof OptimisticLockError && attempt === 0) continue;
+          console.warn('[one-command] Commit patch failed:', redactErrorMessage(err));
+          return false;
+        }
+      }
+      return false;
+    });
+  };
+
+  // TH61-66 / V3.3.0: One Command 2.0 (6 business modes, Live Context Engine, durable run steps, zero lock during AI call)
   app.post('/api/factory/one-command', async (req: Request, res: Response) => {
+    const startedAtMs = Date.now();
+    await syncStoreForRead();
     const { actor, role } = getActor(req);
     const roleDef = store.roles.find((r) => r.id === role);
     if (!roleDef?.canRunAiOps) {
@@ -3129,11 +3370,144 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
       return;
     }
 
+    const explicitMode = typeof req.body?.mode === 'string' && req.body.mode.trim() ? req.body.mode.trim() : null;
+    const requestedProjectId = typeof req.body?.targetProjectId === 'string' && req.body.targetProjectId.trim()
+      ? req.body.targetProjectId.trim()
+      : null;
+
     const geminiBudget = store.costBudgets.find((b) => b.scopeType === 'provider' && b.scopeLabel.toLowerCase().includes('gemini'));
     if (geminiBudget && geminiBudget.autoStopEnabled && geminiBudget.spentUsd >= geminiBudget.monthlyCapUsd) {
       res.status(429).json({ error: 'AI Cost Controller đã tự động dừng do chạm trần ngân sách Gemini tháng này.' });
       return;
     }
+
+    // STEP 1: Intent detection & anti-duplicate project linking
+    const step1Start = new Date().toISOString();
+    const step1Ms = Date.now();
+    const intent = classifyOneCommandIntent({
+      requestText,
+      explicitMode,
+      targetProjectId: requestedProjectId,
+      projects: store.projects,
+    });
+    const modeDef = ONE_COMMAND_MODES[intent.mode];
+    const targetProject = intent.matchedProjectId
+      ? store.projects.find((p) => p.id === intent.matchedProjectId && !p.isDeleted) || null
+      : null;
+
+    if (modeDef.requiresExistingProject && !targetProject) {
+      res.status(400).json({
+        error: `Chế độ "${modeDef.labelVi}" yêu cầu chọn dự án hiện hữu trong danh mục 44 dự án để tránh tạo trùng Project 360.`,
+        code: 'EXISTING_PROJECT_REQUIRED',
+        detectedMode: intent.mode,
+      });
+      return;
+    }
+
+    // Anti-duplicate run guard (idempotencyKey or identical in-flight run)
+    const idempotencyKey = parseIdempotencyKey(req) || computeOneCommandFingerprint({
+      mode: intent.mode,
+      targetProjectId: targetProject?.id || null,
+      requestText,
+    });
+    const existingActiveRun = (store.oneCommandRuns || []).find(
+      (r) =>
+        r.idempotencyKey === idempotencyKey &&
+        r.status === 'running' &&
+        Date.now() - new Date(r.updatedAt).getTime() < 90_000
+    );
+    if (existingActiveRun) {
+      res.status(409).json({
+        error: 'Yêu cầu One Command tương tự đang được xử lý. Vui lòng theo dõi tiến độ thay vì gửi trùng.',
+        code: 'DUPLICATE_RUN_IN_PROGRESS',
+        run: existingActiveRun,
+      });
+      return;
+    }
+
+    // STEP 2: Live Context Engine (normalized, secret-free, cached, VERIFIED/INFERRED/UNKNOWN)
+    const step2Start = new Date().toISOString();
+    const step2Ms = Date.now();
+    const projectContext = buildNormalizedProjectContext({
+      store,
+      storeVersion: getCurrentVersion(),
+      projectId: targetProject?.id || null,
+      runtime: buildRuntimeMetadata(storageAdapter),
+    });
+
+    const nowIso = new Date().toISOString();
+    const runId = makeId('ocr');
+    const steps: OneCommandStep[] = [
+      {
+        id: 'intent_detection',
+        label: 'Nhận diện chế độ & liên kết Project ID',
+        status: 'completed',
+        startedAt: step1Start,
+        completedAt: nowIso,
+        durationMs: Math.max(1, Date.now() - step1Ms),
+        detail: `${modeDef.labelEn}${targetProject ? ` → ${targetProject.code}` : ' (Ecosystem)'} (${intent.reasonVi})`,
+      },
+      {
+        id: 'context_collection',
+        label: 'Thu thập Live Context (GitHub / Vercel / Supabase / Gemini)',
+        status: 'completed',
+        startedAt: step2Start,
+        completedAt: nowIso,
+        durationMs: Math.max(1, Date.now() - step2Ms),
+        detail: `${projectContext.summaryLine}${projectContext.cacheHit ? ' · cache' : ''}`,
+      },
+      {
+        id: 'ai_analysis',
+        label: 'Phân tích AI & sinh Blueprint cấu trúc',
+        status: 'running',
+        startedAt: nowIso,
+        completedAt: null,
+        durationMs: null,
+        detail: `Đang gọi Gemini Flash (${getActiveGeminiModelLabel()})…`,
+      },
+      {
+        id: 'blueprint_persist',
+        label: 'Lưu Blueprint & kiểm tra chống trùng Project 360',
+        status: 'pending',
+      },
+      {
+        id: 'gate01_queue',
+        label: 'Tạo cổng phê duyệt GATE 01 & đồng bộ KB',
+        status: 'pending',
+      },
+    ];
+
+    const runRecord: OneCommandRun = {
+      id: runId,
+      idempotencyKey,
+      requestText: requestText.slice(0, 1200),
+      mode: intent.mode,
+      intentSource: intent.intentSource,
+      targetProjectId: targetProject?.id || null,
+      targetProjectCode: targetProject?.code || null,
+      status: 'running',
+      steps,
+      modelUsed: null,
+      usageTokens: null,
+      elapsedMs: null,
+      cacheHitContext: projectContext.cacheHit,
+      blueprintId: null,
+      gateId: null,
+      contextCounts: projectContext.counts,
+      errorCode: null,
+      errorMessage: null,
+      remediation: null,
+      assignedAgents: modeDef.primaryAgents,
+      createdBy: actor,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    // Persist initial running state briefly so page reloads can track real progress!
+    await commitStorePatch(() => {
+      const list = Array.isArray(store.oneCommandRuns) ? store.oneCommandRuns : [];
+      store.oneCommandRuns = [structuredClone(runRecord), ...list].slice(0, 80);
+    });
 
     const schema = {
       type: 'object',
@@ -3165,27 +3539,54 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
       ],
     };
 
+    // STEP 3: Call Gemini OUTSIDE mutationMutex (fast, compact, cached discovery, bounded output tokens)
+    const aiStartMs = Date.now();
     try {
-      const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        system_instruction:
-          'Bạn là AI Project Director của TIM TECH HUB V1.0. Hãy phân tích yêu cầu phát triển phần mềm và trả về JSON đúng schema bằng tiếng Việt (hoặc theo ngôn ngữ yêu cầu). Thực tế, gọn rõ, không tạo URL/key giả, recommendedServices chỉ dùng ID trong danh sách: github, vercel, supabase, base44, firebase, payos, cloudflare, resend, brevo, gcp, gemini, cloudinary, sentry, upstash, n8n, postiz.',
-        input: `Yêu cầu dự án từ TIM:\n${requestText}`,
-        response_format: { type: 'text', mime_type: 'application/json', schema },
-        store: false,
-      } as Parameters<typeof ai.interactions.create>[0]);
+      const systemPrompt = [
+        `Bạn là AI Project Director của TIM TECH HUB V3.3.0. Chế độ hiện tại: ${modeDef.labelEn} (${modeDef.labelVi}).`,
+        'Trả về JSON đúng schema bằng tiếng Việt ngắn gọn, súc tích (mỗi chuỗi 1–2 câu, mảng tối đa 5 mục để phản hồi nhanh).',
+        'BẮT BUỘC phân biệt bằng nhãn [VERIFIED], [INFERRED] hoặc [UNKNOWN] theo Context thật được cung cấp; tuyệt đối không bịa kết nối hay URL/key giả.',
+        targetProject
+          ? `Dự án mục tiêu HIỆN HỮU: ${targetProject.code} – ${targetProject.name}. Giữ nguyên code "${targetProject.code}", không tạo dự án trùng lặp.`
+          : 'Không trùng lặp với 44 dự án hiện hữu nếu có thể.',
+        'recommendedServices chỉ dùng ID: github, vercel, supabase, base44, firebase, payos, cloudflare, resend, brevo, gcp, gemini, cloudinary, sentry, upstash, n8n, postiz.',
+      ].join(' ');
 
-      const raw = (interaction as { output_text?: string }).output_text || '';
-      const parsed = JSON.parse(raw) as Partial<FactoryBlueprint>;
-      const now = new Date().toISOString();
+      const userPrompt = [
+        `=== PROJECT CONTEXT (${projectContext.summaryLine}) ===`,
+        projectContext.compactPromptText,
+        '',
+        `=== YÊU CẦU TỪ TIM (${modeDef.labelEn}) ===`,
+        requestText,
+      ].join('\n');
+
+      const result = await runGeminiGenerateContent({
+        system: systemPrompt,
+        prompt: userPrompt,
+        responseJsonSchema: schema,
+        timeoutMs: 30_000,
+        maxOutputTokens: 2048,
+        temperature: 0.25,
+        baseUrl: geminiBaseUrl,
+        requireText: true,
+      });
+
+      const aiDurationMs = Date.now() - aiStartMs;
+      const parsed = JSON.parse(result.text) as Partial<FactoryBlueprint>;
+      const doneIso = new Date().toISOString();
+      const totalTokens = result.inputTokens + result.outputTokens;
+      const bpCode = targetProject
+        ? targetProject.code
+        : String(parsed.code || 'TIM-AI').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'TIM-AI';
+      const bpTitle = String(parsed.title || (targetProject ? `${targetProject.name} — ${modeDef.labelVi}` : 'Dự án AI Factory mới')).slice(0, 120);
+      const potentialDup = !targetProject ? findPotentialDuplicateProject(store.projects, bpTitle, bpCode) : null;
 
       const validServices = new Set(store.services.map((s) => s.id));
       const blueprint: FactoryBlueprint = {
         id: makeId('bp'),
         requestText,
-        title: String(parsed.title || 'Dự án AI Factory mới').slice(0, 120),
-        code: String(parsed.code || 'TIM-AI').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'TIM-AI',
+        title: bpTitle,
+        code: bpCode,
         summary: String(parsed.summary || ''),
         market: String(parsed.market || ''),
         customers: String(parsed.customers || ''),
@@ -3205,91 +3606,217 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
           : ['github', 'vercel'],
         recommendedStack: Array.isArray(parsed.recommendedStack) ? parsed.recommendedStack.map(String) : ['TypeScript'],
         status: 'awaiting_gate01',
-        linkedProjectId: null,
-        modelUsed: 'gemini-helium',
+        linkedProjectId: targetProject?.id || null,
+        modelUsed: result.model,
         createdBy: actor,
-        createdAt: now,
+        createdAt: doneIso,
+        mode: intent.mode,
+        targetProjectId: targetProject?.id || null,
+        intentSource: intent.intentSource,
+        runId,
+        usageTokens: totalTokens || null,
+        elapsedMs: Date.now() - startedAtMs,
+        contextSummary: projectContext.summaryLine,
+        evidenceSummary: projectContext.counts,
+        potentialDuplicateProjectId: potentialDup?.id || null,
       };
 
-      store.factoryBlueprints.unshift(blueprint);
-
-      // Auto-queue GATE 01 for human approval
       const gate: ApprovalGateItem = {
         id: makeId('gate'),
         gateCode: 'GATE_01',
-        projectId: null,
+        projectId: targetProject?.id || null,
         blueprintId: blueprint.id,
-        title: `Duyệt chiến lược & kiến trúc: ${blueprint.title}`,
+        title: targetProject
+          ? `GATE 01 – ${modeDef.labelVi}: ${targetProject.code}`
+          : `Duyệt chiến lược & kiến trúc: ${blueprint.title}`,
         scopeSummary: blueprint.summary.slice(0, 220),
         ownerOnly: false,
         status: 'pending',
-        checklist: [
-          'Xác nhận thị trường, khách hàng & định vị',
-          'Chốt phạm vi tính năng & kiến trúc',
-          `Rà soát chi phí dự kiến ~$${blueprint.estimatedCostUsd}/tháng`,
-        ],
+        checklist: targetProject
+          ? [
+              `Xác nhận cập nhật trực tiếp trên dự án hiện hữu ${targetProject.code} (không tạo trùng)`,
+              `Đối chiếu bằng chứng Live Context (${projectContext.summaryLine})`,
+              `Rà soát chi phí dự kiến ~$${blueprint.estimatedCostUsd}/tháng`,
+            ]
+          : [
+              'Xác nhận thị trường, khách hàng & định vị',
+              potentialDup ? `Kiểm tra trùng lặp với dự án ${potentialDup.code} (${potentialDup.name})` : 'Chốt phạm vi tính năng & kiến trúc',
+              `Rà soát chi phí dự kiến ~$${blueprint.estimatedCostUsd}/tháng`,
+            ],
         requestedBy: 'AI Project Director',
-        requestedAt: now,
+        requestedAt: doneIso,
       };
-      store.approvalGates.unshift(gate);
 
-      // Record in AI Knowledge Base
-      store.knowledgeBase.unshift({
-        id: makeId('kb'),
-        projectId: null,
-        kind: 'requirements',
-        title: `One Command Blueprint: ${blueprint.title}`,
-        content: `Yêu cầu gốc: ${requestText}\n\nTóm tắt: ${blueprint.summary}\nMô hình kinh doanh: ${blueprint.businessModel}\nKiến trúc: ${blueprint.techArch}`,
-        source: 'ai_generated',
-        tags: ['OneCommand', blueprint.code],
-        createdBy: 'gemini-helium',
-        createdAt: now,
+      const totalElapsedMs = Date.now() - startedAtMs;
+      const finalSteps: OneCommandStep[] = [
+        steps[0],
+        steps[1],
+        {
+          ...steps[2],
+          status: 'completed',
+          completedAt: doneIso,
+          durationMs: aiDurationMs,
+          detail: `${result.model} · ${aiDurationMs}ms${result.cacheHitDiscovery ? ' · cached model list' : ''}${totalTokens ? ` · ${totalTokens} tokens` : ''}`,
+        },
+        {
+          id: 'blueprint_persist',
+          label: 'Lưu Blueprint & kiểm tra chống trùng Project 360',
+          status: 'completed',
+          startedAt: doneIso,
+          completedAt: doneIso,
+          durationMs: 1,
+          detail: targetProject
+            ? `Gắn trực tiếp Project ID ${targetProject.code} (không tạo mới)`
+            : potentialDup
+            ? `Cảnh báo khả năng trùng với ${potentialDup.code}`
+            : `Blueprint ${blueprint.code} sẵn sàng`,
+        },
+        {
+          id: 'gate01_queue',
+          label: 'Tạo cổng phê duyệt GATE 01 & đồng bộ KB',
+          status: 'completed',
+          startedAt: doneIso,
+          completedAt: doneIso,
+          durationMs: 1,
+          detail: `Đã đưa vào hàng chờ duyệt GATE 01 (${gate.id})`,
+        },
+      ];
+
+      const completedRun: OneCommandRun = {
+        ...runRecord,
+        status: 'awaiting_approval',
+        steps: finalSteps,
+        modelUsed: result.model,
+        usageTokens: totalTokens || null,
+        elapsedMs: totalElapsedMs,
+        cacheHitModelDiscovery: result.cacheHitDiscovery,
+        blueprintId: blueprint.id,
+        gateId: gate.id,
+        updatedAt: doneIso,
+      };
+
+      const persisted = await commitStorePatch(() => {
+        store.factoryBlueprints.unshift(blueprint);
+        store.approvalGates.unshift(gate);
+        store.knowledgeBase.unshift({
+          id: makeId('kb'),
+          projectId: targetProject?.id || null,
+          kind: 'requirements',
+          title: `One Command [${modeDef.labelEn}]: ${blueprint.title}`,
+          content: `Yêu cầu gốc: ${requestText}\nContext: ${projectContext.summaryLine}\n\nTóm tắt: ${blueprint.summary}\nKiến trúc: ${blueprint.techArch}`,
+          source: 'ai_generated',
+          tags: ['OneCommand2', modeDef.labelEn, blueprint.code],
+          createdBy: result.model,
+          createdAt: doneIso,
+        });
+        const director = store.factoryAgents.find((a) => a.id === 'agt-director');
+        if (director) {
+          if (totalTokens > 0) director.tokenUsage += totalTokens;
+          director.lastTask = `[${modeDef.labelEn}] ${blueprint.code}`;
+          director.lastRunAt = doneIso;
+        }
+        if (geminiBudget && totalTokens > 0) {
+          geminiBudget.tokenCount += totalTokens;
+          geminiBudget.updatedAt = doneIso;
+        }
+        const runs = Array.isArray(store.oneCommandRuns) ? store.oneCommandRuns : [];
+        const idx = runs.findIndex((r) => r.id === runId);
+        if (idx >= 0) runs[idx] = completedRun;
+        else runs.unshift(completedRun);
+        store.oneCommandRuns = runs.slice(0, 80);
+
+        appendAudit(store, {
+          actor,
+          role,
+          action: 'factory.one_command_created',
+          resourceType: 'factory',
+          resourceId: blueprint.id,
+          resourceName: blueprint.title,
+          detail: `[${modeDef.labelEn}] Sinh blueprint ${blueprint.code} bằng ${result.model} (${totalElapsedMs}ms, ${projectContext.summaryLine}).`,
+          severity: 'info',
+        });
       });
 
-      // Track simulated usage on Director agent & Gemini cost rule
-      const director = store.factoryAgents.find((a) => a.id === 'agt-director');
-      if (director) {
-        director.tokenUsage += 4200;
-        director.spentUsd = Number((director.spentUsd + 0.04).toFixed(2));
-        director.lastTask = `Tạo blueprint ${blueprint.code}`;
-        director.lastRunAt = now;
-      }
-      if (geminiBudget) {
-        geminiBudget.tokenCount += 4200;
-        geminiBudget.spentUsd = Number((geminiBudget.spentUsd + 0.04).toFixed(2));
-        geminiBudget.updatedAt = now;
+      if (!persisted) {
+        res.status(503).json({
+          error: 'Blueprint đã được tạo nhưng không thể lưu vào cơ sở dữ liệu (fail-closed). Vui lòng thử lại.',
+          code: 'PERSISTENCE_UNAVAILABLE',
+        });
+        return;
       }
 
-      appendAudit(store, {
-        actor,
-        role,
-        action: 'factory.one_command_created',
-        resourceType: 'factory',
-        resourceId: blueprint.id,
-        resourceName: blueprint.title,
-        detail: `Sinh blueprint ${blueprint.code} bằng gemini-helium và tạo yêu cầu GATE 01.`,
-        severity: 'info',
+      clearProjectContextCache();
+      res.status(201).json({
+        blueprint,
+        gate,
+        run: completedRun,
+        projectContext,
+        mode: intent.mode,
+        modelUsed: result.model,
+        usageTokens: totalTokens || null,
+        elapsedMs: totalElapsedMs,
       });
-      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
-      res.status(201).json({ blueprint, gate });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Lỗi phân tích One Command qua Gemini API.';
-      appendAudit(store, {
-        actor,
-        role,
-        action: 'factory.one_command_failed',
-        resourceType: 'factory',
-        resourceId: 'one-command',
-        resourceName: 'One Command Creation',
-        detail: message,
-        severity: 'warning',
+      const gwErr = normalizeGatewayError(err, 'Gemini');
+      const failIso = new Date().toISOString();
+      const totalElapsedMs = Date.now() - startedAtMs;
+      const failedRun: OneCommandRun = {
+        ...runRecord,
+        status: 'failed',
+        elapsedMs: totalElapsedMs,
+        errorCode: gwErr.code,
+        errorMessage: gwErr.message,
+        remediation: gwErr.remediation,
+        updatedAt: failIso,
+        steps: [
+          steps[0],
+          steps[1],
+          {
+            ...steps[2],
+            status: 'failed',
+            completedAt: failIso,
+            durationMs: Date.now() - aiStartMs,
+            detail: `[${gwErr.code}] ${gwErr.message}`,
+          },
+          { ...steps[3], status: 'skipped' },
+          { ...steps[4], status: 'skipped' },
+        ],
+      };
+
+      await commitStorePatch(() => {
+        const runs = Array.isArray(store.oneCommandRuns) ? store.oneCommandRuns : [];
+        const idx = runs.findIndex((r) => r.id === runId);
+        if (idx >= 0) runs[idx] = failedRun;
+        else runs.unshift(failedRun);
+        store.oneCommandRuns = runs.slice(0, 80);
+        appendAudit(store, {
+          actor,
+          role,
+          action: 'factory.one_command_failed',
+          resourceType: 'factory',
+          resourceId: runId,
+          resourceName: `One Command (${modeDef.labelEn})`,
+          detail: `[${gwErr.code}] ${gwErr.message}`,
+          severity: 'warning',
+        });
       });
-      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
-      res.status(502).json({ error: message });
+
+      const statusCode =
+        gwErr.code === 'NOT_CONFIGURED' ? 503 :
+        gwErr.code === 'QUOTA_429' ? 429 :
+        gwErr.code === 'TIMEOUT' ? 504 :
+        502;
+      res.status(statusCode).json({
+        error: gwErr.message,
+        errorCode: gwErr.code,
+        remediation: gwErr.remediation,
+        httpStatus: gwErr.httpStatus,
+        run: failedRun,
+      });
     }
   });
 
-  // Promote blueprint into a real Project 360 + initial SMP01 + workflow
+  // Promote blueprint into a Project 360 (or safely attach to existing Project ID — NEVER duplicate!)
   app.post('/api/factory/blueprints/:id/promote', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
@@ -3301,12 +3828,68 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
       res.status(404).json({ error: 'Không tìm thấy blueprint.' });
       return;
     }
-    if (bp.linkedProjectId) {
+    if (bp.status === 'promoted' && bp.linkedProjectId && (!bp.mode || bp.mode === 'new_project')) {
       res.status(409).json({ error: 'Blueprint này đã được chuyển thành dự án Project 360.' });
       return;
     }
 
     const now = new Date().toISOString();
+    const existingTargetId = bp.targetProjectId || bp.linkedProjectId;
+    const existingTarget = existingTargetId ? store.projects.find((p) => p.id === existingTargetId && !p.isDeleted) : null;
+
+    // Non-new modes MUST attach to the existing Project 360 without creating a duplicate or overwriting Owner fields.
+    if (bp.mode && bp.mode !== 'new_project') {
+      if (!existingTarget) {
+        res.status(409).json({
+          error: 'Blueprint nâng cấp/kiểm toán/sửa lỗi không tìm thấy dự án gốc để liên kết — đã chặn tạo trùng Project 360.',
+          code: 'DUPLICATE_PREVENTED',
+        });
+        return;
+      }
+      bp.linkedProjectId = existingTarget.id;
+      bp.status = 'promoted';
+      const existingHistory = Array.isArray(existingTarget.lifecycleHistory) ? existingTarget.lifecycleHistory : [];
+      existingHistory.push({
+        from: existingTarget.status,
+        to: existingTarget.status,
+        at: now,
+        by: actor,
+        note: `[${ONE_COMMAND_MODES[bp.mode].labelEn}] Gắn Blueprint ${bp.code} vào Project 360 (không tạo trùng, chờ duyệt GATE 01).`,
+      });
+      existingTarget.lifecycleHistory = existingHistory;
+      existingTarget.docsCount += 1;
+      existingTarget.updatedAt = now;
+
+      let linkedGate = store.approvalGates.find((g) => g.blueprintId === bp.id && g.gateCode === 'GATE_01');
+      if (linkedGate) linkedGate.projectId = existingTarget.id;
+
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'factory.blueprint_attached_existing',
+        resourceType: 'project',
+        resourceId: existingTarget.id,
+        resourceName: `${existingTarget.code} ${existingTarget.name}`,
+        detail: `Gắn blueprint ${bp.id} (${bp.mode}) vào dự án hiện hữu — không ghi đè trường Owner đã xác nhận.`,
+        severity: 'info',
+      });
+      if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
+      res.status(200).json({ project: existingTarget, gate: linkedGate || null, attachedExisting: true });
+      return;
+    }
+
+    // Duplicate protection for NEW PROJECT promote
+    const allowDuplicate = Boolean(req.body?.allowDuplicate);
+    const potentialDup = findPotentialDuplicateProject(store.projects, bp.title, bp.code);
+    if (potentialDup && !allowDuplicate) {
+      res.status(409).json({
+        error: `Phát hiện dự án tương tự "${potentialDup.code} – ${potentialDup.name}". Hãy kiểm tra trước khi tạo Project 360 mới để tránh trùng lặp.`,
+        code: 'POTENTIAL_DUPLICATE_PROJECT',
+        duplicateProject: { id: potentialDup.id, code: potentialDup.code, name: potentialDup.name },
+      });
+      return;
+    }
+
     const project: Project = {
       id: makeId('prj'),
       code: bp.code,
@@ -3603,21 +4186,21 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
       .join('\n');
 
     try {
-      const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        system_instruction:
+      const result = await runGeminiGenerateContent({
+        system:
           'Bạn là Prompt Engineer của TIM TECH HUB V1.0. Hãy soạn một Super Mega Prompt hoàn chỉnh bằng tiếng Việt có cấu trúc rõ ràng gồm: Mục tiêu, Phạm vi tính năng, Yêu cầu kỹ thuật, Tiêu chí nghiệm thu, và Điều kiện bảo toàn tính năng hiện có. Không bịa URL/key thật.',
-        input: [
+        prompt: [
           `Phiên bản: ${versionTag} (${kind})`,
           project ? `Dự án: ${project.name} (${project.code}) — Stack: ${project.techStack.join(', ')}` : 'Phạm vi: Hệ sinh thái TIM',
           `Mục tiêu mới:\n${goal}`,
           kbContext ? `Ngữ cảnh Knowledge Base:\n${kbContext}` : '',
         ].filter(Boolean).join('\n\n'),
-        store: false,
+        timeoutMs: 35_000,
+        baseUrl: geminiBaseUrl,
+        requireText: true,
       });
 
-      const content = interaction.output_text || '';
+      const content = result.text;
       const now = new Date().toISOString();
       const pv: GeneratedPromptVersion = {
         id: makeId('pv'),
@@ -3632,7 +4215,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         preservationConstraints: ['Bảo toàn toàn bộ tính năng đang hoạt động của phiên bản trước', 'Không tự động triển khai Production trước GATE 04'],
         content,
         approved: false,
-        modelUsed: 'gemini-helium',
+        modelUsed: result.model,
         createdBy: actor,
         createdAt: now,
       };
@@ -3644,13 +4227,24 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         resourceType: 'factory',
         resourceId: pv.id,
         resourceName: pv.title,
-        detail: `Sinh ${versionTag} bằng gemini-helium từ Project 360 + Knowledge Base.`,
+        detail: `Sinh ${versionTag} bằng ${result.model} từ Project 360 + Knowledge Base.`,
         severity: 'info',
       });
       if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(201).json(pv);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Lỗi gọi Gemini Prompt Engine.' });
+      const gwErr = normalizeGatewayError(err, 'Gemini');
+      const statusCode =
+        gwErr.code === 'NOT_CONFIGURED' ? 503 :
+        gwErr.code === 'QUOTA_429' ? 429 :
+        gwErr.code === 'TIMEOUT' ? 504 :
+        502;
+      res.status(statusCode).json({
+        error: gwErr.message,
+        errorCode: gwErr.code,
+        remediation: gwErr.remediation,
+        httpStatus: gwErr.httpStatus,
+      });
     }
   });
 
@@ -4396,7 +4990,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         const endpoint = token
           ? `https://api.github.com/user/repos?per_page=100&page=${page}&sort=updated&affiliation=owner,collaborator,organization_member`
           : `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=100&page=${page}&sort=updated`;
-        const ghRes = await fetch(endpoint, { headers });
+        const ghRes = await fetch(endpoint, { headers, signal: AbortSignal.timeout(10_000) });
         if (!ghRes.ok) {
           const text = await ghRes.text();
           throw new Error(`GitHub API HTTP ${ghRes.status}: ${text.slice(0, 180)}`);
@@ -4770,7 +5364,6 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
     };
 
     try {
-      const ai = getGeminiClient();
       const evidenceBlock = [
         `Project: ${project.code} – ${project.name}`,
         `Classification: ${project.classification || 'needs_review'} | Lifecycle: ${project.status} | Version: ${project.version}`,
@@ -4784,22 +5377,23 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         `Test runs: ${tests.join(', ') || 'NONE'}`,
       ].join('\n');
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        system_instruction:
+      const result = await runGeminiGenerateContent({
+        system:
           'Bạn là chuyên gia kiểm toán kỹ thuật (Portfolio Auditor) của TIM TECH HUB. QUY TẮC BẮT BUỘC: Chỉ đánh giá dựa trên BẰNG CHỨNG được cung cấp. Tuyệt đối KHÔNG bịa phần trăm tiến độ giả, KHÔNG giả định dịch vụ chưa kết nối là đang hoạt động. Hạng mục nào thiếu bằng chứng phải ghi rõ "Chưa đủ bằng chứng". Trả về JSON đúng schema bằng tiếng Việt ngắn gọn.',
-        input: evidenceBlock,
-        response_format: { type: 'text', mime_type: 'application/json', schema },
-        store: false,
-      } as Parameters<typeof ai.interactions.create>[0]);
+        prompt: evidenceBlock,
+        responseJsonSchema: schema,
+        timeoutMs: 35_000,
+        baseUrl: geminiBaseUrl,
+        requireText: true,
+      });
 
-      const parsed = JSON.parse((interaction as { output_text?: string }).output_text || '{}') as Partial<PortfolioAuditReport>;
+      const parsed = JSON.parse(result.text) as Partial<PortfolioAuditReport>;
       const report: PortfolioAuditReport = {
         id: makeId('audp'),
         projectId: project.id,
         auditedAt: new Date().toISOString(),
         auditedBy: actor,
-        modelUsed: 'gemini-helium',
+        modelUsed: result.model,
         evidenceSummary: String(parsed.evidenceSummary || 'Chưa đủ bằng chứng.'),
         currentVersion: String(parsed.currentVersion || project.version),
         implementedFeatures: String(parsed.implementedFeatures || 'Chưa đủ bằng chứng.'),
@@ -4824,13 +5418,24 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         resourceType: 'ai_task',
         resourceId: project.id,
         resourceName: `${project.code} ${project.name}`,
-        detail: 'Hoàn tất AI Portfolio Audit dựa trên bằng chứng thực có (không tạo phần trăm giả).',
+        detail: `Hoàn tất AI Portfolio Audit (${result.model}) dựa trên bằng chứng thực có (không tạo phần trăm giả).`,
         severity: 'info',
       });
       if (!(await persistOrRespond(req, res, res.locals.__previousSnapshot || structuredClone(store)))) return;
       res.status(201).json(report);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Lỗi chạy AI Portfolio Audit.' });
+      const gwErr = normalizeGatewayError(err, 'Gemini');
+      const statusCode =
+        gwErr.code === 'NOT_CONFIGURED' ? 503 :
+        gwErr.code === 'QUOTA_429' ? 429 :
+        gwErr.code === 'TIMEOUT' ? 504 :
+        502;
+      res.status(statusCode).json({
+        error: gwErr.message,
+        errorCode: gwErr.code,
+        remediation: gwErr.remediation,
+        httpStatus: gwErr.httpStatus,
+      });
     }
   });
 
@@ -5537,10 +6142,11 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
     }
   });
 
-  // Live probe endpoint for all 15 Service Connection Center adapters
+  // Live probe endpoint for all 15 Service Connection Center adapters (DB-persisted)
   app.post('/api/adapters/:id/probe', async (req: Request, res: Response) => {
+    await syncStoreForRead();
     const adapterId = String(req.params.id || '').trim().toLowerCase();
-    const adapter = listAllAdapterStatuses().find((a) => a.id === adapterId);
+    const adapter = listAllAdapterStatuses(store.adapterVerifications).find((a) => a.id === adapterId);
     if (!adapter) {
       res.status(404).json({ error: `Không tìm thấy dịch vụ "${adapterId}".` });
       return;
@@ -5551,6 +6157,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         name: adapter.name,
         state: 'MANUAL_HANDOFF',
         probed: false,
+        persisted: false,
         message: adapter.note,
       });
       return;
@@ -5561,6 +6168,9 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         name: adapter.name,
         state: 'NOT_CONFIGURED',
         probed: false,
+        persisted: false,
+        errorCode: 'NOT_CONFIGURED',
+        remediation: adapter.setupInstructions,
         message: `Chưa cấu hình biến môi trường: ${adapter.envKeys.join(', ') || 'N/A'}.`,
       });
       return;
@@ -5573,14 +6183,24 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.2',
+            'User-Agent': 'TIM-TECH-HUB/3.3.0',
           },
           redirect: 'error',
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(8_000),
         });
-        if (!ghRes.ok) throw new Error(`GitHub HTTP ${ghRes.status}`);
-        recordAdapterProbeResult('github', true);
-        res.json({ id: 'github', name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: new Date().toISOString(), message: 'Đã xác minh truy cập GitHub API thành công.' });
+        if (!ghRes.ok) {
+          const errBody = await ghRes.text().catch(() => '');
+          throw classifyHttpProviderError({
+            provider: 'GitHub',
+            httpStatus: ghRes.status,
+            bodyText: errBody,
+            secret: process.env.GITHUB_TOKEN,
+          });
+        }
+        const latencyMs = Date.now() - start;
+        const rec = recordAdapterProbeResult('github', true, undefined, 'CONNECTED', { latencyMs, source: 'live_probe' });
+        const p = await persistAdapterVerification(req, rec, `Probe GitHub thành công (${latencyMs}ms).`);
+        res.json({ id: 'github', name: adapter.name, state: 'CONNECTED', probed: true, persisted: p.persisted, persistenceWarning: p.persisted ? undefined : p.error, latencyMs, lastVerifiedAt: rec.lastVerifiedAt, message: 'Đã xác minh truy cập GitHub API thành công.' });
         return;
       }
       if (adapterId === 'vercel') {
@@ -5589,33 +6209,87 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
           redirect: 'error',
           signal: AbortSignal.timeout(5000),
         });
-        if (!vcRes.ok) throw new Error(`Vercel HTTP ${vcRes.status}`);
-        recordAdapterProbeResult('vercel', true);
-        res.json({ id: 'vercel', name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: new Date().toISOString(), message: 'Đã xác minh quyền đọc project TTH-V1 trong team Vercel đã cấu hình.' });
+        if (!vcRes.ok) {
+          const errBody = await vcRes.text().catch(() => '');
+          throw classifyHttpProviderError({
+            provider: 'Vercel',
+            httpStatus: vcRes.status,
+            bodyText: errBody,
+            secret: process.env.VERCEL_TOKEN,
+          });
+        }
+        const latencyMs = Date.now() - start;
+        const rec = recordAdapterProbeResult('vercel', true, undefined, 'CONNECTED', { latencyMs, source: 'live_probe' });
+        const p = await persistAdapterVerification(req, rec, `Probe Vercel team/project thành công (${latencyMs}ms).`);
+        res.json({ id: 'vercel', name: adapter.name, state: 'CONNECTED', probed: true, persisted: p.persisted, persistenceWarning: p.persisted ? undefined : p.error, latencyMs, lastVerifiedAt: rec.lastVerifiedAt, message: 'Đã xác minh quyền đọc project TTH-V1 trong team Vercel đã cấu hình.' });
         return;
       }
       if (adapterId === 'supabase') {
         const probe = await storageAdapter.probeHealth(true);
         if (!probe.healthy) throw new Error(probe.error || 'Supabase unreachable');
-        recordAdapterProbeResult('supabase', true);
-        res.json({ id: 'supabase', name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: probe.checkedAt, message: 'Đã xác minh kết nối Supabase PostgreSQL thành công.' });
+        const latencyMs = Date.now() - start;
+        const rec = recordAdapterProbeResult('supabase', true, undefined, 'CONNECTED', { latencyMs, source: 'live_probe' });
+        const p = await persistAdapterVerification(req, rec, `Probe Supabase thành công (${latencyMs}ms).`);
+        res.json({ id: 'supabase', name: adapter.name, state: 'CONNECTED', probed: true, persisted: p.persisted, persistenceWarning: p.persisted ? undefined : p.error, latencyMs, lastVerifiedAt: probe.checkedAt, message: 'Đã xác minh kết nối Supabase PostgreSQL thành công.' });
         return;
       }
-      if (adapterId === 'gemini' || adapterId === 'openai' || adapterId === 'anthropic') {
+      if (adapterId === 'gemini') {
+        const probeResult = await probeGeminiLive({
+          timeoutMs: GEMINI_PROBE_TIMEOUT_MS,
+          baseUrl: geminiBaseUrl,
+        });
+        const rec = recordAdapterProbeResult('gemini', true, undefined, 'CONNECTED', {
+          latencyMs: probeResult.latencyMs,
+          model: probeResult.model,
+          availableFlashModels: probeResult.availableFlashModels,
+          source: 'live_probe',
+        });
+        const p = await persistAdapterVerification(
+          req,
+          rec,
+          `Probe Gemini thành công (model: ${probeResult.model}, ${probeResult.latencyMs}ms).`,
+        );
+        res.json({
+          id: 'gemini',
+          name: adapter.name,
+          state: 'CONNECTED',
+          probed: true,
+          persisted: p.persisted,
+          persistenceWarning: p.persisted ? undefined : p.error,
+          latencyMs: probeResult.latencyMs,
+          model: probeResult.model,
+          availableFlashModels: probeResult.availableFlashModels,
+          errorCode: null,
+          httpStatus: 200,
+          remediation: null,
+          lastVerifiedAt: rec.lastVerifiedAt,
+          message: `Đã xác minh Gemini (${probeResult.model}, ${probeResult.latencyMs}ms).`,
+        });
+        return;
+      }
+      if (adapterId === 'openai' || adapterId === 'anthropic') {
         const result = await runAiCompletion({
           provider: adapterId as AiProviderId,
           prompt: 'Reply strictly with OK',
-          timeoutMs: 12000,
+          timeoutMs: GEMINI_PROBE_TIMEOUT_MS,
           maxRetries: 0,
         });
+        const rec = recordAdapterProbeResult(adapterId, true, undefined, 'CONNECTED', {
+          latencyMs: result.latencyMs,
+          model: result.model,
+          source: 'live_probe',
+        });
+        const p = await persistAdapterVerification(req, rec, `Probe ${adapter.name} thành công (${result.model}, ${result.latencyMs}ms).`);
         res.json({
           id: adapterId,
           name: adapter.name,
           state: 'CONNECTED',
           probed: true,
+          persisted: p.persisted,
+          persistenceWarning: p.persisted ? undefined : p.error,
           latencyMs: result.latencyMs,
           model: result.model,
-          lastVerifiedAt: new Date().toISOString(),
+          lastVerifiedAt: rec.lastVerifiedAt,
           message: `Đã xác minh ${adapter.name} (${result.model}).`,
         });
         return;
@@ -5628,9 +6302,17 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
             ? process.env.POSTIZ_API_URL || ''
             : process.env.SOCIVI_API_BASE_URL || '';
         const { response } = await safePublicHttpsFetch(target, { timeoutMs: 5000, maxRedirects: 1 });
-        if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
-        recordAdapterProbeResult(adapterId, true);
-        res.json({ id: adapterId, name: adapter.name, state: 'CONNECTED', probed: true, latencyMs: Date.now() - start, lastVerifiedAt: new Date().toISOString(), message: `Đã xác minh endpoint HTTPS (${response.status}).` });
+        if (response.status >= 500) {
+          throw classifyHttpProviderError({
+            provider: adapter.name,
+            httpStatus: response.status,
+            bodyText: '',
+          });
+        }
+        const latencyMs = Date.now() - start;
+        const rec = recordAdapterProbeResult(adapterId, true, undefined, 'CONNECTED', { latencyMs, source: 'live_probe' });
+        const p = await persistAdapterVerification(req, rec, `Probe ${adapter.name} HTTP ${response.status} (${latencyMs}ms).`);
+        res.json({ id: adapterId, name: adapter.name, state: 'CONNECTED', probed: true, persisted: p.persisted, persistenceWarning: p.persisted ? undefined : p.error, latencyMs, lastVerifiedAt: rec.lastVerifiedAt, message: `Đã xác minh endpoint HTTPS (${response.status}).` });
         return;
       }
       res.json({
@@ -5638,18 +6320,47 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
         name: adapter.name,
         state: 'CONFIGURED',
         probed: false,
+        persisted: false,
         message: 'Đã phát hiện biến môi trường — dịch vụ này chưa hỗ trợ live probe tự động.',
       });
     } catch (err) {
-      const msg = redactSecrets(err instanceof Error ? err.message : 'Lỗi kết nối');
-      recordAdapterProbeResult(adapterId, false, msg);
+      const secret =
+        adapterId === 'gemini'
+          ? process.env.GEMINI_API_KEY
+          : adapterId === 'github'
+          ? process.env.GITHUB_TOKEN
+          : adapterId === 'vercel'
+          ? process.env.VERCEL_TOKEN
+          : undefined;
+      const gwErr = normalizeGatewayError(err, adapter.name, secret);
+      const latencyMs = Date.now() - start;
+      const rec = recordAdapterProbeResult(adapterId, false, gwErr.message, 'ERROR', {
+        latencyMs,
+        errorCode: gwErr.code,
+        httpStatus: gwErr.httpStatus,
+        remediation: gwErr.remediation,
+        availableFlashModels: gwErr.availableFlashModels,
+        source: 'live_probe',
+      });
+      const p = await persistAdapterVerification(
+        req,
+        rec,
+        `Probe ${adapter.name} thất bại [${gwErr.code}]: ${gwErr.message}`,
+      );
       res.status(200).json({
         id: adapter.id,
         name: adapter.name,
         state: 'ERROR',
         probed: true,
-        latencyMs: Date.now() - start,
-        message: `Xác minh thất bại: ${msg}`,
+        persisted: p.persisted,
+        persistenceWarning: p.persisted ? undefined : p.error,
+        latencyMs,
+        errorCode: gwErr.code,
+        httpStatus: gwErr.httpStatus,
+        remediation: gwErr.remediation,
+        availableFlashModels: gwErr.availableFlashModels,
+        lastVerifiedAt: rec.lastVerifiedAt,
+        message: gwErr.message,
       });
     }
   });
@@ -5658,6 +6369,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter }) {
   app.get('/api/smp05/env-checklist', (_req: Request, res: Response) => {
     const definitions: Array<{ key: string; service: string; requiredIn: Array<'development' | 'preview' | 'production'>; note: string }> = [
       { key: 'GEMINI_API_KEY', service: 'gemini', requiredIn: ['development', 'preview', 'production'], note: 'Máy chủ AI Factory & One Command' },
+      { key: 'GEMINI_MODEL', service: 'gemini', requiredIn: [], note: 'Tùy chọn: để trống để tự chọn model Flash miễn phí khả dụng qua API chính thức' },
       { key: 'OPENAI_API_KEY', service: 'openai', requiredIn: ['preview', 'production'], note: 'Tùy chọn adapter OpenAI' },
       { key: 'ANTHROPIC_API_KEY', service: 'anthropic', requiredIn: ['preview', 'production'], note: 'Tùy chọn adapter Anthropic' },
       { key: 'SUPABASE_URL', service: 'supabase', requiredIn: ['preview', 'production'], note: 'PostgreSQL + RLS + JWT' },

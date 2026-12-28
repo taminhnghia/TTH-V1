@@ -94,7 +94,7 @@ export const AiOperationsView: React.FC<AiOperationsViewProps> = ({
         <div className="text-xs font-mono text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
           <ShieldCheck className="w-4 h-4 text-emerald-600" />
           {geminiConfigured
-            ? tr(lang, 'Máy chủ AI: Sẵn sàng (gemini-helium)', 'Server AI: Ready (gemini-helium)')
+            ? tr(lang, 'Máy chủ AI: Đã cấu hình (Auto Flash)', 'Server AI: Configured (Auto Flash)')
             : tr(lang, 'Máy chủ AI: Chờ cấu hình key', 'Server AI: Key required')}
         </div>
       </div>

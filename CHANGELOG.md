@@ -1,5 +1,42 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.3.0 (2026-12-28) — Production AI Software Factory & One Command 2.0
+
+### One Command 2.0 & Live Context Engine (`contextEngine.ts`, `server.ts`, `src/components/FactoryView.tsx`)
+- Upgraded One Command into 6 explicit business modes: `new_project`, `upgrade_project`, `audit_project`, `fix_project`, `golive_project`, `operate_project` with automatic intent classification (`POST /api/factory/one-command/preview-intent`) and an existing 44-project picker.
+- Added `contextEngine.ts` Live Context Engine aggregating normalized, secret-scrubbed metadata (env names only) from Project 360, GitHub, Vercel, Supabase, and Gemini with explicit `VERIFIED | INFERRED | UNKNOWN` confidence tags, compact `<1400`-char prompt block, and 60s TTL cache (`GET /api/factory/context/:projectId`).
+- Added canonical non-overlapping pipeline assignment (`FACTORY_PIPELINE_STAGES`) mapping all **18 AI agents** across One Command 2.0 → Context → Blueprint/GATE 01 → SMP/GATE 02 → AI Studio Handoff → Verification → QA/GATE 03 → Readiness/GATE 04 → GoLive → Operations.
+- Added anti-duplicate Project 360 safeguards on `POST /api/factory/blueprints/:id/promote`: non-new modes attach cleanly to the existing Project 360 without creating duplicates or overwriting Owner-confirmed fields (`200 { attachedExisting: true }`); matching `new_project` blueprints return `409 POTENTIAL_DUPLICATE_PROJECT` (using exact code/title or `>= 0.75` Jaccard token similarity to avoid brand-prefix false positives) unless explicitly overridden.
+
+### AI Performance Engine & Durable Progress Persistence
+- Added 5-minute hashed-key `MODEL_DISCOVERY_CACHE` in `aiGateway.ts` (bypassed on live probes, evicted automatically on HTTP 404), plus `maxOutputTokens: 2048` and `temperature: 0.25` controls.
+- Released global `mutationMutex` during Gemini network calls (`isExternalNonStoreMutation`) and persisted durable step-by-step `OneCommandRun` state (`store.oneCommandRuns`, capped at 80) before and after AI execution so progress survives page reloads and serverless restarts (`GET /api/factory/one-command/runs`, `GET /api/factory/one-command/runs/:id`).
+- Added finite client-side `AbortController` timeout (`35s`), duplicate in-flight run guard (`409 DUPLICATE_RUN_IN_PROGRESS`), elapsed timer, `sessionStorage` reload recovery, and honest error + remediation panel in `FactoryView.tsx`.
+- Fixed `ApiError.data` access in `FactoryView.tsx` and aligned `DeploymentRecord`/`DomainRecord` field names (`deploymentUrl`, `status`, `domain`) in `contextEngine.ts`.
+
+### Preserved Baseline & Tests
+- Preserved 100% of Vercel Adapter Fix commit `3bf65ff` (`buildVercelScopedUrl`, `fetchVercelTeamProjects`, `VERCEL_TEAM_ID`, `VERCEL_TEAM_SLUG`, `/api/portfolio/vercel/discover`, `/v9/projects/tth-v1`), Gemini Gateway V3.2.3, 44 projects, 18 AI agents, 17 services, 15 integrations, Auth, and RLS.
+- Expanded `tests/reliability.test.mjs` with V3.3.0 unit and HTTP integration tests (**15/15 PASS**); `npm test` (**16/16 PASS**); `tsc --noEmit` (0 errors); `vite build` PASS.
+
+## V3.2.3 (2026-12-28) — Gemini Gateway & Production Hotfix
+
+### Gemini Gateway Rebuild (`aiGateway.ts` & `server.ts`)
+- Eliminated all runtime hardcoding of `gemini-helium` across `aiGateway.ts`, `server.ts`, `src/seedData.ts`, `AiOperationsView.tsx`, and `FactoryView.tsx`.
+- Added optional `GEMINI_MODEL` environment override; when unset, dynamically discovers compatible models via official `GET https://generativelanguage.googleapis.com/v1beta/models?pageSize=100` (sending `GEMINI_API_KEY` strictly via `x-goog-api-key` header, never in the URL).
+- Automatically excludes deprecated (`gemini-1.5-*`, `gemini-2.0-*`, `gemini-pro`), non-text (`-image`, `-tts`, `-audio`, `-live`, `-omni`, `-embed`, etc.), and paid-only (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-argon`, `nano-banana`) models, prioritizing verified live free-tier compatible Flash models (`gemini-3.5-flash-lite` → `gemini-flash-lite-latest` → `gemini-3.5-flash` → ...; avoiding `gemini-2.5-flash*` 404s and `gemini-helium` 503s).
+- Switched Gemini calls (probe + AI Operations + One Command + Blueprint JSON + Super Mega Prompt + Portfolio Audit) to official `generateContent` REST API with real `AbortController` deadline cancellation (**12s max, zero retry** on probe), real `usageMetadata` token counts, and strict non-empty validation (empty candidates / whitespace / invalid JSON NEVER report `CONNECTED`).
+- Classified HTTP/network failures into `NOT_CONFIGURED`, `AUTH_401` (including Gemini `400 API_KEY_INVALID`), `FORBIDDEN_403`, `MODEL_NOT_FOUND_404`, `QUOTA_429`, `UPSTREAM_5XX`, `TIMEOUT`, `EMPTY_RESPONSE`, `INVALID_RESPONSE`, `BAD_REQUEST_400`, and `NETWORK_ERROR` with Vietnamese messages + actionable remediation and exact key scrubbing.
+- Added `signal: AbortSignal.timeout(10_000)` to GitHub Discovery and Vercel Discovery fetches, and switched GitHub/Vercel probe error handling to `classifyHttpProviderError()`.
+
+### Durable Serverless Probe Persistence & UI Hardening
+- Added optional backwards-compatible `adapterVerifications?: Record<string, PersistedAdapterVerification>` on `HubStore` (no destructive SQL migration required).
+- Probe results (`CONNECTED` and `ERROR`, model, latency, errorCode, httpStatus, remediation, availableFlashModels) are persisted to the database via `mutationMutex` outside the 12s network probe lock — surviving Vercel cold starts and instance scaling.
+- Upgraded `probeAiProvider()` (`src/api.ts`) with a 15s client-side `AbortController` timeout and upgraded `AdaptersStatusPanel.tsx` with guaranteed `finally` unlock, unmount guard, Vietnamese cause + remediation box, dynamic model badge, available Flash model suggestions, DB persistence indicator, and safe retry.
+- Preserved `vercel.json`, `api/index.ts`, 44 projects, 18 AI agents, 17 services, 15 integrations, Supabase Auth/RLS, and all existing data.
+
+### Tests & Verification
+- Added V3.2.3 unit & HTTP integration tests in `tests/reliability.test.mjs` (`10/10` PASS) covering dynamic model ranking, `GEMINI_MODEL`, `401`/`400 API_KEY_INVALID`, `403`, `404`, `429`, `503`, `TIMEOUT` (0 retries), empty/invalid response, key redaction, cross-cold-start DB persistence, One Command, and Super Mega Prompt.
+
 ## V3.2.2 (2026-12-27) — Production Hotfix (Playwright E2E, Code Splitting, WebP Optimization & Activation Audit)
 
 ### Playwright E2E & Navigation Hardening (CI run `52116022721`)

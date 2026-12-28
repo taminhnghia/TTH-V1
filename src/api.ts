@@ -18,6 +18,8 @@ export interface RuntimeMetadata {
   externalMutationsDisabled?: boolean;
   schemaVersion?: string;
   geminiConfigured: boolean;
+  geminiModelLabel?: string;
+  geminiModelOverride?: boolean;
   openaiConfigured?: boolean;
   anthropicConfigured?: boolean;
   openaiCompatConfigured?: boolean;
@@ -65,6 +67,12 @@ export interface ExternalAdapterStatus {
   permissionStatus: 'verified' | 'unverified' | 'missing' | 'manual_only';
   lastVerifiedAt: string | null;
   lastError: string | null;
+  errorCode?: string | null;
+  httpStatus?: number | null;
+  remediation?: string | null;
+  model?: string | null;
+  availableFlashModels?: string[];
+  latencyMs?: number | null;
   capabilities: string[];
   costConstraint: string;
   setupInstructions: string;
@@ -84,8 +92,14 @@ export interface ProbeProviderResponse {
   name: string;
   state: AdapterStatus;
   probed: boolean;
+  persisted?: boolean;
+  persistenceWarning?: string;
   latencyMs?: number;
   model?: string;
+  availableFlashModels?: string[];
+  errorCode?: string | null;
+  httpStatus?: number | null;
+  remediation?: string | null;
   lastVerifiedAt?: string | null;
   message: string;
 }
@@ -251,13 +265,137 @@ export function fetchAdaptersStatus(): Promise<AdaptersStatusResponse> {
   return apiRequest<AdaptersStatusResponse>('/api/adapters/status');
 }
 
-export function probeAiProvider(providerId: string): Promise<ProbeProviderResponse> {
-  return apiRequest<ProbeProviderResponse>(
-    `/api/adapters/${encodeURIComponent(providerId)}/probe`,
-    { method: 'POST' }
-  );
+export const CLIENT_PROBE_TIMEOUT_MS = 15_000;
+
+export async function probeAiProvider(
+  providerId: string,
+  options?: { timeoutMs?: number }
+): Promise<ProbeProviderResponse> {
+  const timeoutMs = Math.min(20_000, Math.max(1_000, options?.timeoutMs ?? CLIENT_PROBE_TIMEOUT_MS));
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await apiRequest<ProbeProviderResponse>(
+      `/api/adapters/${encodeURIComponent(providerId)}/probe`,
+      { method: 'POST', signal: controller.signal }
+    );
+  } catch (err) {
+    if (timedOut || (err instanceof Error && err.name === 'AbortError')) {
+      throw new ApiError(
+        `Yêu cầu kiểm tra ${providerId} quá thời gian chờ (${Math.round(timeoutMs / 1000)}s) và đã tự hủy phía trình duyệt.`,
+        504,
+        'TIMEOUT',
+        {
+          remediation: 'Kiểm tra mạng hoặc độ trễ máy chủ rồi nhấn Thử lại.',
+        }
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function fetchTestingMatrix(): Promise<TestingMatrixResponse> {
   return apiRequest<TestingMatrixResponse>('/api/testing/matrix');
+}
+
+export const CLIENT_ONE_COMMAND_TIMEOUT_MS = 35_000;
+
+export interface OneCommandPreviewResponse {
+  intent: {
+    mode: string;
+    intentSource: 'explicit' | 'auto_detected';
+    matchedProjectId: string | null;
+    matchedProjectCode: string | null;
+    confidence: 'high' | 'medium' | 'low';
+    reasonVi: string;
+  };
+  modeDef: {
+    id: string;
+    labelVi: string;
+    labelEn: string;
+    descriptionVi: string;
+    requiresExistingProject: boolean;
+    allowsNewProject360: boolean;
+    primaryAgents: string[];
+  };
+  context: {
+    generatedAt: string;
+    scope: 'project' | 'ecosystem';
+    projectId: string | null;
+    projectCode: string | null;
+    projectName: string | null;
+    cacheHit: boolean;
+    summaryLine: string;
+    counts: { verified: number; inferred: number; unknown: number };
+    facts: Array<{ source: string; label: string; value: string; confidence: 'VERIFIED' | 'INFERRED' | 'UNKNOWN' }>;
+  };
+}
+
+export function previewOneCommandIntent(payload: {
+  requestText: string;
+  mode?: string | null;
+  targetProjectId?: string | null;
+}): Promise<OneCommandPreviewResponse> {
+  return apiRequest<OneCommandPreviewResponse>('/api/factory/one-command/preview-intent', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchFactoryProjectContext(projectId: string | null, refresh = false) {
+  const id = projectId ? encodeURIComponent(projectId) : 'ecosystem';
+  return apiRequest<{
+    context: OneCommandPreviewResponse['context'];
+    modes: OneCommandPreviewResponse['modeDef'][];
+    pipelineStages: Array<{ stage: string; labelVi: string; agentIds: string[]; gate?: string }>;
+  }>(`/api/factory/context/${id}${refresh ? '?refresh=1' : ''}`);
+}
+
+export async function runOneCommandV2(
+  payload: { requestText: string; mode?: string | null; targetProjectId?: string | null },
+  options?: { timeoutMs?: number }
+): Promise<{
+  blueprint: Record<string, unknown>;
+  gate: Record<string, unknown>;
+  run: import('./types.ts').OneCommandRun;
+  projectContext: OneCommandPreviewResponse['context'];
+  mode: string;
+  modelUsed: string;
+  usageTokens: number | null;
+  elapsedMs: number;
+}> {
+  const timeoutMs = Math.min(45_000, Math.max(5_000, options?.timeoutMs ?? CLIENT_ONE_COMMAND_TIMEOUT_MS));
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await apiRequest('/api/factory/one-command', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut || (err instanceof Error && err.name === 'AbortError')) {
+      throw new ApiError(
+        `Yêu cầu One Command quá thời gian chờ (${Math.round(timeoutMs / 1000)}s) và đã tự hủy phía trình duyệt.`,
+        504,
+        'TIMEOUT',
+        { remediation: 'Kiểm tra lịch sử chạy để xem tác vụ đã lưu hoặc thử lại với yêu cầu ngắn gọn hơn.' }
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }

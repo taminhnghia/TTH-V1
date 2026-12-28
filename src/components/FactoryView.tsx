@@ -24,10 +24,51 @@ import {
   ResponsiveContainer,
   CartesianGrid,
 } from 'recharts';
-import type { HubStore, Lang, ModuleId, RoleId } from '../types.ts';
+import {
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
+  Clock,
+  GitBranch,
+  Database,
+  Globe,
+  Link2,
+} from 'lucide-react';
+import type { HubStore, Lang, ModuleId, OneCommandMode, OneCommandRun, RoleId } from '../types.ts';
 import { formatDateTime, tr } from '../i18n.ts';
-import { apiRequest } from '../api.ts';
+import {
+  ApiError,
+  apiRequest,
+  fetchFactoryProjectContext,
+  runOneCommandV2,
+  type OneCommandPreviewResponse,
+} from '../api.ts';
 import { AutomatedFixEnginePanel, PromptDiffPanel } from './Smp05Workbench.tsx';
+
+const ONE_CMD_MODES: Array<{
+  id: OneCommandMode;
+  labelVi: string;
+  labelEn: string;
+  requiresProject: boolean;
+}> = [
+  { id: 'new_project', labelVi: 'Tạo dự án mới', labelEn: 'NEW PROJECT', requiresProject: false },
+  { id: 'upgrade_project', labelVi: 'Nâng cấp', labelEn: 'UPGRADE', requiresProject: true },
+  { id: 'audit_project', labelVi: 'Kiểm toán', labelEn: 'AUDIT', requiresProject: true },
+  { id: 'fix_project', labelVi: 'Sửa lỗi', labelEn: 'FIX', requiresProject: true },
+  { id: 'golive_project', labelVi: 'GoLive', labelEn: 'GOLIVE', requiresProject: true },
+  { id: 'operate_project', labelVi: 'Vận hành', labelEn: 'OPERATE', requiresProject: true },
+];
+
+const PIPELINE_STEPS_VI: Array<{ label: string; gate?: string; agents: string }> = [
+  { label: 'One Command 2.0', agents: 'Project Director' },
+  { label: 'Live Context', agents: 'Research · Service Config' },
+  { label: 'Blueprint', gate: 'GATE 01', agents: 'BA · Architect · UI/UX · DB' },
+  { label: 'Super Mega Prompt', gate: 'GATE 02', agents: 'Prompt Engineer' },
+  { label: 'AI Studio Handoff', agents: 'Coding Coordinator' },
+  { label: 'GitHub & QA', gate: 'GATE 03', agents: 'Code Review · QA · Security' },
+  { label: 'Readiness & GoLive', gate: 'GATE 04', agents: 'Compliance · Release · DevOps' },
+  { label: 'Operations', agents: 'Monitoring · Cost · Docs' },
+];
 
 interface FactoryViewProps {
   store: HubStore;
@@ -64,6 +105,21 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
   });
   const [runningOneCmd, setRunningOneCmd] = useState(false);
   const [promotingId, setPromotingId] = useState<string | null>(null);
+  const [selectedMode, setSelectedMode] = useState<OneCommandMode | 'auto'>('auto');
+  const [targetProjectId, setTargetProjectId] = useState<string>('');
+  const [liveCtx, setLiveCtx] = useState<OneCommandPreviewResponse['context'] | null>(null);
+  const [loadingCtx, setLoadingCtx] = useState(false);
+  const [activeRun, setActiveRun] = useState<OneCommandRun | null>(() => {
+    try {
+      const savedId = sessionStorage.getItem('tim-onecmd-active-run');
+      if (!savedId) return null;
+      return (store.oneCommandRuns || []).find((r) => r.id === savedId) || null;
+    } catch {
+      return null;
+    }
+  });
+  const [oneCmdError, setOneCmdError] = useState<{ message: string; code?: string; remediation?: string } | null>(null);
+  const [runElapsedSec, setRunElapsedSec] = useState(0);
 
   // Prompt Engine state
   const [promptProjectId, setPromptProjectId] = useState<string>(store.projects.find((p) => !p.isDeleted)?.id || '');
@@ -95,39 +151,127 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
     [store.costBudgets]
   );
 
+  // Live timer while One Command is executing (cleared automatically on finish/unmount)
+  React.useEffect(() => {
+    if (!runningOneCmd) return;
+    setRunElapsedSec(0);
+    const id = setInterval(() => setRunElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [runningOneCmd]);
+
+  // Keep activeRun synchronized after store reload/recovery
+  React.useEffect(() => {
+    if (!activeRun && store.oneCommandRuns?.length) {
+      try {
+        const savedId = sessionStorage.getItem('tim-onecmd-active-run');
+        if (savedId) {
+          const match = store.oneCommandRuns.find((r) => r.id === savedId);
+          if (match) setActiveRun(match);
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return;
+    }
+    if (activeRun) {
+      const latest = (store.oneCommandRuns || []).find((r) => r.id === activeRun.id);
+      if (latest && latest.updatedAt !== activeRun.updatedAt) {
+        setActiveRun(latest);
+      }
+    }
+  }, [store.oneCommandRuns, activeRun]);
+
+  // Load zero-token normalized Live Context when target project changes
+  const refreshLiveContext = async (projId: string, forceRefresh = false) => {
+    setLoadingCtx(true);
+    try {
+      const res = await fetchFactoryProjectContext(projId || null, forceRefresh);
+      setLiveCtx(res.context);
+    } catch {
+      setLiveCtx(null);
+    } finally {
+      setLoadingCtx(false);
+    }
+  };
+
+  React.useEffect(() => {
+    if (tab === 'one_command') {
+      void refreshLiveContext(targetProjectId, false);
+    }
+  }, [tab, targetProjectId]);
+
   const handleOneCommand = async (e: React.FormEvent) => {
     e.preventDefault();
     if (ideaText.trim().length < 10) {
-      onNotify(tr(lang, 'Vui lòng mô tả ý tưởng tối thiểu 10 ký tự.', 'Please describe your idea (min 10 chars).'), 'error');
+      onNotify(tr(lang, 'Vui lòng mô tả ý tưởng hoặc yêu cầu tối thiểu 10 ký tự.', 'Please describe your request (min 10 chars).'), 'error');
+      return;
+    }
+    const modeDef = ONE_CMD_MODES.find((m) => m.id === selectedMode);
+    if (modeDef?.requiresProject && !targetProjectId) {
+      onNotify(tr(lang, 'Vui lòng chọn dự án hiện hữu để tránh tạo trùng Project 360.', 'Please select an existing project to avoid creating a duplicate.'), 'error');
       return;
     }
     setRunningOneCmd(true);
+    setOneCmdError(null);
     try {
-      await apiRequest('/api/factory/one-command', {
-        method: 'POST',
-        body: JSON.stringify({ requestText: ideaText.trim() }),
+      const res = await runOneCommandV2({
+        requestText: ideaText.trim(),
+        mode: selectedMode === 'auto' ? null : selectedMode,
+        targetProjectId: targetProjectId || null,
       });
+      setActiveRun(res.run);
+      setLiveCtx(res.projectContext);
+      try {
+        sessionStorage.setItem('tim-onecmd-active-run', res.run.id);
+      } catch {
+        // ignore
+      }
       setIdeaText('');
       await onRefresh();
-      onNotify(tr(lang, 'Đã phân tích One Command bằng Gemini và tạo cổng GATE 01.', 'Blueprint created via Gemini and queued at GATE 01.'));
+      onNotify(
+        tr(
+          lang,
+          `Hoàn tất One Command 2.0 (${res.modelUsed}, ${(res.elapsedMs / 1000).toFixed(1)}s) và đã chuyển GATE 01.`,
+          `Completed One Command 2.0 (${res.modelUsed}, ${(res.elapsedMs / 1000).toFixed(1)}s) and queued GATE 01.`
+        )
+      );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'One Command failed', 'error');
+      const msg = err instanceof Error ? err.message : 'One Command thất bại.';
+      const apiErr = err instanceof ApiError ? err : null;
+      const runFromErr = (apiErr?.data as { run?: OneCommandRun } | undefined)?.run;
+      if (runFromErr) {
+        setActiveRun(runFromErr);
+        try {
+          sessionStorage.setItem('tim-onecmd-active-run', runFromErr.id);
+        } catch {
+          // ignore
+        }
+      }
+      setOneCmdError({
+        message: msg,
+        code: (apiErr?.data as { errorCode?: string } | undefined)?.errorCode || apiErr?.code,
+        remediation: (apiErr?.data as { remediation?: string } | undefined)?.remediation,
+      });
+      onNotify(msg, 'error');
+      await onRefresh().catch(() => {});
     } finally {
       setRunningOneCmd(false);
     }
   };
 
-  const handlePromote = async (bpId: string) => {
+  const handlePromote = async (bpId: string, isAttachExisting = false) => {
     setPromotingId(bpId);
     try {
       await apiRequest(`/api/factory/blueprints/${bpId}/promote`, { method: 'POST' });
       await onRefresh();
       onNotify(
-        tr(
-          lang,
-          'Đã tạo Project 360, bản nháp SMP01 và Durable Workflow dừng chờ Owner duyệt GATE 01.',
-          'Created Project 360, draft SMP01, and workflow paused at GATE 01 awaiting Owner approval.'
-        )
+        isAttachExisting
+          ? tr(lang, 'Đã gắn Blueprint vào dự án hiện hữu (không tạo trùng Project 360).', 'Attached Blueprint to existing Project 360 without duplicating.')
+          : tr(
+              lang,
+              'Đã tạo Project 360, bản nháp SMP01 và Durable Workflow dừng chờ Owner duyệt GATE 01.',
+              'Created Project 360, draft SMP01, and workflow paused at GATE 01 awaiting Owner approval.'
+            )
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Promote failed', 'error');
@@ -268,13 +412,13 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            {tr(lang, 'AI Software Factory · SMP05 (V3.1.0)', 'AI Software Factory · SMP05 (V3.1.0)')}
+            {tr(lang, 'AI Software Factory · V3.3.0', 'AI Software Factory · V3.3.0')}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {tr(
               lang,
-              'Từ một yêu cầu ngôn ngữ tự nhiên đến kế hoạch dự án, đội ngũ 16 Agent, Prompt Engine có phiên bản và vòng lặp có trần chi phí · Gemini Server: ',
-              'From one natural-language command to blueprint, 16 agents, versioned prompts, and bounded iteration · Gemini Server: '
+              `One Command 2.0 (6 chế độ), Live Context thật từ GitHub/Vercel/Supabase/Gemini, ${store.factoryAgents.length} AI Agent phân công rõ ràng · Gemini: `,
+              `One Command 2.0 (6 modes), Live Context from GitHub/Vercel/Supabase/Gemini, ${store.factoryAgents.length} AI Agents · Gemini: `
             )}
             <span className={geminiConfigured ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-400 font-medium'}>
               {geminiConfigured ? tr(lang, 'Sẵn sàng (Live)', 'Configured (Live)') : tr(lang, 'Chưa cấu hình', 'Not configured')}
@@ -312,44 +456,149 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
         })}
       </div>
 
-      {/* TAB 1: ONE COMMAND */}
+      {/* TAB 1: ONE COMMAND 2.0 */}
       {tab === 'one_command' && (
-        <div className="space-y-5">
-          <form onSubmit={handleOneCommand} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-            <div className="flex items-start justify-between gap-4">
+        <div className="space-y-4">
+          <form onSubmit={handleOneCommand} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {tr(lang, 'Khởi tạo dự án bằng một lệnh (Live Gemini API)', 'One Command Project Creation (Live Gemini API)')}
+                  {tr(lang, 'One Command 2.0 · Live Context Engine', 'One Command 2.0 · Live Context Engine')}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {tr(
                     lang,
-                    'Nhập ý tưởng bằng tiếng Việt hoặc tiếng Anh. AI phân tích 14 hạng mục chiến lược, kiến trúc, chi phí và tự đưa vào cổng GATE 01 chờ duyệt.',
-                    'Describe your idea in VI or EN. AI analyzes market, customers, competitors, architecture, costs, and risks, then queues GATE 01.'
+                    'Tự nhận diện 6 chế độ nghiệp vụ, nạp bằng chứng VERIFIED/INFERRED/UNKNOWN và chống tạo trùng Project 360.',
+                    'Auto-detects 6 modes, attaches VERIFIED/INFERRED/UNKNOWN context, and prevents duplicate Project 360 records.'
                   )}
                 </p>
               </div>
               <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 shrink-0">
-                gemini-helium · Live
+                Gemini Flash · Live · Timeout 30s
               </span>
             </div>
+
+            {/* Mode selector */}
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedMode('auto')}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                  selectedMode === 'auto'
+                    ? 'border-[#0B1E3B] bg-[#0B1E3B] text-white dark:border-blue-500 dark:bg-blue-600'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                {tr(lang, 'Tự nhận diện', 'Auto-detect')}
+              </button>
+              {ONE_CMD_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSelectedMode(m.id)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                    selectedMode === m.id
+                      ? 'border-[#0B1E3B] bg-[#0B1E3B] text-white dark:border-blue-500 dark:bg-blue-600'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {lang === 'vi' ? m.labelVi : m.labelEn}
+                </button>
+              ))}
+            </div>
+
+            {/* Existing project picker + Live Context badge */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  {tr(lang, `Liên kết dự án hiện hữu (${activeProjects.length} dự án)`, `Target existing project (${activeProjects.length})`)}
+                </label>
+                <select
+                  value={targetProjectId}
+                  onChange={(e) => setTargetProjectId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                >
+                  <option value="">{tr(lang, '— Toàn hệ sinh thái / Khởi tạo mới —', '— Ecosystem / New Project —')}</option>
+                  {activeProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.name} ({p.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Link2 className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
+                    {tr(lang, 'Live Context Snapshot', 'Live Context Snapshot')}
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {loadingCtx
+                      ? tr(lang, 'Đang tải context…', 'Loading context…')
+                      : liveCtx
+                      ? `${liveCtx.summaryLine}${liveCtx.cacheHit ? ' · cache' : ''}`
+                      : tr(lang, 'Sẵn sàng nạp khi gửi lệnh', 'Ready on submit')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshLiveContext(targetProjectId, true)}
+                  disabled={loadingCtx}
+                  className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingCtx ? 'animate-spin' : ''}`} />
+                  {tr(lang, 'Làm mới', 'Refresh')}
+                </button>
+              </div>
+            </div>
+
+            {liveCtx && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                {(['github', 'vercel', 'supabase', 'gemini'] as const).map((src) => {
+                  const fact = liveCtx.facts.find((f) => f.source === src);
+                  if (!fact) return null;
+                  const Icon = src === 'github' ? GitBranch : src === 'vercel' ? Globe : src === 'supabase' ? Database : Sparkles;
+                  const tone =
+                    fact.confidence === 'VERIFIED'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : fact.confidence === 'INFERRED'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-slate-500 dark:text-slate-400';
+                  return (
+                    <div key={src} className="rounded-lg border border-slate-200/80 dark:border-slate-800 px-2.5 py-2 bg-slate-50/40 dark:bg-slate-950/50">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold uppercase text-slate-700 dark:text-slate-200 inline-flex items-center gap-1">
+                          <Icon className="w-3 h-3" /> {src}
+                        </span>
+                        <span className={`font-mono text-[10px] font-medium ${tone}`}>{fact.confidence}</span>
+                      </div>
+                      <p className="text-slate-500 dark:text-slate-400 truncate mt-1" title={fact.value}>
+                        {fact.value}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             <textarea
               value={ideaText}
               onChange={(e) => setIdeaText(e.target.value)}
               rows={3}
               placeholder={tr(
                 lang,
-                'Ví dụ: Xây dựng nền tảng đặt lịch khám nha khoa thông minh cho chuỗi phòng khám DENHUB có nhắc lịch Zalo/Email và quản lý hồ sơ khách hàng...',
-                'Example: Build a smart booking and loyalty platform for dental clinics with email reminders and staff scheduling...'
+                'Ví dụ: Nâng cấp TIM001 tối ưu tốc độ One Command, kiểm toán bảo mật RLS hoặc khởi tạo dự án mới…',
+                'Example: Upgrade TIM001 to optimize One Command latency, audit RLS, or propose a new project…'
               )}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/30"
             />
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {tr(
                   lang,
-                  'Không nhập mật khẩu, OTP hoặc API key vào ô này. Mọi thay đổi Production đều bị khóa trước GATE 04.',
-                  'Never enter passwords, OTPs, or API keys. Production remains locked until GATE 04.'
+                  'Không nhập mật khẩu, OTP hoặc API key. Secret không bao giờ được gửi vào AI.',
+                  'Never enter passwords, OTPs, or API keys. Secrets are never sent to AI.'
                 )}
               </p>
               <button
@@ -358,81 +607,191 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
                 className="inline-flex items-center gap-2 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
               >
                 {runningOneCmd ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                {tr(lang, 'Phân tích & Tạo Blueprint', 'Analyze & Create Blueprint')}
+                {runningOneCmd
+                  ? tr(lang, `Đang xử lý… (${runElapsedSec}s)`, `Processing… (${runElapsedSec}s)`)
+                  : tr(lang, 'Phân tích & Chạy One Command', 'Analyze & Run One Command')}
               </button>
             </div>
           </form>
 
-          <div className="space-y-4">
-            {store.factoryBlueprints.map((bp) => (
-              <div key={bp.id} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                      {bp.code} · {bp.modelUsed} · {formatDateTime(bp.createdAt, lang)} ·{' '}
-                      <span className={bp.status === 'promoted' ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-400 font-medium'}>
-                        {bp.status === 'promoted'
-                          ? tr(lang, 'Đã chuyển thành Project 360', 'Promoted to Project 360')
-                          : tr(lang, 'Chờ duyệt GATE 01', 'Awaiting GATE 01')}
-                      </span>
-                    </p>
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-white mt-1">{bp.title}</h3>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">{bp.summary}</p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {!bp.linkedProjectId ? (
-                      <button
-                        onClick={() => handlePromote(bp.id)}
-                        disabled={promotingId === bp.id || role === 'viewer'}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                      >
-                        {promotingId === bp.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowRight className="w-3.5 h-3.5" />}
-                        {tr(lang, 'Duyệt & Tạo Project 360', 'Approve & Create Project')}
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => onNavigate('projects')}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        {tr(lang, 'Mở Project 360', 'Open Project 360')}
-                      </button>
-                    )}
-                  </div>
-                </div>
+          {/* Honest error panel */}
+          {oneCmdError && (
+            <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 p-3.5 text-xs space-y-1">
+              <p className="font-semibold text-rose-800 dark:text-rose-300 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {oneCmdError.code ? `[${oneCmdError.code}] ` : ''}{oneCmdError.message}
+              </p>
+              {oneCmdError.remediation && (
+                <p className="text-rose-700/90 dark:text-rose-300/80">{oneCmdError.remediation}</p>
+              )}
+            </div>
+          )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
-                  <div>
-                    <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Thị trường & Khách hàng', 'Market & Customers')}</p>
-                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.market} {bp.customers}</p>
+          {/* Durable Step-by-Step Progress Log (survives reload!) */}
+          {(activeRun || (store.oneCommandRuns && store.oneCommandRuns.length > 0)) && (() => {
+            const shownRun = activeRun || store.oneCommandRuns![0];
+            return (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs">
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {tr(lang, 'Tiến độ One Command gần nhất', 'Latest One Command Run')}
+                    </span>{' '}
+                    <span className="font-mono text-slate-500">
+                      ({shownRun.mode.toUpperCase()}{shownRun.targetProjectCode ? ` → ${shownRun.targetProjectCode}` : ''})
+                    </span>
                   </div>
-                  <div>
-                    <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Đối thủ & Định vị', 'Competitors & Positioning')}</p>
-                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.competitors} {bp.positioning}</p>
-                  </div>
-                  <div>
-                    <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Mô hình kinh doanh & Chi phí', 'Business Model & Est. Cost')}</p>
-                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {bp.businessModel} · <span className="font-mono font-semibold text-slate-900 dark:text-white">~${bp.estimatedCostUsd}/mo</span>
-                    </p>
-                  </div>
-                  <div>
-                    <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Kiến trúc nghiệp vụ & kỹ thuật', 'Business & Tech Architecture')}</p>
-                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.businessArch} — {bp.techArch}</p>
-                  </div>
-                  <div>
-                    <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Phạm vi tính năng & UI/UX', 'Feature Scope & UI/UX')}</p>
-                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.features.join(' · ')}. {bp.uiUxPlan}</p>
-                  </div>
-                  <div>
-                    <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Rủi ro & Tiêu chí nghiệm thu', 'Risks & Acceptance')}</p>
-                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.risks.join(' · ')} / {bp.acceptanceCriteria.join(' · ')}</p>
+                  <div className="flex items-center gap-3 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {shownRun.modelUsed && <span>{shownRun.modelUsed}</span>}
+                    {typeof shownRun.elapsedMs === 'number' && (
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" /> {(shownRun.elapsedMs / 1000).toFixed(1)}s
+                      </span>
+                    )}
+                    <span className={
+                      shownRun.status === 'awaiting_approval' || shownRun.status === 'completed'
+                        ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                        : shownRun.status === 'failed'
+                        ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                        : 'text-blue-700 dark:text-blue-400 font-semibold'
+                    }>
+                      {shownRun.status === 'awaiting_approval'
+                        ? tr(lang, 'CHỜ DUYỆT GATE 01', 'AWAITING GATE 01')
+                        : shownRun.status === 'failed'
+                        ? tr(lang, 'THẤT BẠI', 'FAILED')
+                        : shownRun.status === 'running'
+                        ? tr(lang, 'ĐANG CHẠY', 'RUNNING')
+                        : tr(lang, 'HOÀN TẤT', 'COMPLETED')}
+                    </span>
                   </div>
                 </div>
-                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  Stack: {bp.recommendedStack.join(', ')} · Services: {bp.recommendedServices.join(', ')} · Roadmap: {bp.roadmap.join(' → ')}
-                </p>
+                <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
+                  {shownRun.steps.map((st) => (
+                    <div
+                      key={st.id}
+                      className={`rounded-lg border p-2 text-[11px] ${
+                        st.status === 'completed'
+                          ? 'border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20'
+                          : st.status === 'failed'
+                          ? 'border-rose-200 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/20'
+                          : st.status === 'running'
+                          ? 'border-blue-200 dark:border-blue-900/50 bg-blue-50/40 dark:bg-blue-950/20'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 opacity-70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 font-medium text-slate-800 dark:text-slate-100">
+                        <span className="inline-flex items-center gap-1 truncate">
+                          {st.status === 'completed' ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                          ) : st.status === 'failed' ? (
+                            <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
+                          ) : st.status === 'running' ? (
+                            <Loader2 className="w-3 h-3 text-blue-600 animate-spin shrink-0" />
+                          ) : (
+                            <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+                          )}
+                          <span className="truncate">{st.label.split(' ')[0]} {st.label.split(' ')[1]}</span>
+                        </span>
+                        {typeof st.durationMs === 'number' && (
+                          <span className="font-mono text-[10px] text-slate-500 shrink-0">{st.durationMs}ms</span>
+                        )}
+                      </div>
+                      {st.detail && (
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2" title={st.detail}>
+                          {st.detail}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
-            ))}
+            );
+          })()}
+
+          <div className="space-y-4">
+            {store.factoryBlueprints.map((bp) => {
+              const isExistingMode = Boolean(bp.mode && bp.mode !== 'new_project');
+              return (
+                <div key={bp.id} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                        {bp.code}
+                        {bp.mode ? ` · ${bp.mode.toUpperCase()}` : ''} · {bp.modelUsed}
+                        {typeof bp.elapsedMs === 'number' ? ` · ${(bp.elapsedMs / 1000).toFixed(1)}s` : ''} · {formatDateTime(bp.createdAt, lang)} ·{' '}
+                        <span className={bp.status === 'promoted' ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-400 font-medium'}>
+                          {bp.status === 'promoted'
+                            ? isExistingMode
+                              ? tr(lang, 'Đã gắn Project 360 hiện hữu', 'Attached to existing Project 360')
+                              : tr(lang, 'Đã chuyển thành Project 360', 'Promoted to Project 360')
+                            : tr(lang, 'Chờ duyệt GATE 01', 'Awaiting GATE 01')}
+                        </span>
+                      </p>
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-white mt-1">{bp.title}</h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">{bp.summary}</p>
+                      {bp.contextSummary && (
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
+                          Context: {bp.contextSummary}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {bp.status !== 'promoted' ? (
+                        <button
+                          onClick={() => handlePromote(bp.id, isExistingMode)}
+                          disabled={promotingId === bp.id || role === 'viewer'}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        >
+                          {promotingId === bp.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowRight className="w-3.5 h-3.5" />}
+                          {isExistingMode
+                            ? tr(lang, 'Gắn vào Project 360 hiện hữu', 'Attach to Existing Project')
+                            : tr(lang, 'Duyệt & Tạo Project 360', 'Approve & Create Project')}
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => onNavigate('projects', bp.linkedProjectId || undefined)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          {tr(lang, 'Mở Project 360', 'Open Project 360')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+                    <div>
+                      <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Thị trường & Khách hàng', 'Market & Customers')}</p>
+                      <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.market} {bp.customers}</p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Đối thủ & Định vị', 'Competitors & Positioning')}</p>
+                      <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.competitors} {bp.positioning}</p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Mô hình kinh doanh & Chi phí', 'Business Model & Est. Cost')}</p>
+                      <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {bp.businessModel} · <span className="font-mono font-semibold text-slate-900 dark:text-white">~${bp.estimatedCostUsd}/mo</span>
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Kiến trúc nghiệp vụ & kỹ thuật', 'Business & Tech Architecture')}</p>
+                      <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.businessArch} — {bp.techArch}</p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Phạm vi tính năng & UI/UX', 'Feature Scope & UI/UX')}</p>
+                      <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.features.join(' · ')}. {bp.uiUxPlan}</p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-slate-900 dark:text-white mb-1">{tr(lang, 'Rủi ro & Tiêu chí nghiệm thu', 'Risks & Acceptance')}</p>
+                      <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{bp.risks.join(' · ')} / {bp.acceptanceCriteria.join(' · ')}</p>
+                    </div>
+                  </div>
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    Stack: {bp.recommendedStack.join(', ')} · Services: {bp.recommendedServices.join(', ')} · Roadmap: {bp.roadmap.join(' → ')}
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -458,6 +817,24 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
               <p className="mt-1 text-xs font-medium text-slate-700 dark:text-slate-300 leading-relaxed">
                 {tr(lang, 'Least-privilege · Không tự push Production · Chặn lộ bí mật', 'Least-privilege · No auto prod push · Zero secret access')}
               </p>
+            </div>
+          </div>
+
+          {/* Canonical 18-Agent Factory Pipeline Assignment */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
+            <p className="text-xs font-semibold text-slate-900 dark:text-white">
+              {tr(lang, 'Chuỗi điều phối AI Software Factory (không chồng lấn nhiệm vụ)', 'Canonical AI Software Factory Pipeline (zero overlap)')}
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+              {PIPELINE_STEPS_VI.map((ps, idx) => (
+                <div key={ps.label} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-2">
+                  <p className="text-[10px] font-mono text-slate-400">
+                    {idx + 1}{ps.gate ? ` · ${ps.gate}` : ''}
+                  </p>
+                  <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 leading-tight mt-0.5">{ps.label}</p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">{ps.agents}</p>
+                </div>
+              ))}
             </div>
           </div>
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   RefreshCw,
   PlugZap,
@@ -13,9 +13,13 @@ import {
   ChevronUp,
   ShieldCheck,
   Coins,
+  Database,
+  Lightbulb,
 } from 'lucide-react';
 import type { Lang } from '../types.ts';
 import {
+  ApiError,
+  CLIENT_PROBE_TIMEOUT_MS,
   fetchAdaptersStatus,
   probeAiProvider,
   type AdapterStatus,
@@ -26,6 +30,18 @@ import { formatDateTime, tr } from '../i18n.ts';
 interface AdaptersStatusPanelProps {
   lang: Lang;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
+}
+
+interface ProbeFeedback {
+  state: AdapterStatus;
+  message: string;
+  remediation?: string | null;
+  errorCode?: string | null;
+  httpStatus?: number | null;
+  model?: string | null;
+  latencyMs?: number;
+  persisted?: boolean;
+  persistenceWarning?: string;
 }
 
 export function getAdapterBadgeMeta(state: AdapterStatus, lang: Lang) {
@@ -81,19 +97,32 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
   const [probingId, setProbingId] = useState<string | null>(null);
   const [stateFilter, setStateFilter] = useState<'ALL' | AdapterStatus>('ALL');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [latencies, setLatencies] = useState<Record<string, { ms: number; model?: string }>>({});
+  const [feedbackById, setFeedbackById] = useState<Record<string, ProbeFeedback>>({});
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    if (!mountedRef.current) return;
     setLoading(true);
     try {
       const res = await fetchAdaptersStatus();
+      if (!mountedRef.current) return;
       setAdapters(res.adapters);
       setError(null);
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load adapter statuses');
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -122,25 +151,67 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
   );
 
   const handleProbe = async (adapter: ExternalAdapterStatus) => {
+    if (probingId !== null) return;
     setProbingId(adapter.id);
     try {
-      const res = await probeAiProvider(adapter.id);
-      if (typeof res.latencyMs === 'number') {
-        setLatencies((prev) => ({
+      const res = await probeAiProvider(adapter.id, { timeoutMs: CLIENT_PROBE_TIMEOUT_MS });
+      if (mountedRef.current) {
+        setFeedbackById((prev) => ({
           ...prev,
-          [adapter.id]: { ms: res.latencyMs as number, model: res.model },
+          [adapter.id]: {
+            state: res.state,
+            message: res.message,
+            remediation: res.remediation,
+            errorCode: res.errorCode,
+            httpStatus: res.httpStatus,
+            model: res.model,
+            latencyMs: res.latencyMs,
+            persisted: res.persisted,
+            persistenceWarning: res.persistenceWarning,
+          },
         }));
       }
       await load();
+      const persistNote =
+        res.persisted === true
+          ? tr(lang, ' · Đã lưu DB', ' · Saved to DB')
+          : res.persistenceWarning
+          ? tr(lang, ' · Chưa lưu được DB', ' · Not persisted')
+          : '';
       onNotify(
-        `${adapter.name}: ${res.state}${typeof res.latencyMs === 'number' ? ` (${res.latencyMs}ms)` : ''} — ${res.message}`,
+        `${adapter.name}: ${res.state}${typeof res.latencyMs === 'number' ? ` (${res.latencyMs}ms)` : ''}${persistNote} — ${res.message}`,
         res.state === 'ERROR' ? 'error' : 'info'
       );
     } catch (err) {
+      const isApiErr = err instanceof ApiError;
+      const errMsg = err instanceof Error ? err.message : tr(lang, 'Kiểm tra kết nối thất bại.', 'Probe failed.');
+      const remediation =
+        isApiErr && typeof err.data?.remediation === 'string'
+          ? err.data.remediation
+          : tr(
+              lang,
+              'Kiểm tra kết nối mạng, biến môi trường máy chủ rồi nhấn Thử lại.',
+              'Check network connectivity and server env vars, then retry.'
+            );
+      if (mountedRef.current) {
+        setFeedbackById((prev) => ({
+          ...prev,
+          [adapter.id]: {
+            state: 'ERROR',
+            message: errMsg,
+            remediation,
+            errorCode: isApiErr ? err.code || 'NETWORK_ERROR' : 'NETWORK_ERROR',
+            httpStatus: isApiErr ? err.status : null,
+            persisted: false,
+          },
+        }));
+      }
       await load();
-      onNotify(err instanceof Error ? err.message : 'Probe failed', 'error');
+      onNotify(`${adapter.name}: ${errMsg}`, 'error');
     } finally {
-      setProbingId(null);
+      if (mountedRef.current) {
+        setProbingId(null);
+      }
     }
   };
 
@@ -161,8 +232,8 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
             {tr(
               lang,
-              'Phát hiện API key chỉ hiển thị CONFIGURED. Chỉ chuyển sang CONNECTED sau khi probe API thật thành công.',
-              'API key presence alone reports CONFIGURED. CONNECTED requires a verified live probe.'
+              'Kết quả probe (tối đa 12s, không retry) được lưu bền vững vào database. API key có mặt chỉ báo CONFIGURED.',
+              'Live probe results (12s max, zero retry) are persisted in the database. Key presence alone reports CONFIGURED.'
             )}
           </p>
         </div>
@@ -208,8 +279,16 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
           {filtered.map((adapter) => {
             const meta = getAdapterBadgeMeta(adapter.state, lang);
             const StatusIcon = meta.Icon;
-            const latency = latencies[adapter.id];
+            const feedback = feedbackById[adapter.id];
             const isExpanded = expandedId === adapter.id;
+            const displayError = adapter.lastError || (feedback?.state === 'ERROR' ? feedback.message : null);
+            const displayCode = adapter.errorCode || feedback?.errorCode || null;
+            const displayStatus = adapter.httpStatus ?? feedback?.httpStatus ?? null;
+            const displayRemediation = adapter.remediation || feedback?.remediation || null;
+            const displayModel = adapter.model || feedback?.model || null;
+            const displayLatency = feedback?.latencyMs ?? adapter.latencyMs ?? null;
+            const isProbingThis = probingId === adapter.id;
+
             return (
               <div
                 key={adapter.id}
@@ -233,13 +312,44 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
                       <ShieldCheck className="w-3 h-3" />
                       {adapter.permissionStatus}
                     </span>
+                    {displayModel && (
+                      <span className="text-[10px] font-mono text-blue-700 dark:text-blue-300 bg-blue-50/70 dark:bg-blue-950/30 rounded px-1.5 py-0.5">
+                        {displayModel}
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                     {adapter.note}
                   </p>
-                  {adapter.lastError && (
-                    <p className="text-[10px] font-mono text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/30 rounded px-2 py-1">
-                      {adapter.lastError}
+
+                  {displayError && (
+                    <div className="rounded-md border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 px-2.5 py-1.5 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[10px] font-mono font-semibold text-rose-700 dark:text-rose-300">
+                        {displayCode && <span>{displayCode}</span>}
+                        {typeof displayStatus === 'number' && <span>HTTP {displayStatus}</span>}
+                      </div>
+                      <p className="text-[10px] text-rose-700 dark:text-rose-300 leading-snug">
+                        {displayError}
+                      </p>
+                      {displayRemediation && (
+                        <p className="text-[10px] text-slate-700 dark:text-slate-300 flex items-start gap-1 pt-0.5 border-t border-rose-200/60 dark:border-rose-900/50">
+                          <Lightbulb className="w-3 h-3 mt-0.5 shrink-0 text-amber-600" />
+                          <span>{displayRemediation}</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {feedback?.persistenceWarning && (
+                    <p className="text-[10px] text-amber-700 dark:text-amber-300 flex items-start gap-1 bg-amber-50/70 dark:bg-amber-950/30 rounded px-2 py-1">
+                      <Database className="w-3 h-3 mt-0.5 shrink-0" />
+                      <span>
+                        {tr(
+                          lang,
+                          `Chưa lưu bền vững vào DB: ${feedback.persistenceWarning}`,
+                          `Not persisted to DB: ${feedback.persistenceWarning}`
+                        )}
+                      </span>
                     </p>
                   )}
 
@@ -263,6 +373,12 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
                         </span>{' '}
                         <span className="text-slate-600 dark:text-slate-400">{adapter.setupInstructions}</span>
                       </div>
+                      {adapter.availableFlashModels && adapter.availableFlashModels.length > 0 && (
+                        <div className="text-[10px] font-mono text-slate-600 dark:text-slate-300">
+                          {tr(lang, 'Model Flash khả dụng:', 'Available Flash models:')}{' '}
+                          {adapter.availableFlashModels.join(', ')}
+                        </div>
+                      )}
                       {adapter.envKeys.length > 0 && (
                         <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                           ENV: {adapter.envKeys.join(', ')}
@@ -283,9 +399,9 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
                     </button>
                     <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
                       {adapter.lastVerifiedAt
-                        ? formatDateTime(adapter.lastVerifiedAt, lang)
-                        : latency
-                        ? `${latency.ms}ms`
+                        ? `${formatDateTime(adapter.lastVerifiedAt, lang)}${typeof displayLatency === 'number' ? ` · ${displayLatency}ms` : ''}`
+                        : typeof displayLatency === 'number'
+                        ? `${displayLatency}ms`
                         : adapter.keyPresent
                         ? tr(lang, 'Có key', 'Key set')
                         : ''}
@@ -294,13 +410,13 @@ export const AdaptersStatusPanel: React.FC<AdaptersStatusPanelProps> = ({ lang, 
                   {adapter.supportsLiveProbe && (
                     <button
                       onClick={() => handleProbe(adapter)}
-                      disabled={probingId === adapter.id}
+                      disabled={probingId !== null}
                       className="inline-flex items-center gap-1 rounded-md bg-[#0B1E3B] dark:bg-blue-600 hover:opacity-90 px-2 py-1 text-[10px] font-medium text-white disabled:opacity-50 shrink-0 cursor-pointer"
                     >
                       <PlugZap
-                        className={`w-3 h-3 ${probingId === adapter.id ? 'animate-pulse' : ''}`}
+                        className={`w-3 h-3 ${isProbingThis ? 'animate-pulse' : ''}`}
                       />
-                      {probingId === adapter.id
+                      {isProbingThis
                         ? tr(lang, 'Đang probe...', 'Probing...')
                         : adapter.state === 'ERROR'
                         ? tr(lang, 'Thử lại', 'Retry')
