@@ -27,7 +27,7 @@ import {
 } from '../security.ts';
 import { listAllAdapterStatuses } from '../aiGateway.ts';
 import { createSeedStore } from '../src/seedData.ts';
-import { createApp } from '../server.ts';
+import { createApp, buildVercelScopedUrl, fetchVercelTeamProjects } from '../server.ts';
 
 async function withApp(app, fn) {
   const server = http.createServer(app);
@@ -629,3 +629,38 @@ test('Go-Live: production meta.mode, missingProductionEnv diagnostics, cross-ins
   }
 });
 
+
+test('Vercel discovery: defaults to TIM team, explicit ID overrides slug, probe targets project', () => {
+  const defaultUrl = buildVercelScopedUrl('/v10/projects', { limit: '20', until: '123' }, {});
+  assert.equal(defaultUrl.origin, 'https://api.vercel.com');
+  assert.equal(defaultUrl.searchParams.get('slug'), 'tims-projects-e911dbce');
+  assert.equal(defaultUrl.searchParams.get('until'), '123');
+  const explicit = buildVercelScopedUrl('/v9/projects/tth-v1', {}, {
+    VERCEL_TEAM_ID: 'team_test_only', VERCEL_TEAM_SLUG: 'ignored',
+  });
+  assert.equal(explicit.pathname, '/v9/projects/tth-v1');
+  assert.equal(explicit.searchParams.get('teamId'), 'team_test_only');
+  assert.equal(explicit.searchParams.has('slug'), false);
+});
+
+test('Vercel discovery: all pages stay in team; errors cannot return partial results', async () => {
+  const requested = [];
+  const pages = await fetchVercelTeamProjects('test-only-placeholder', async (url, options) => {
+    requested.push(url);
+    assert.equal(url.searchParams.get('slug'), 'test-team');
+    assert.equal(options.redirect, 'error');
+    assert.ok(options.signal);
+    return Response.json(requested.length === 1
+      ? { projects: [{ id: 'p1', name: 'one' }], pagination: { next: 123 } }
+      : { projects: [{ id: 'p2', name: 'two' }], pagination: { next: null } });
+  }, { VERCEL_TEAM_SLUG: 'test-team' });
+  assert.deepEqual(pages.map(p => p.id), ['p1', 'p2']);
+  assert.equal(requested[1].searchParams.get('until'), '123');
+  await assert.rejects(() => fetchVercelTeamProjects('test-only-placeholder',
+    async () => new Response('', { status: 403 }), {}), /HTTP 403/);
+  await assert.rejects(() => fetchVercelTeamProjects('test-only-placeholder',
+    async () => Response.json({}), {}), /invalid project list/);
+  await assert.rejects(() => fetchVercelTeamProjects('test-only-placeholder',
+    async () => Response.json({ projects: [{ id: 'p1', name: 'one' }], pagination: { next: 123 } }), {}),
+    /invalid pagination cursor/);
+});
