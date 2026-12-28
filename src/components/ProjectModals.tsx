@@ -1,5 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { X, Plus, Trash2, Wand2, Bot, AlertTriangle } from 'lucide-react';
+import {
+  X,
+  Plus,
+  Trash2,
+  Wand2,
+  Bot,
+  AlertTriangle,
+  Pencil,
+  Link2,
+  ShieldCheck,
+  RefreshCw,
+  Unlink,
+  CheckCircle2,
+  Loader2,
+  Save,
+} from 'lucide-react';
 import type {
   CustomField,
   HubStore,
@@ -8,6 +23,7 @@ import type {
   ModuleId,
   PriorityLevel,
   Project,
+  ProjectResourceLinkState,
   ReadinessStage,
   RoleId,
 } from '../types.ts';
@@ -20,7 +36,15 @@ import {
   formatDateTime,
   tr,
 } from '../i18n.ts';
-import { apiRequest } from '../api.ts';
+import {
+  apiRequest,
+  fetchProjectResources,
+  saveProjectResources,
+  syncProjectResources,
+  unlinkProjectResource,
+  verifyProjectResources,
+  type ProjectSystemAdapterSummary,
+} from '../api.ts';
 
 interface ProjectFormModalProps {
   open: boolean;
@@ -303,6 +327,21 @@ interface Project360DrawerProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
+function linkStateLabel(state: ProjectResourceLinkState | undefined): { label: string; tone: string } {
+  switch (state) {
+    case 'verified':
+      return { label: 'Đã xác minh', tone: 'text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30' };
+    case 'linked_unverified':
+      return { label: 'Đã liên kết · chờ xác minh', tone: 'text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30' };
+    case 'error':
+      return { label: 'Lỗi xác minh', tone: 'text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30' };
+    case 'ambiguous':
+      return { label: 'Nhiều kết quả khớp', tone: 'text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30' };
+    default:
+      return { label: 'Chưa liên kết', tone: 'text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60' };
+  }
+}
+
 export const Project360Drawer: React.FC<Project360DrawerProps> = ({
   project,
   onClose,
@@ -316,10 +355,74 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
   const [customKey, setCustomKey] = useState('');
   const [customVal, setCustomVal] = useState('');
   const [progressDraft, setProgressDraft] = useState(0);
+  const [activePanel, setActivePanel] = useState<'overview' | 'edit' | 'resources'>('overview');
+
+  // Edit Project form state
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editVersion, setEditVersion] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editStatus, setEditStatus] = useState<LifecycleStatus>('PLANNING');
+  const [editProgress, setEditProgress] = useState(0);
+  const [editPriority, setEditPriority] = useState<PriorityLevel>('medium');
+  const [editBudget, setEditBudget] = useState(0);
+  const [editServices, setEditServices] = useState<string[]>([]);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Resource Mapping form state
+  const [sysStatus, setSysStatus] = useState<ProjectSystemAdapterSummary | null>(null);
+  const [ghRepo, setGhRepo] = useState('');
+  const [ghBranch, setGhBranch] = useState('main');
+  const [ghManual, setGhManual] = useState(false);
+  const [vcProject, setVcProject] = useState('');
+  const [vcUrl, setVcUrl] = useState('');
+  const [vcDomain, setVcDomain] = useState('');
+  const [sbRef, setSbRef] = useState('');
+  const [gmModel, setGmModel] = useState('');
+  const [gmEnabled, setGmEnabled] = useState(true);
+  const [savingRes, setSavingRes] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (project) setProgressDraft(project.progress);
-  }, [project]);
+    if (!project) return;
+    setProgressDraft(project.progress);
+    setEditName(project.name);
+    setEditDesc(project.description);
+    setEditVersion(project.version);
+    setEditCategory(project.category);
+    setEditStatus(project.status);
+    setEditProgress(project.progress);
+    setEditPriority(project.priority);
+    setEditBudget(project.budgetUsd);
+    setEditServices(project.services || []);
+    setVerifyMsg(null);
+
+    const r = project.resources;
+    setGhRepo(r?.github.repoFullName || project.repository || '');
+    setGhBranch(r?.github.branch || 'main');
+    setVcProject(r?.vercel.projectName || '');
+    setVcUrl(r?.vercel.productionUrl || project.deploymentUrl || '');
+    setVcDomain(r?.vercel.domain || project.domain || '');
+    setSbRef(r?.supabase.projectRef || '');
+    setGmModel(r?.gemini.model || '');
+    setGmEnabled(r ? r.gemini.status !== 'unlinked' : project.services.includes('gemini'));
+
+    fetchProjectResources(project.id)
+      .then((res) => {
+        setSysStatus(res.systemStatus);
+        setGhRepo(res.resources.github.repoFullName || '');
+        setGhBranch(res.resources.github.branch || 'main');
+        setVcProject(res.resources.vercel.projectName || '');
+        setVcUrl(res.resources.vercel.productionUrl || '');
+        setVcDomain(res.resources.vercel.domain || '');
+        setSbRef(res.resources.supabase.projectRef || '');
+        setGmModel(res.resources.gemini.model || '');
+        setGmEnabled(res.resources.gemini.status !== 'unlinked');
+      })
+      .catch(() => {});
+  }, [project?.id, project?.updatedAt]);
 
   if (!project) return null;
 
@@ -328,6 +431,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
   const relations = store.relationships.filter(
     (r) => r.sourceId === project.id || r.targetId === project.id
   );
+  const resCfg = project.resources;
 
   const patchProject = async (patch: Partial<Project> & { statusNote?: string }) => {
     try {
@@ -338,6 +442,104 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
       await onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editName.trim()) return;
+    setSavingEdit(true);
+    try {
+      await apiRequest(`/api/projects/${project.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editName.trim(),
+          description: editDesc.trim(),
+          version: editVersion.trim() || project.version,
+          category: editCategory.trim() || project.category,
+          status: editStatus,
+          progress: Math.min(100, Math.max(0, Number(editProgress) || 0)),
+          priority: editPriority,
+          budgetUsd: Math.max(0, Number(editBudget) || 0),
+          services: editServices,
+          statusNote: 'Chỉnh sửa thông tin từ Project 360',
+        }),
+      });
+      await onRefresh();
+      setActivePanel('overview');
+      onNotify(tr(lang, `Đã lưu cập nhật cho ${project.code}.`, `Saved changes for ${project.code}.`));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Lưu thất bại', 'error');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleSaveResources = async () => {
+    setSavingRes(true);
+    try {
+      const saved = await saveProjectResources(project.id, {
+        github: { repoFullName: ghRepo.trim(), branch: ghBranch.trim() || 'main' },
+        vercel: { projectName: vcProject.trim(), productionUrl: vcUrl.trim(), domain: vcDomain.trim() },
+        supabase: { projectRef: sbRef.trim() },
+        gemini: { model: gmModel.trim(), enabled: gmEnabled },
+      });
+      setSysStatus(saved.systemStatus);
+      await onRefresh();
+      onNotify(tr(lang, 'Đã lưu liên kết tài nguyên (chờ xác minh live).', 'Saved resource links (pending live verify).'));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Lưu tài nguyên thất bại', 'error');
+    } finally {
+      setSavingRes(false);
+    }
+  };
+
+  const handleVerifyResources = async (targets?: Array<'github' | 'vercel' | 'supabase' | 'gemini'>) => {
+    setVerifying(true);
+    setVerifyMsg(null);
+    try {
+      const res = await verifyProjectResources(project.id, targets);
+      setSysStatus(res.systemStatus);
+      const summary = Object.entries(res.results)
+        .map(([k, v]) => `${k.toUpperCase()}: ${v.ok ? 'OK' : v.status} — ${v.message}`)
+        .join(' | ');
+      setVerifyMsg(summary || 'Không có tài nguyên nào để xác minh.');
+      await onRefresh();
+      onNotify(summary || 'Đã hoàn tất kiểm tra.', Object.values(res.results).every((r) => r.ok) ? 'info' : 'error');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Xác minh thất bại';
+      setVerifyMsg(msg);
+      onNotify(msg, 'error');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleSyncResources = async () => {
+    setSyncing(true);
+    try {
+      const res = await syncProjectResources(project.id);
+      setSysStatus(res.systemStatus);
+      await onRefresh();
+      onNotify(res.notes.join(' ') || 'Đã đồng bộ dữ liệu dự án.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Đồng bộ thất bại', 'error');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleUnlink = async (kind: 'github' | 'vercel' | 'supabase' | 'gemini') => {
+    try {
+      await unlinkProjectResource(project.id, kind);
+      if (kind === 'github') { setGhRepo(''); setGhBranch('main'); }
+      if (kind === 'vercel') { setVcProject(''); setVcUrl(''); setVcDomain(''); }
+      if (kind === 'supabase') { setSbRef(''); }
+      if (kind === 'gemini') { setGmModel(''); setGmEnabled(false); }
+      await onRefresh();
+      onNotify(`Đã hủy liên kết nội bộ ${kind.toUpperCase()} (tài nguyên bên ngoài giữ nguyên).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Hủy liên kết thất bại', 'error');
     }
   };
 
@@ -372,7 +574,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
               {project.code} · v{project.version} · {project.category}
@@ -383,14 +585,460 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
           </div>
           <button
             onClick={onClose}
+            aria-label="Đóng"
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
+        {/* Action Toolbar (Chỉnh sửa / Liên kết tài nguyên / Xác minh kết nối / Đồng bộ dữ liệu) */}
+        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="project360-edit-btn"
+            onClick={() => setActivePanel(activePanel === 'edit' ? 'overview' : 'edit')}
+            disabled={!canMutate}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-50 ${
+              activePanel === 'edit'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            {tr(lang, 'Chỉnh sửa', 'Edit')}
+          </button>
+          <button
+            type="button"
+            data-testid="project360-resources-btn"
+            onClick={() => setActivePanel(activePanel === 'resources' ? 'overview' : 'resources')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+              activePanel === 'resources'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            {tr(lang, 'Liên kết tài nguyên', 'Link Resources')}
+          </button>
+          <button
+            type="button"
+            data-testid="project360-verify-btn"
+            onClick={() => handleVerifyResources()}
+            disabled={!canMutate || verifying}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs font-medium text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 disabled:opacity-50 cursor-pointer"
+          >
+            {verifying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+            {tr(lang, 'Xác minh kết nối', 'Verify')}
+          </button>
+          <button
+            type="button"
+            data-testid="project360-sync-btn"
+            onClick={handleSyncResources}
+            disabled={!canMutate || syncing}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            {tr(lang, 'Đồng bộ dữ liệu', 'Sync')}
+          </button>
+        </div>
+
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+          {verifyMsg && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 break-words">
+              {verifyMsg}
+            </div>
+          )}
+
+          {/* PANEL: EDIT PROJECT */}
+          {activePanel === 'edit' && (
+            <form
+              onSubmit={handleSaveEdit}
+              className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-4 space-y-4 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Chỉnh sửa thông tin dự án ({project.code})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setActivePanel('overview')}
+                  className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  Đóng biểu mẫu
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="sm:col-span-2 block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Tên dự án *</span>
+                  <input
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white"
+                  />
+                </label>
+                <label className="sm:col-span-2 block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Mô tả</span>
+                  <textarea
+                    rows={3}
+                    value={editDesc}
+                    onChange={(e) => setEditDesc(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Phiên bản</span>
+                  <input
+                    value={editVersion}
+                    onChange={(e) => setEditVersion(e.target.value)}
+                    placeholder="3.3.1"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Danh mục</span>
+                  <input
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Trạng thái vòng đời</span>
+                  <select
+                    value={editStatus}
+                    onChange={(e) => setEditStatus(e.target.value as LifecycleStatus)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                  >
+                    {LIFECYCLE_ORDER.map((s) => (
+                      <option key={s} value={s}>{LIFECYCLE_LABELS[s][lang]}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Mức độ ưu tiên</span>
+                  <select
+                    value={editPriority}
+                    onChange={(e) => setEditPriority(e.target.value as PriorityLevel)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                  >
+                    {(['critical', 'high', 'medium', 'low'] as PriorityLevel[]).map((pr) => (
+                      <option key={pr} value={pr}>{PRIORITY_LABELS[pr][lang]}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Tiến độ (0–100%)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={editProgress}
+                    onChange={(e) => setEditProgress(Number(e.target.value))}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Ngân sách (USD)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={editBudget}
+                    onChange={(e) => setEditBudget(Number(e.target.value))}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
+                  />
+                </label>
+              </div>
+              <div className="space-y-1.5">
+                <span className="font-medium text-slate-700 dark:text-slate-300 block">
+                  Dịch vụ liên kết ({editServices.length})
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {store.services.map((svc) => {
+                    const checked = editServices.includes(svc.id);
+                    return (
+                      <label
+                        key={svc.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cursor-pointer ${
+                          checked
+                            ? 'border-blue-600 bg-blue-100/70 dark:bg-blue-900/40 text-blue-900 dark:text-blue-200'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setEditServices((prev) =>
+                              prev.includes(svc.id) ? prev.filter((x) => x !== svc.id) : [...prev, svc.id]
+                            )
+                          }
+                          className="accent-blue-700"
+                        />
+                        <span>{svc.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-blue-200/70 dark:border-blue-900">
+                <button
+                  type="button"
+                  onClick={() => setActivePanel('overview')}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingEdit ? 'Đang lưu...' : 'Lưu thay đổi'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* PANEL: RESOURCE MAPPING ENGINE */}
+          {activePanel === 'resources' && (
+            <div className="space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Liên kết tài nguyên hiện hữu ({project.code})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Không tạo tài nguyên mới. Hủy liên kết không xóa repository, deployment hay database bên ngoài.
+                  </p>
+                </div>
+              </div>
+
+              {/* GitHub */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white">GitHub Repository</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                      Hệ thống: {sysStatus?.github.state || '—'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${linkStateLabel(resCfg?.github.status).tone}`}>
+                      Dự án: {linkStateLabel(resCfg?.github.status).label}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {!ghManual && store.repositories.length > 0 ? (
+                    <select
+                      value={ghRepo}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setGhRepo(val);
+                        const match = store.repositories.find((r) => r.fullName === val);
+                        if (match?.defaultBranch) setGhBranch(match.defaultBranch);
+                      }}
+                      className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 text-xs"
+                    >
+                      <option value="">-- Chọn repository đã đồng bộ --</option>
+                      {ghRepo && !store.repositories.some((r) => r.fullName === ghRepo) && (
+                        <option value={ghRepo}>{ghRepo} (hiện tại)</option>
+                      )}
+                      {store.repositories.map((r) => (
+                        <option key={r.id} value={r.fullName}>{r.fullName} ({r.defaultBranch})</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      value={ghRepo}
+                      onChange={(e) => setGhRepo(e.target.value)}
+                      placeholder="owner/repo (ví dụ: taminhnghia/TTH-V1)"
+                      className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-xs"
+                    />
+                  )}
+                  <input
+                    value={ghBranch}
+                    onChange={(e) => setGhBranch(e.target.value)}
+                    placeholder="main"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <button
+                    type="button"
+                    onClick={() => setGhManual((v) => !v)}
+                    className="underline cursor-pointer"
+                  >
+                    {ghManual ? 'Chọn từ danh sách đồng bộ' : 'Nhập repository thủ công'}
+                  </button>
+                  <div className="flex items-center gap-2">
+                    {resCfg?.github.latestCommitSha && (
+                      <span className="font-mono">SHA: {resCfg.github.latestCommitSha.slice(0, 7)}</span>
+                    )}
+                    {canMutate && ghRepo && (
+                      <button
+                        type="button"
+                        onClick={() => handleUnlink('github')}
+                        className="inline-flex items-center gap-1 text-rose-600 hover:underline cursor-pointer"
+                      >
+                        <Unlink className="w-3 h-3" /> Hủy liên kết
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {resCfg?.github.lastError && <p className="text-[11px] text-rose-600">{resCfg.github.lastError}</p>}
+              </div>
+
+              {/* Vercel */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white">Vercel Deployment</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                      Hệ thống: {sysStatus?.vercel.state || '—'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${linkStateLabel(resCfg?.vercel.status).tone}`}>
+                      Dự án: {linkStateLabel(resCfg?.vercel.status).label}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    value={vcProject}
+                    onChange={(e) => setVcProject(e.target.value)}
+                    placeholder="Tên project (tth-v1)"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-xs"
+                  />
+                  <input
+                    value={vcUrl}
+                    onChange={(e) => setVcUrl(e.target.value)}
+                    placeholder="https://tth-v1.vercel.app/"
+                    className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px]">
+                  <input
+                    value={vcDomain}
+                    onChange={(e) => setVcDomain(e.target.value)}
+                    placeholder="Domain (tùy chọn)"
+                    className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 font-mono text-[11px] w-56"
+                  />
+                  {canMutate && (vcProject || vcUrl) && (
+                    <button
+                      type="button"
+                      onClick={() => handleUnlink('vercel')}
+                      className="inline-flex items-center gap-1 text-rose-600 hover:underline cursor-pointer"
+                    >
+                      <Unlink className="w-3 h-3" /> Hủy liên kết
+                    </button>
+                  )}
+                </div>
+                {resCfg?.vercel.lastError && <p className="text-[11px] text-rose-600">{resCfg.vercel.lastError}</p>}
+              </div>
+
+              {/* Supabase */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white">Supabase Database</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                      Hệ thống: {sysStatus?.supabase.connected ? 'CONNECTED' : (sysStatus?.supabase.state || '—')}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${linkStateLabel(resCfg?.supabase.status).tone}`}>
+                      Dự án: {linkStateLabel(resCfg?.supabase.status).label}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={sbRef}
+                    onChange={(e) => setSbRef(e.target.value)}
+                    placeholder="Project Ref (ví dụ: wgtlknioxjpnbbtehaoq)"
+                    className="flex-1 min-w-[200px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-xs"
+                  />
+                  {canMutate && sbRef && (
+                    <button
+                      type="button"
+                      onClick={() => handleUnlink('supabase')}
+                      className="inline-flex items-center gap-1 text-rose-600 hover:underline text-[11px] cursor-pointer"
+                    >
+                      <Unlink className="w-3 h-3" /> Hủy liên kết
+                    </button>
+                  )}
+                </div>
+                {resCfg?.supabase.lastError && <p className="text-[11px] text-rose-600">{resCfg.supabase.lastError}</p>}
+              </div>
+
+              {/* Gemini */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white">AI Provider (Gemini)</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                      Hệ thống: {sysStatus?.gemini.state || '—'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${linkStateLabel(resCfg?.gemini.status).tone}`}>
+                      Dự án: {linkStateLabel(resCfg?.gemini.status).label}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={gmEnabled}
+                      onChange={(e) => setGmEnabled(e.target.checked)}
+                      className="accent-blue-700"
+                    />
+                    <span>Liên kết Gemini phía server</span>
+                  </label>
+                  <input
+                    value={gmModel}
+                    onChange={(e) => setGmModel(e.target.value)}
+                    placeholder="Tự chọn Flash khả dụng (để trống)"
+                    className="flex-1 min-w-[180px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono text-xs"
+                  />
+                  {canMutate && gmEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => handleUnlink('gemini')}
+                      className="inline-flex items-center gap-1 text-rose-600 hover:underline text-[11px] cursor-pointer"
+                    >
+                      <Unlink className="w-3 h-3" /> Hủy liên kết
+                    </button>
+                  )}
+                </div>
+                {resCfg?.gemini.lastError && <p className="text-[11px] text-rose-600">{resCfg.gemini.lastError}</p>}
+              </div>
+
+              {canMutate && (
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleSaveResources}
+                    disabled={savingRes}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingRes ? 'Đang lưu...' : 'Lưu liên kết'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleVerifyResources()}
+                    disabled={verifying}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {verifying ? 'Đang xác minh...' : 'Xác minh live ngay'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
             {lang === 'vi' ? project.description : project.descriptionEn}
           </p>
@@ -402,7 +1050,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                 onClose();
                 onNavigate('wizard', project.id);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-xs font-medium text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-xs font-medium text-white dark:text-slate-900 cursor-pointer"
             >
               <Wand2 className="w-3.5 h-3.5" />
               {tr(lang, 'Chạy Setup Wizard', 'Run Setup Wizard')}
@@ -419,19 +1067,45 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
             </button>
           </div>
 
-          {/* Honest external links warning */}
-          {(!project.repository || !project.domain || !project.deploymentUrl) && (
-            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3.5 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <p>
-                {tr(
-                  lang,
-                  'Chưa có Repository / Domain / Deployment URL thực tế vì dịch vụ ngoài chưa kết nối. Hệ thống không tạo URL giả.',
-                  'No live Repository, Domain, or Deployment URL is linked yet. No fake URLs are fabricated.'
-                )}
+          {/* Unified Linked Resource Summary Card (always visible) */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <span className="text-[11px] text-slate-500">GitHub</span>
+              <p className="font-mono text-slate-900 dark:text-white truncate">
+                {resCfg?.github.repoFullName ? `${resCfg.github.repoFullName}@${resCfg.github.branch}` : 'Chưa liên kết'}
+              </p>
+              <p className={`text-[11px] mt-0.5 ${linkStateLabel(resCfg?.github.status).tone.split(' ').slice(0, 2).join(' ')}`}>
+                {linkStateLabel(resCfg?.github.status).label}
               </p>
             </div>
-          )}
+            <div>
+              <span className="text-[11px] text-slate-500">Vercel</span>
+              <p className="font-mono text-slate-900 dark:text-white truncate">
+                {resCfg?.vercel.productionUrl || resCfg?.vercel.projectName || 'Chưa liên kết'}
+              </p>
+              <p className={`text-[11px] mt-0.5 ${linkStateLabel(resCfg?.vercel.status).tone.split(' ').slice(0, 2).join(' ')}`}>
+                {linkStateLabel(resCfg?.vercel.status).label}
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-slate-500">Supabase</span>
+              <p className="font-mono text-slate-900 dark:text-white truncate">
+                {resCfg?.supabase.projectRef || 'Chưa liên kết'}
+              </p>
+              <p className={`text-[11px] mt-0.5 ${linkStateLabel(resCfg?.supabase.status).tone.split(' ').slice(0, 2).join(' ')}`}>
+                {linkStateLabel(resCfg?.supabase.status).label}
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-slate-500">AI Provider (Gemini)</span>
+              <p className="font-mono text-slate-900 dark:text-white truncate">
+                {resCfg?.gemini.status === 'unlinked' ? 'Chưa liên kết' : (resCfg?.gemini.model || sysStatus?.gemini.activeModelLabel || 'Auto Flash')}
+              </p>
+              <p className={`text-[11px] mt-0.5 ${linkStateLabel(resCfg?.gemini.status).tone.split(' ').slice(0, 2).join(' ')}`}>
+                {linkStateLabel(resCfg?.gemini.status).label}
+              </p>
+            </div>
+          </div>
 
           {/* Core Specs Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-4 border-y border-slate-100 dark:border-slate-800 text-xs">

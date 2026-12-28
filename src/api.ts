@@ -1,4 +1,10 @@
-import type { HubStore, RoleId } from './types.ts';
+import type {
+  HubStore,
+  Project,
+  ProjectResourceConfig,
+  RoleId,
+  SmartMappingCandidate,
+} from './types.ts';
 
 export interface RuntimeMetadata {
   appMode?: 'experience' | 'production';
@@ -399,3 +405,94 @@ export async function runOneCommandV2(
     clearTimeout(timer);
   }
 }
+
+export interface ProjectSystemAdapterSummary {
+  github: { id: string; name: string; state: string; lastVerifiedAt: string | null; model: string | null; lastError: string | null };
+  vercel: { id: string; name: string; state: string; lastVerifiedAt: string | null; model: string | null; lastError: string | null };
+  supabase: { id: string; name: string; state: string; lastVerifiedAt: string | null; connected: boolean; configuredRef: string | null; lastError: string | null };
+  gemini: { id: string; name: string; state: string; lastVerifiedAt: string | null; model: string | null; activeModelLabel: string; lastError: string | null };
+}
+
+export interface ProjectResourcesResponse {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  resources: ProjectResourceConfig;
+  systemStatus: ProjectSystemAdapterSummary;
+}
+
+export function fetchProjectResources(projectId: string): Promise<ProjectResourcesResponse> {
+  return apiRequest<ProjectResourcesResponse>(`/api/projects/${encodeURIComponent(projectId)}/resources`);
+}
+
+export function saveProjectResources(
+  projectId: string,
+  payload: {
+    github?: { repoFullName?: string; branch?: string; repositoryId?: string | null };
+    vercel?: { projectName?: string; vercelProjectId?: string | null; productionUrl?: string; domain?: string };
+    supabase?: { projectRef?: string };
+    gemini?: { model?: string; enabled?: boolean };
+  }
+): Promise<{ project: Project; resources: ProjectResourceConfig; systemStatus: ProjectSystemAdapterSummary }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/resources`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function unlinkProjectResource(
+  projectId: string,
+  kind: 'github' | 'vercel' | 'supabase' | 'gemini'
+): Promise<{ project: Project; resources: ProjectResourceConfig; externalResourcesUntouched: boolean }> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/resources/${kind}/unlink`, {
+    method: 'POST',
+  });
+}
+
+export function verifyProjectResources(
+  projectId: string,
+  targets?: Array<'github' | 'vercel' | 'supabase' | 'gemini'>
+): Promise<{
+  projectId: string;
+  resources: ProjectResourceConfig;
+  results: Record<string, { ok: boolean; status: string; message: string }>;
+  persisted: boolean;
+  systemStatus: ProjectSystemAdapterSummary;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/resources/verify`, {
+    method: 'POST',
+    body: JSON.stringify({ targets }),
+  });
+}
+
+export function syncProjectResources(
+  projectId: string
+): Promise<{
+  projectId: string;
+  resources: ProjectResourceConfig;
+  notes: string[];
+  persisted: boolean;
+  systemStatus: ProjectSystemAdapterSummary;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/resources/sync`, {
+    method: 'POST',
+  });
+}
+
+export function fetchSmartMappings(): Promise<{
+  summary: { verified: number; suggested: number; ambiguous: number; unknown: number; total: number };
+  candidates: SmartMappingCandidate[];
+  generatedAt: string;
+}> {
+  return apiRequest('/api/portfolio/smart-mappings');
+}
+
+export function approveSmartMappings(
+  items: Array<{ projectId: string; repositoryId: string; force?: boolean }>
+): Promise<{ approved: number; skippedVerified: number; skippedMissing: number }> {
+  return apiRequest('/api/portfolio/smart-mappings/approve', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  });
+}
+

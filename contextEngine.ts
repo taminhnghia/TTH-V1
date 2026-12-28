@@ -326,8 +326,9 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
     pushFact('project360', 'Portfolio', `${activeCount} dự án hiện hữu · ${store.factoryAgents.length} AI agents`, 'VERIFIED');
   }
 
-  // --- GitHub verified adapter context ---
+  // --- GitHub verified adapter + project-level resource context ---
   const ghVerify = store.adapterVerifications?.github;
+  const ghRes = project?.resources?.github;
   const linkedRepoIds = project
     ? new Set(store.projectRepositoryLinks.filter((l) => l.projectId === project.id && l.status !== 'rejected').map((l) => l.repositoryId))
     : null;
@@ -335,7 +336,17 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
     ? store.repositories.filter((r) => linkedRepoIds?.has(r.id))
     : store.repositories.slice(0, 5);
 
-  if (repos.length > 0) {
+  if (project && ghRes?.repoFullName) {
+    const sysLabel = ghVerify?.state === 'CONNECTED' ? 'SYS:CONNECTED' : 'SYS:UNVERIFIED';
+    const shaInfo = ghRes.latestCommitSha ? ` sha=${ghRes.latestCommitSha.slice(0, 7)}` : '';
+    const ciInfo = ghRes.ciStatus && ghRes.ciStatus !== 'unknown' ? ` ci=${ghRes.ciStatus}` : '';
+    pushFact(
+      'github',
+      'Repository',
+      `${ghRes.repoFullName}@${ghRes.branch || 'main'}${shaInfo}${ciInfo} [PRJ:${ghRes.status} · ${sysLabel}]`,
+      ghRes.status === 'verified' ? 'VERIFIED' : 'INFERRED'
+    );
+  } else if (repos.length > 0) {
     const topRepo = repos[0];
     pushFact(
       'github',
@@ -346,17 +357,27 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       ghVerify?.state === 'CONNECTED' ? 'VERIFIED' : 'INFERRED'
     );
   } else if (ghVerify?.state === 'CONNECTED') {
-    pushFact('github', 'Repository', 'GitHub đã xác minh nhưng dự án chưa liên kết repo cụ thể', 'UNKNOWN');
+    pushFact('github', 'Repository', 'GitHub cấp hệ thống CONNECTED nhưng dự án chưa liên kết repo', 'UNKNOWN');
   } else {
-    pushFact('github', 'Repository', 'GitHub chưa đồng bộ / chưa xác minh live probe', 'UNKNOWN');
+    pushFact('github', 'Repository', 'GitHub chưa đồng bộ / chưa liên kết dự án', 'UNKNOWN');
   }
 
-  // --- Vercel verified adapter context ---
+  // --- Vercel verified adapter + project-level resource context ---
   const vcVerify = store.adapterVerifications?.vercel;
+  const vcRes = project?.resources?.vercel;
   const deps = project
     ? store.deployments.filter((d) => d.projectId === project.id)
     : store.deployments.slice(0, 5);
-  if (deps.length > 0) {
+  if (project && (vcRes?.projectName || vcRes?.productionUrl)) {
+    const sysLabel = vcVerify?.state === 'CONNECTED' ? 'SYS:CONNECTED' : 'SYS:UNVERIFIED';
+    const urlPart = vcRes.productionUrl || vcRes.domain || 'chưa có URL';
+    pushFact(
+      'vercel',
+      'Deployment',
+      `${vcRes.projectName || 'vercel'} · ${urlPart} [PRJ:${vcRes.status} · ${sysLabel}]`,
+      vcRes.status === 'verified' ? 'VERIFIED' : 'INFERRED'
+    );
+  } else if (deps.length > 0) {
     const latest = deps[0];
     const prodLabel = latest.deploymentUrl || 'chưa có URL';
     pushFact(
@@ -372,21 +393,40 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       if (doms.length) pushFact('vercel', 'Domains', doms.join(', '), vcVerify?.state === 'CONNECTED' ? 'VERIFIED' : 'INFERRED');
     }
   } else if (vcVerify?.state === 'CONNECTED') {
-    pushFact('vercel', 'Deployment', 'Vercel team đã xác minh nhưng chưa có bản đồng bộ deployment cho dự án này', 'UNKNOWN');
+    pushFact('vercel', 'Deployment', 'Vercel cấp hệ thống CONNECTED nhưng dự án chưa liên kết project', 'UNKNOWN');
   } else {
-    pushFact('vercel', 'Deployment', 'Vercel chưa đồng bộ / chưa xác minh', 'UNKNOWN');
+    pushFact('vercel', 'Deployment', 'Vercel chưa đồng bộ / chưa liên kết dự án', 'UNKNOWN');
   }
 
-  // --- Supabase verified storage context (NO keys) ---
-  if (runtime.persistenceMode === 'supabase_postgres' && runtime.dbReady && runtime.dbHealthy) {
+  // --- Supabase verified storage + project-level ref context (NO keys) ---
+  const sbRes = project?.resources?.supabase;
+  if (project && sbRes?.projectRef) {
+    const sysConnected = runtime.persistenceMode === 'supabase_postgres' && runtime.dbReady && runtime.dbHealthy;
+    pushFact(
+      'supabase',
+      'Database',
+      `ref=${sbRes.projectRef} [PRJ:${sbRes.status} · SYS:${sysConnected ? 'CONNECTED' : runtime.persistenceMode}]`,
+      sbRes.status === 'verified' && sysConnected ? 'VERIFIED' : 'INFERRED'
+    );
+  } else if (runtime.persistenceMode === 'supabase_postgres' && runtime.dbReady && runtime.dbHealthy) {
     pushFact('supabase', 'Database', `Supabase PostgreSQL CONNECTED (${runtime.supabaseProjectHost || 'host configured'}, v${storeVersion})`, 'VERIFIED');
   } else {
     pushFact('supabase', 'Database', `Mode: ${runtime.persistenceMode} (ready=${runtime.dbReady}, healthy=${runtime.dbHealthy})`, runtime.dbReady ? 'INFERRED' : 'UNKNOWN');
   }
 
-  // --- Gemini verified adapter context (NO key) ---
+  // --- Gemini verified adapter + project-level AI config (NO key) ---
   const gmVerify = store.adapterVerifications?.gemini;
-  if (gmVerify?.state === 'CONNECTED') {
+  const gmRes = project?.resources?.gemini;
+  if (project && gmRes && gmRes.status !== 'unlinked') {
+    const modelLabel = gmRes.model || gmVerify?.model || runtime.geminiModelLabel;
+    const sysLabel = gmVerify?.state === 'CONNECTED' ? 'SYS:CONNECTED' : runtime.geminiConfigured ? 'SYS:CONFIGURED' : 'SYS:NOT_CONFIGURED';
+    pushFact(
+      'gemini',
+      'AI Gateway',
+      `Gemini · model=${modelLabel} [PRJ:${gmRes.status} · ${sysLabel}]`,
+      gmRes.status === 'verified' ? 'VERIFIED' : gmVerify?.state === 'CONNECTED' ? 'INFERRED' : 'UNKNOWN'
+    );
+  } else if (gmVerify?.state === 'CONNECTED') {
     pushFact('gemini', 'AI Gateway', `Gemini CONNECTED · model=${gmVerify.model || runtime.geminiModelLabel} · ${gmVerify.latencyMs ?? '?'}ms`, 'VERIFIED');
   } else if (runtime.geminiConfigured) {
     pushFact('gemini', 'AI Gateway', `Gemini CONFIGURED (${runtime.geminiModelLabel}) — chưa có probe gần đây`, 'INFERRED');

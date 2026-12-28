@@ -43,6 +43,13 @@ import {
   clearProjectContextCache,
   findPotentialDuplicateProject,
 } from '../contextEngine.ts';
+import {
+  TIM001_CANONICAL_RESOURCES,
+  computeSmartAutoMappings,
+  ensureProjectResourceDefaults,
+  validateOptionalHttpsUrl,
+  validateRepoFullName,
+} from '../resourceEngine.ts';
 import { createSeedStore } from '../src/seedData.ts';
 import { createApp, buildVercelScopedUrl, fetchVercelTeamProjects } from '../server.ts';
 
@@ -480,7 +487,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.3.0');
+    assert.equal(live.version, '3.3.1');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -983,7 +990,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.3.0');
+      assert.equal(statusJson.schemaVersion, '3.3.1');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1291,6 +1298,253 @@ test('V3.3.0 HTTP One Command 2.0: EXISTING_PROJECT_REQUIRED, durable runs, non-
     clearProjectContextCache();
     if (savedKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedKey;
     await new Promise((resolve) => mockGemini.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('V3.3.1 unit: TIM001 canonical defaults, legacy TIM-TECH-HUB demotion, URL validation & 4-bucket Smart Auto Mapping', () => {
+  const store = createSeedStore();
+  // Simulate legacy TIM-TECH-HUB link on TIM001 before hydration
+  const tim001Seed = store.projects.find((p) => p.code === 'TIM001');
+  assert.ok(tim001Seed);
+  store.repositories.push(
+    {
+      id: 'repo-legacy-tth',
+      githubRepoId: 1001,
+      name: 'TIM-TECH-HUB',
+      fullName: 'taminhnghia/TIM-TECH-HUB',
+      owner: 'taminhnghia',
+      defaultBranch: 'main',
+      visibility: 'private',
+      language: 'TypeScript',
+      url: 'https://github.com/taminhnghia/TIM-TECH-HUB',
+      description: 'Legacy repo',
+      latestCommitSha: '',
+      isArchived: false,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      syncedAt: '2026-12-20T00:00:00.000Z',
+    },
+    {
+      id: 'repo-tth-v1',
+      githubRepoId: 1002,
+      name: 'TTH-V1',
+      fullName: 'taminhnghia/TTH-V1',
+      owner: 'taminhnghia',
+      defaultBranch: 'main',
+      visibility: 'private',
+      language: 'TypeScript',
+      url: 'https://github.com/taminhnghia/TTH-V1',
+      description: 'Active TIM TECH HUB V1',
+      latestCommitSha: '',
+      isArchived: false,
+      updatedAt: '2026-12-28T00:00:00.000Z',
+      syncedAt: '2026-12-28T00:00:00.000Z',
+    },
+    {
+      id: 'repo-roar-a',
+      githubRepoId: 1003,
+      name: 'roar-coffee-web',
+      fullName: 'taminhnghia/roar-coffee-web',
+      owner: 'taminhnghia',
+      defaultBranch: 'main',
+      visibility: 'private',
+      language: 'TypeScript',
+      url: 'https://github.com/taminhnghia/roar-coffee-web',
+      description: 'ROAR Coffee web',
+      latestCommitSha: '',
+      isArchived: false,
+      updatedAt: '2026-12-28T00:00:00.000Z',
+      syncedAt: '2026-12-28T00:00:00.000Z',
+    },
+    {
+      id: 'repo-roar-b',
+      githubRepoId: 1004,
+      name: 'roar-coffee-pos',
+      fullName: 'taminhnghia/roar-coffee-pos',
+      owner: 'taminhnghia',
+      defaultBranch: 'main',
+      visibility: 'private',
+      language: 'TypeScript',
+      url: 'https://github.com/taminhnghia/roar-coffee-pos',
+      description: 'ROAR Coffee pos',
+      latestCommitSha: '',
+      isArchived: false,
+      updatedAt: '2026-12-28T00:00:00.000Z',
+      syncedAt: '2026-12-28T00:00:00.000Z',
+    }
+  );
+  store.projectRepositoryLinks.push({
+    id: 'link-legacy-tth',
+    projectId: tim001Seed.id,
+    repositoryId: 'repo-legacy-tth',
+    role: 'primary',
+    confidence: 95,
+    reason: 'Legacy seed link',
+    status: 'verified',
+    updatedBy: 'seed',
+    updatedAt: '2026-12-20T00:00:00.000Z',
+  });
+
+  ensureProjectResourceDefaults(store);
+  const tim001 = store.projects.find((p) => p.code === 'TIM001');
+  assert.ok(tim001?.resources);
+  assert.equal(tim001.resources.github.repoFullName, TIM001_CANONICAL_RESOURCES.githubRepo);
+  assert.equal(tim001.resources.github.branch, 'main');
+  assert.equal(tim001.resources.github.status, 'linked_unverified'); // honest until live probe!
+  assert.equal(tim001.resources.vercel.projectName, 'tth-v1');
+  assert.equal(tim001.resources.vercel.productionUrl, 'https://tth-v1.vercel.app/');
+  assert.equal(tim001.resources.supabase.projectRef, 'wgtlknioxjpnbbtehaoq');
+  assert.equal(tim001.resources.gemini.provider, 'gemini');
+
+  // Legacy repo & link must NOT be deleted (demoted to companion)
+  assert.ok(store.repositories.some((r) => r.id === 'repo-legacy-tth'));
+  const legacyLink = store.projectRepositoryLinks.find((l) => l.id === 'link-legacy-tth');
+  assert.equal(legacyLink?.role, 'companion');
+
+  // Live Context Engine must surface taminhnghia/TTH-V1@main (not TIM-TECH-HUB)
+  const ctx = buildNormalizedProjectContext({
+    store,
+    storeVersion: 1,
+    projectId: tim001.id,
+    runtime: {
+      appMode: 'local_dev',
+      persistenceMode: 'local_json',
+      dbReady: true,
+      dbHealthy: true,
+      supabaseProjectHost: null,
+      geminiModelLabel: 'gemini-3.5-flash-lite',
+      geminiConfigured: false,
+    },
+    skipCache: true,
+  });
+  const ghFact = ctx.facts.find((f) => f.source === 'github');
+  assert.ok(ghFact && ghFact.value.includes('taminhnghia/TTH-V1@main'));
+  assert.ok(!ghFact.value.includes('TIM-TECH-HUB'));
+
+  // URL / repo validation blocks dangerous schemes and private hosts
+  assert.equal(validateRepoFullName('taminhnghia/TTH-V1').ok, true);
+  assert.equal(validateRepoFullName('../evil').ok, false);
+  assert.equal(validateOptionalHttpsUrl('javascript:alert(1)').ok, false);
+  assert.equal(validateOptionalHttpsUrl('http://127.0.0.1:8080').ok, false);
+  assert.equal(validateOptionalHttpsUrl('https://169.254.169.254/latest/meta-data').ok, false);
+  assert.equal(validateOptionalHttpsUrl('https://tth-v1.vercel.app/').ok, true);
+
+  // Vercel project-scoped URL preserves teamId + default team slug scoping from commit 3bf65ff
+  const scoped = buildVercelScopedUrl('/v9/projects/tth-v1', { teamId: 'team_abc123' });
+  assert.equal(scoped.toString(), 'https://api.vercel.com/v9/projects/tth-v1?teamId=team_abc123&slug=tims-projects-e911dbce');
+
+  // Smart Auto Mapping produces 4 clean buckets
+  tim001.resources.github.status = 'verified';
+  const { summary, candidates } = computeSmartAutoMappings(store);
+  assert.ok(summary.total >= 44 && candidates.length === summary.total);
+  assert.equal(candidates.find((m) => m.projectCode === 'TIM001')?.bucket, 'verified');
+  assert.ok(candidates.some((m) => m.bucket === 'ambiguous' || m.bucket === 'suggested'));
+  assert.ok(candidates.some((m) => m.bucket === 'unknown'));
+});
+
+test('V3.3.1 HTTP: Project 360 Edit, Resource Mapping validation, safe unlink, Smart Mapping approve & Setup Wizard honest mode', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v331-'));
+  const filePath = path.join(tmpDir, 'store.json');
+  const storageAdapter = new LocalJsonStorageAdapter(filePath);
+  try {
+    await withApp(createApp({ storageAdapter }), async (baseUrl) => {
+      const headers = { 'Content-Type': 'application/json', 'x-tim-role': 'owner', 'x-tim-session': '1' };
+
+      // 1. Seeded TIM001 resources via GET /api/projects/:id/resources
+      const storeJson = await fetch(`${baseUrl}/api/store`).then((r) => r.json());
+      const tim001 = storeJson.projects.find((p) => p.code === 'TIM001');
+      assert.ok(tim001);
+
+      const resGet = await fetch(`${baseUrl}/api/projects/${tim001.id}/resources`).then((r) => r.json());
+      assert.equal(resGet.resources.github.repoFullName, 'taminhnghia/TTH-V1');
+      assert.equal(resGet.resources.vercel.projectName, 'tth-v1');
+      assert.equal(resGet.resources.supabase.projectRef, 'wgtlknioxjpnbbtehaoq');
+
+      // 2. Edit Project 360 metadata & confirm persistence
+      const tim002 = storeJson.projects.find((p) => p.code === 'TIM002');
+      assert.ok(tim002);
+      const editRes = await fetch(`${baseUrl}/api/projects/${tim002.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          name: `${tim002.name} (Edited)`,
+          version: '2.1.0',
+          priority: 'P1',
+          progress: 145, // clamped to 100
+          budgetUsd: -50, // clamped to 0
+          services: ['github', 'vercel'],
+        }),
+      });
+      assert.equal(editRes.status, 200);
+      const editJson = await editRes.json();
+      assert.equal(editJson.name, `${tim002.name} (Edited)`);
+      assert.equal(editJson.version, '2.1.0');
+      assert.equal(editJson.progress, 100);
+      assert.equal(editJson.budgetUsd, 0);
+
+      // 3. Reject unsafe URL on PUT /api/projects/:id/resources
+      const badUrlRes = await fetch(`${baseUrl}/api/projects/${tim002.id}/resources`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          vercel: { productionUrl: 'http://127.0.0.1:9999/secret' },
+        }),
+      });
+      assert.equal(badUrlRes.status, 400);
+
+      // 4. Valid resource save sets linked_unverified honestly
+      const saveRes = await fetch(`${baseUrl}/api/projects/${tim002.id}/resources`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          github: { repoFullName: 'taminhnghia/demo-app', branch: 'main' },
+          vercel: { projectName: 'demo-app', productionUrl: 'https://demo-app.vercel.app' },
+          supabase: { projectRef: 'abcdefghij1234567890' },
+          gemini: { model: 'gemini', enabled: true },
+        }),
+      });
+      assert.equal(saveRes.status, 200);
+      const saveJson = await saveRes.json();
+      assert.equal(saveJson.resources.github.status, 'linked_unverified');
+      assert.equal(saveJson.resources.vercel.domain, 'demo-app.vercel.app');
+
+      // 5. Safe unlink clears only project link, never deletes external resources
+      const unlinkRes = await fetch(`${baseUrl}/api/projects/${tim002.id}/resources/github/unlink`, {
+        method: 'POST',
+        headers,
+      });
+      assert.equal(unlinkRes.status, 200);
+      const unlinkJson = await unlinkRes.json();
+      assert.equal(unlinkJson.externalResourcesUntouched, true);
+      assert.equal(unlinkJson.resources.github.status, 'unlinked');
+      assert.equal(unlinkJson.resources.github.repoFullName, '');
+
+      // 6. Smart Auto Mapping endpoint returns summary + 44 candidates
+      const smartRes = await fetch(`${baseUrl}/api/portfolio/smart-mappings`);
+      assert.equal(smartRes.status, 200);
+      const smartJson = await smartRes.json();
+      assert.equal(smartJson.summary.total, 44);
+      assert.equal(smartJson.candidates.length, 44);
+
+      // 7. Setup Wizard acceptance returns honest mode ('simulated' when 0 live verified)
+      const wizRes = await fetch(`${baseUrl}/api/wizard/accept`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId: tim001.id,
+          serviceIds: ['github', 'vercel'],
+          checklistCompleted: 3,
+          checklistTotal: 5,
+          missingEnvCount: 0,
+        }),
+      });
+      assert.equal(wizRes.status, 201);
+      const wizJson = await wizRes.json();
+      assert.equal(wizJson.mode, 'simulated');
+      assert.ok(typeof wizJson.evidenceSummary === 'string' && wizJson.evidenceSummary.includes('GITHUB:linked_unverified'));
+      assert.ok(typeof wizJson.summary === 'string' && wizJson.summary.includes('0/4'));
+    });
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

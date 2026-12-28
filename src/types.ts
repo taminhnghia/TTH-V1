@@ -119,8 +119,89 @@ export interface Project {
   approvalRequiredForProd: boolean;
   classification?: ProjectClassification;
   groupId?: string;
+  resources?: ProjectResourceConfig;
   createdAt: string;
   updatedAt: string;
+}
+
+export type ProjectResourceLinkState =
+  | 'unlinked'
+  | 'linked_unverified'
+  | 'verified'
+  | 'error'
+  | 'ambiguous';
+
+export interface ProjectGithubResource {
+  repoFullName: string;
+  branch: string;
+  repositoryId?: string | null;
+  status: ProjectResourceLinkState;
+  verifiedAt: string | null;
+  latestCommitSha?: string | null;
+  ciStatus?: 'success' | 'failure' | 'pending' | 'unknown' | null;
+  lastError?: string | null;
+  source: 'manual' | 'github_api' | 'owner_confirmed';
+}
+
+export interface ProjectVercelResource {
+  projectName: string;
+  vercelProjectId?: string | null;
+  productionUrl: string;
+  domain: string;
+  status: ProjectResourceLinkState;
+  verifiedAt: string | null;
+  lastDeploymentStatus?: 'ready' | 'building' | 'error' | 'unknown' | null;
+  lastError?: string | null;
+  source: 'manual' | 'vercel_api' | 'owner_confirmed';
+}
+
+export interface ProjectSupabaseResource {
+  projectRef: string;
+  url?: string | null;
+  status: ProjectResourceLinkState;
+  verifiedAt: string | null;
+  lastError?: string | null;
+  source: 'manual' | 'supabase_api' | 'owner_confirmed';
+}
+
+export interface ProjectGeminiResource {
+  provider: 'gemini';
+  model: string;
+  status: ProjectResourceLinkState;
+  verifiedAt: string | null;
+  latencyMs?: number | null;
+  lastError?: string | null;
+  source: 'server_env' | 'manual' | 'owner_confirmed';
+}
+
+export interface ProjectResourceConfig {
+  github: ProjectGithubResource;
+  vercel: ProjectVercelResource;
+  supabase: ProjectSupabaseResource;
+  gemini: ProjectGeminiResource;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export type SmartMappingBucket = 'verified' | 'suggested' | 'ambiguous' | 'unknown';
+
+export interface SmartMappingOption {
+  repositoryId: string;
+  fullName: string;
+  defaultBranch: string;
+  confidence: number;
+  reason: string;
+}
+
+export interface SmartMappingCandidate {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  bucket: SmartMappingBucket;
+  currentRepo: string;
+  currentStatus: ProjectResourceLinkState;
+  options: SmartMappingOption[];
+  note: string;
 }
 
 export type ProjectClassification =
@@ -428,9 +509,11 @@ export interface SetupAcceptanceReport {
   projectId: string;
   serviceIds: string[];
   simulated: boolean;
+  mode?: 'live_verified' | 'partial_verified' | 'simulated';
   checklistCompleted: number;
   checklistTotal: number;
   missingEnvCount: number;
+  evidenceSummary?: string;
   summary: string;
   createdAt: string;
   createdBy: string;

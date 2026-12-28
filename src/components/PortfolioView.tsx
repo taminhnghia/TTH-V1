@@ -19,9 +19,10 @@ import type {
   Project,
   ProjectClassification,
   RoleId,
+  SmartMappingCandidate,
 } from '../types.ts';
 import { CLASSIFICATION_LABELS, LIFECYCLE_LABELS, formatDateTime, tr } from '../i18n.ts';
-import { apiRequest } from '../api.ts';
+import { apiRequest, approveSmartMappings, fetchSmartMappings } from '../api.ts';
 
 interface PortfolioViewProps {
   store: HubStore;
@@ -58,10 +59,20 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
   // Groups
   const [newGroupName, setNewGroupName] = useState('');
 
-  // GitHub Discovery
+  // GitHub Discovery & Smart Auto Mapping
   const [ghOwner, setGhOwner] = useState(store.discoverySync.github.owner || 'taminhnghia');
   const [syncingGh, setSyncingGh] = useState(false);
   const [mappingBusy, setMappingBusy] = useState(false);
+  const [smartMappings, setSmartMappings] = useState<{
+    summary: { verified: number; suggested: number; ambiguous: number; unknown: number; total: number };
+    candidates: SmartMappingCandidate[];
+    generatedAt: string;
+  } | null>(null);
+  const [loadingSmart, setLoadingSmart] = useState(false);
+  const [selectedMapRepo, setSelectedMapRepo] = useState<Record<string, string>>({});
+  const [checkedMapProjects, setCheckedMapProjects] = useState<Record<string, boolean>>({});
+  const [approvingSmart, setApprovingSmart] = useState(false);
+  const [smartBucketFilter, setSmartBucketFilter] = useState<'all' | 'verified' | 'suggested' | 'ambiguous' | 'unknown'>('all');
 
   // Vercel Discovery
   const [syncingVercel, setSyncingVercel] = useState(false);
@@ -80,13 +91,33 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
   // Master Production Setup
   const [masterSetup, setMasterSetup] = useState<MasterSetupResponse | null>(null);
 
+  const loadSmartMappings = async () => {
+    setLoadingSmart(true);
+    try {
+      const data = await fetchSmartMappings();
+      setSmartMappings(data);
+      const defaults: Record<string, string> = {};
+      data.candidates.forEach((c) => {
+        if (c.options.length > 0) defaults[c.projectId] = c.options[0].repositoryId;
+      });
+      setSelectedMapRepo((prev) => ({ ...defaults, ...prev }));
+    } catch {
+      // leave previous state untouched
+    } finally {
+      setLoadingSmart(false);
+    }
+  };
+
   useEffect(() => {
     if (tab === 'master_setup') {
       apiRequest<MasterSetupResponse>('/api/portfolio/master-setup')
         .then(setMasterSetup)
         .catch(() => {});
     }
-  }, [tab, store.projects.length]);
+    if (tab === 'github') {
+      void loadSmartMappings();
+    }
+  }, [tab, store.projects.length, store.repositories.length]);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -195,6 +226,40 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
       onNotify(status === 'verified' ? tr(lang, 'Đã xác minh liên kết repo.', 'Repository link verified.') : tr(lang, 'Đã từ chối đề xuất liên kết.', 'Link suggestion rejected.'));
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Decision failed', 'error');
+    }
+  };
+
+  const handleApproveSmartMappings = async () => {
+    if (!smartMappings) return;
+    const items = smartMappings.candidates
+      .filter(
+        (c) =>
+          (c.bucket === 'suggested' || c.bucket === 'ambiguous') &&
+          checkedMapProjects[c.projectId] &&
+          selectedMapRepo[c.projectId]
+      )
+      .map((c) => ({ projectId: c.projectId, repositoryId: selectedMapRepo[c.projectId] }));
+    if (items.length === 0) {
+      onNotify(tr(lang, 'Hãy chọn ít nhất 1 đề xuất liên kết để phê duyệt.', 'Select at least 1 mapping candidate to approve.'), 'error');
+      return;
+    }
+    setApprovingSmart(true);
+    try {
+      const res = await approveSmartMappings(items);
+      setCheckedMapProjects({});
+      await onRefresh();
+      await loadSmartMappings();
+      onNotify(
+        tr(
+          lang,
+          `Đã phê duyệt ${res.approved} liên kết (bỏ qua ${res.skippedVerified} đã xác minh, ${res.skippedMissing} thiếu repo).`,
+          `Approved ${res.approved} links (skipped ${res.skippedVerified} verified, ${res.skippedMissing} missing).`
+        )
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Approve failed', 'error');
+    } finally {
+      setApprovingSmart(false);
     }
   };
 
@@ -497,6 +562,154 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+
+          {/* SMART AUTO MAPPING (4 BUCKETS) */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {tr(lang, 'Smart Auto Mapping — Phân loại 4 nhóm cho toàn bộ 44 dự án', 'Smart Auto Mapping — 4-Bucket Review')}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {tr(
+                    lang,
+                    'Cần Chủ sở hữu phê duyệt trước khi gắn liên kết. Không bao giờ ghi đè liên kết đã xác minh live.',
+                    'Requires Owner approval before linking. Never overwrites already-verified links.'
+                  )}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={loadSmartMappings}
+                  disabled={loadingSmart}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingSmart ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  {tr(lang, 'Làm mới đề xuất', 'Refresh')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApproveSmartMappings}
+                  disabled={approvingSmart || role !== 'owner' || !smartMappings}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
+                >
+                  {approvingSmart ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  {tr(lang, 'Phê duyệt liên kết đã chọn', 'Approve Selected')}
+                </button>
+              </div>
+            </div>
+
+            {smartMappings && (
+              <>
+                <div className="px-5 py-3 bg-slate-50 dark:bg-slate-950 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-[11px]">
+                  {[
+                    { id: 'all' as const, label: tr(lang, `Tất cả (${smartMappings.summary.total})`, `All (${smartMappings.summary.total})`), cls: 'text-slate-700 dark:text-slate-200' },
+                    { id: 'verified' as const, label: tr(lang, `Đã xác minh (${smartMappings.summary.verified})`, `Verified (${smartMappings.summary.verified})`), cls: 'text-emerald-700 dark:text-emerald-400' },
+                    { id: 'suggested' as const, label: tr(lang, `Đề xuất liên kết (${smartMappings.summary.suggested})`, `Suggested (${smartMappings.summary.suggested})`), cls: 'text-blue-700 dark:text-blue-400' },
+                    { id: 'ambiguous' as const, label: tr(lang, `Có nhiều kết quả phù hợp (${smartMappings.summary.ambiguous})`, `Ambiguous (${smartMappings.summary.ambiguous})`), cls: 'text-amber-700 dark:text-amber-400' },
+                    { id: 'unknown' as const, label: tr(lang, `Chưa xác định (${smartMappings.summary.unknown})`, `Unknown (${smartMappings.summary.unknown})`), cls: 'text-slate-500 dark:text-slate-400' },
+                  ].map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setSmartBucketFilter(b.id)}
+                      className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                        smartBucketFilter === b.id
+                          ? 'border-blue-600 bg-white dark:bg-slate-900 ' + b.cls
+                          : 'border-transparent hover:bg-white/60 dark:hover:bg-slate-900/60 ' + b.cls
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                  <table className="w-full text-left text-xs min-w-[780px]">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {smartMappings.candidates
+                        .filter((c) => smartBucketFilter === 'all' || c.bucket === smartBucketFilter)
+                        .map((c) => {
+                          const canSelect = (c.bucket === 'suggested' || c.bucket === 'ambiguous') && c.options.length > 0 && role === 'owner';
+                          const bucketLabel =
+                            c.bucket === 'verified'
+                              ? tr(lang, 'Đã xác minh', 'Verified')
+                              : c.bucket === 'suggested'
+                              ? tr(lang, 'Đề xuất liên kết', 'Suggested')
+                              : c.bucket === 'ambiguous'
+                              ? tr(lang, 'Có nhiều kết quả phù hợp', 'Ambiguous')
+                              : tr(lang, 'Chưa xác định', 'Unknown');
+                          const bucketColor =
+                            c.bucket === 'verified'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : c.bucket === 'suggested'
+                              ? 'text-blue-700 dark:text-blue-400'
+                              : c.bucket === 'ambiguous'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-slate-500';
+                          return (
+                            <tr key={c.projectId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="py-2.5 px-4 w-10">
+                                <input
+                                  type="checkbox"
+                                  disabled={!canSelect}
+                                  checked={Boolean(checkedMapProjects[c.projectId])}
+                                  onChange={(e) =>
+                                    setCheckedMapProjects((prev) => ({
+                                      ...prev,
+                                      [c.projectId]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td className="py-2.5 px-2 font-mono font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                                {c.projectCode}
+                              </td>
+                              <td className="py-2.5 px-2 max-w-[200px] truncate text-slate-700 dark:text-slate-300">
+                                {c.projectName}
+                              </td>
+                              <td className={`py-2.5 px-2 font-medium whitespace-nowrap ${bucketColor}`}>
+                                {bucketLabel}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                {c.bucket === 'verified' ? (
+                                  <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                                    {c.currentRepo || '—'}
+                                  </span>
+                                ) : c.options.length > 0 ? (
+                                  <select
+                                    value={selectedMapRepo[c.projectId] || c.options[0].repositoryId}
+                                    onChange={(e) =>
+                                      setSelectedMapRepo((prev) => ({
+                                        ...prev,
+                                        [c.projectId]: e.target.value,
+                                      }))
+                                    }
+                                    className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono max-w-[280px]"
+                                  >
+                                    {c.options.map((o) => (
+                                      <option key={o.repositoryId} value={o.repositoryId}>
+                                        {o.fullName} ({o.confidence}%)
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="text-slate-400">{tr(lang, 'Chưa tìm thấy repo phù hợp', 'No matching repo found')}</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-[11px] text-slate-500 max-w-xs truncate">
+                                {c.note}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
 
           {store.projectRepositoryLinks.length > 0 && (

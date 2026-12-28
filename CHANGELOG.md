@@ -1,5 +1,23 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.3.1 (2026-12-28) — Project 360 Resource Management
+
+### Project 360 Edit & Resource Mapping Engine (`resourceEngine.ts`, `server.ts`, `src/components/ProjectModals.tsx`)
+- Added inline **Chỉnh sửa dự án** form inside `Project360Drawer` for all 44+ projects (name, description, version, category, lifecycle status, priority, progress clamped `0–100`, budget clamped `>= 0`, and linked services) with strict server-side field allowlisting on `PUT /api/projects/:id`.
+- Added unified `project.resources` (`GitHub`, `Vercel`, `Supabase`, `Gemini`) tracking project-level verification status separately from system-level adapter health (`PRJ:* · SYS:*`).
+- Added API routes: `GET /api/projects/:id/resources`, `PUT /api/projects/:id/resources`, `POST /api/projects/:id/resources/:kind/unlink` (never deletes external resources), `POST /api/projects/:id/resources/verify` (mutex released during live probes), and `POST /api/projects/:id/resources/sync`.
+- Hardened `validateRepoFullName()` to reject `.`/`..` path traversal segments and `validateOptionalHttpsUrl()` to block non-HTTPS/private/metadata URLs.
+- Fixed canonical Owner-confirmed metadata for `TIM001` (`taminhnghia/TTH-V1@main`, Vercel `tth-v1` / `https://tth-v1.vercel.app/`, Supabase `wgtlknioxjpnbbtehaoq`, AI provider `gemini`) marked honestly as `linked_unverified` until live probe passes, while demoting legacy `TIM-TECH-HUB` primary links to `companion` without deleting any repository or history.
+
+### Smart Auto Mapping & Live Setup Wizard (`src/components/PortfolioView.tsx`, `src/components/SetupWizardView.tsx`)
+- Added 4-bucket Smart Auto Mapping (`verified`, `suggested`, `ambiguous`, `unknown`) via `GET /api/portfolio/smart-mappings` and Owner bulk approval via `POST /api/portfolio/smart-mappings/approve` (never overwrites already-verified links).
+- Replaced the simulated-only Setup Wizard with live System vs Project resource checks, real **Xác minh thực tế ngay** & **Đồng bộ dữ liệu** actions, and honest acceptance report mode classification (`live_verified`, `partial_verified`, `simulated`) based on verified project resources.
+- Updated Live Context Engine (`contextEngine.ts`) to prioritize unified `project.resources` so One Command 2.0 reads `taminhnghia/TTH-V1@main` for `TIM001`.
+
+### Preserved Baseline & Tests
+- Preserved Vercel Adapter Fix commit `3bf65ff` (widened `buildVercelScopedUrl` endpoint type to include `/v9/projects/${string}`), Gemini Gateway V3.2.3, One Command 2.0 V3.3.0, **44 projects**, **18 AI agents**, **17 services**, and **15 integrations**.
+- Added V3.3.1 unit and HTTP integration tests in `tests/reliability.test.mjs` (**17/17 PASS**); `npm test` (**16/16 PASS**); `tsc --noEmit` (0 errors); `vite build` PASS.
+
 ## V3.3.0 (2026-12-28) — Production AI Software Factory & One Command 2.0
 
 ### One Command 2.0 & Live Context Engine (`contextEngine.ts`, `server.ts`, `src/components/FactoryView.tsx`)
