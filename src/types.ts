@@ -1586,6 +1586,8 @@ export interface UniversalVercelDiscoveryReport {
   tokenConfigured: boolean;
   tokenValid: boolean | null;
   userIdentity: string | null;
+  configuredScope?: { teamId: string | null; teamSlug: string | null };
+  teamsApiError?: string | null;
   teamsChecked: UniversalVercelTeam[];
   projects: UniversalVercelProjectEntry[];
   diagnosis: string;

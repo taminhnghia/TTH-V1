@@ -182,7 +182,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.4.1';
+const SCHEMA_VERSION = '3.4.2';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1977,7 +1977,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.4.1',
+          'User-Agent': 'TIM-TECH-HUB/3.4.2',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2081,7 +2081,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             vcJson = (await vcRes.json()) as typeof vcJson;
           } else if (vcRes.status === 404) {
             // TH76: Never fail prematurely on hardcoded team — scan personal + ALL accessible teams!
-            const universal = await discoverVercelAllTeamsAndProjects(vcToken);
+            const universal = await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env });
             const matched = matchVercelProjectForRepo({
               inventory: universal.projects,
               repoFullName: snapshot.github.repoFullName || null,
@@ -2300,15 +2300,23 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         if (directRes.ok) {
           liveVercelDep = (await directRes.json()) as Record<string, unknown>;
         } else if (directRes.status === 404) {
-          // TH76: Multi-team + personal fallback before declaring missing!
-          const universal = await discoverVercelAllTeamsAndProjects(vcToken);
+          // TH76/V3.4.2: Multi-team + personal fallback matching by repo → domain → projectName!
+          const universal = await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env });
           const wantedName = snap.vercel.projectName.toLowerCase();
           const wantedId = (snap.vercel.vercelProjectId || '').toLowerCase();
-          const matchedEntry = universal.projects.find(
-            (p) =>
-              p.name.toLowerCase() === wantedName ||
-              (wantedId && p.id.toLowerCase() === wantedId)
-          );
+          const repoMatched = matchVercelProjectForRepo({
+            inventory: universal.projects,
+            repoFullName: snap.github.repoFullName || null,
+            domain: snap.vercel.domain || null,
+            projectNameHint: snap.vercel.projectName || project.name,
+          });
+          const matchedEntry =
+            repoMatched.project ||
+            universal.projects.find(
+              (p) =>
+                p.name.toLowerCase() === wantedName ||
+                (wantedId && p.id.toLowerCase() === wantedId)
+            );
           if (matchedEntry) {
             liveVercelDep = {
               id: matchedEntry.id,
@@ -2319,7 +2327,8 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
                 ? { production: { id: matchedEntry.latestDeploymentId, url: matchedEntry.productionUrl.replace(/^https?:\/\//, ''), readyState: matchedEntry.readyState } }
                 : undefined,
             };
-            notes.push(`Đã quét ${universal.teamsChecked.length} phạm vi Vercel (${universal.projects.length} projects) và tìm thấy "${matchedEntry.name}" (${matchedEntry.scopeType === 'personal' ? 'Personal' : matchedEntry.teamSlug || matchedEntry.teamId}).`);
+            const viaReason = repoMatched.project ? ` (${repoMatched.reason})` : '';
+            notes.push(`Đã quét ${universal.teamsChecked.length} phạm vi Vercel (${universal.projects.length} projects) và tìm thấy "${matchedEntry.name}" (${matchedEntry.scopeType === 'personal' ? 'Personal' : matchedEntry.teamSlug || matchedEntry.teamId})${viaReason}.`);
           } else {
             const legacyProjects = await fetchVercelTeamProjects(vcToken);
             const legacyMatched = legacyProjects.find(
@@ -2355,7 +2364,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.4.1',
+              'User-Agent': 'TIM-TECH-HUB/3.4.2',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -2555,10 +2564,10 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     });
   });
 
-  // --- V3.4.1 TH76: UNIVERSAL VERCEL MULTI-TEAM DISCOVERY ---
+  // --- V3.4.2 TH76: UNIVERSAL VERCEL MULTI-TEAM DISCOVERY ---
   app.get('/api/inventory/vercel/discover', async (_req: Request, res: Response) => {
     const vcToken = (process.env.VERCEL_TOKEN || '').trim();
-    const report = await discoverVercelAllTeamsAndProjects(vcToken);
+    const report = await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env });
     res.json(report);
   });
 
@@ -2567,7 +2576,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     await syncStoreForRead();
     ensureProjectResourceDefaults(store);
     const vcToken = (process.env.VERCEL_TOKEN || '').trim();
-    const vcReport = vcToken ? await discoverVercelAllTeamsAndProjects(vcToken).catch(() => null) : null;
+    const vcReport = vcToken ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null) : null;
     const inventory = buildGlobalResourceInventory(store, vcReport?.projects || []);
     res.json(inventory);
   });
@@ -2576,7 +2585,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     await syncStoreForRead();
     ensureProjectResourceDefaults(store);
     const vcToken = (process.env.VERCEL_TOKEN || '').trim();
-    const vcReport = vcToken ? await discoverVercelAllTeamsAndProjects(vcToken).catch(() => null) : null;
+    const vcReport = vcToken ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null) : null;
     const checks = buildServiceAccessMatrix({ store, vercelReport: vcReport, env: process.env });
     res.json({ checks, vercelReport: vcReport, checkedAt: new Date().toISOString() });
   });
@@ -2608,7 +2617,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     }
     const ghToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
     const vcToken = (process.env.VERCEL_TOKEN || '').trim();
-    const vcReport = vcToken ? await discoverVercelAllTeamsAndProjects(vcToken).catch(() => null) : null;
+    const vcReport = vcToken ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null) : null;
     const branch = typeof req.body?.branch === 'string' && req.body.branch.trim()
       ? req.body.branch.trim()
       : project.resources?.github.branch || 'main';
@@ -2860,7 +2869,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
               step.message = `Đã gắn ${snap.github.repoFullName}@${snap.github.branch} (chờ GITHUB_TOKEN để xác minh live).`;
             } else {
               const ghRes = await fetch(`https://api.github.com/repos/${snap.github.repoFullName}`, {
-                headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'TIM-TECH-HUB/3.4.1' },
+                headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'TIM-TECH-HUB/3.4.2' },
                 redirect: 'error',
                 signal: AbortSignal.timeout(8_000),
               });
@@ -8401,7 +8410,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.4.1',
+            'User-Agent': 'TIM-TECH-HUB/3.4.2',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),

@@ -50,6 +50,7 @@ import {
   detectDatabaseProvidersFromEvidence,
   discoverVercelAllTeamsAndProjects,
   extractEnvKeyNamesFromExample,
+  matchVercelProjectForRepo,
 } from '../discoveryEngine.ts';
 import {
   FACTORY_PIPELINE_STAGES,
@@ -502,7 +503,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.4.1');
+    assert.equal(live.version, '3.4.2');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1005,7 +1006,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.4.1');
+      assert.equal(statusJson.schemaVersion, '3.4.2');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1568,7 +1569,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.4.1');
+  assert.equal(ev.sourceVersion, '3.4.2');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1667,7 +1668,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.4.1');
+  assert.equal(tim001.resources.github.sourceVersion, '3.4.2');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1781,7 +1782,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.4.1');
+      assert.equal(gwHealth.hubVersion, '3.4.2');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2017,3 +2018,140 @@ test('V3.4.1 HTTP: TH81 Batch Resolution (UNKNOWN != READY), TH84 GoLive integri
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('V3.4.2 Vercel Discovery Scope: defaults to process.env, surfaces /v2/teams errors, paginates teams, and matches TIM001/TIM005', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevTeamId = process.env.VERCEL_TEAM_ID;
+  const prevTeamSlug = process.env.VERCEL_TEAM_SLUG;
+  const jsonRes = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+  try {
+    // Case A: VERCEL_TEAM_ID set in process.env, caller omits options completely, /v2/teams returns 403
+    process.env.VERCEL_TEAM_ID = 'team_nexo_01';
+    delete process.env.VERCEL_TEAM_SLUG;
+
+    const seenUrlsA = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      seenUrlsA.push(u);
+      if (u.endsWith('/v2/user')) return jsonRes({ user: { username: 'taminhnghia' } });
+      if (u.includes('/v2/teams')) return jsonRes({ error: { code: 'forbidden', message: 'Scope missing teams:read' } }, 403);
+      if (u.includes('/v10/projects') && u.includes('teamId=team_nexo_01')) {
+        return jsonRes({
+          projects: [
+            {
+              id: 'prj_nexoone',
+              name: 'nexoone-asia',
+              link: { type: 'github', org: 'taminhnghia', repo: 'NEXOONE-ASIA' },
+              targets: { production: { id: 'dpl_nexo', readyState: 'READY', alias: ['nexoone.asia'] } },
+            },
+          ],
+          pagination: { next: null },
+        });
+      }
+      if (u.includes('/v10/projects') && !u.includes('teamId=') && !u.includes('slug=')) {
+        return jsonRes({
+          projects: [
+            {
+              id: 'prj_tth',
+              name: 'tth-v1',
+              link: { type: 'github', org: 'taminhnghia', repo: 'TTH-V1' },
+              targets: { production: { id: 'dpl_tth', readyState: 'READY', alias: ['tth-v1.vercel.app'] } },
+            },
+          ],
+          pagination: { next: null },
+        });
+      }
+      return jsonRes({ error: 'unexpected url ' + u }, 404);
+    };
+
+    // Intentionally pass NO second argument (no options.env)
+    const reportA = await discoverVercelAllTeamsAndProjects('fake-vc-token');
+    assert.equal(reportA.configuredScope?.teamId, 'team_nexo_01');
+    assert.equal(reportA.configuredScope?.teamSlug, null);
+    assert.ok(seenUrlsA.some((u) => u.includes('teamId=team_nexo_01')), 'Must query configured VERCEL_TEAM_ID from process.env');
+    assert.equal(reportA.teamsChecked.length, 2, 'Must scan Personal + configured Team ID even when /v2/teams fails');
+    assert.ok(reportA.teamsApiError && reportA.teamsApiError.includes('403'), 'Must NOT swallow /v2/teams HTTP 403 error');
+    assert.equal(reportA.diagnosisCode, 'PARTIAL_ACCESS');
+    assert.equal(reportA.projects.length, 2);
+
+    const mTim001Repo = matchVercelProjectForRepo({
+      inventory: reportA.projects,
+      repoFullName: 'taminhnghia/TTH-V1',
+      domain: 'tth-v1.vercel.app',
+    });
+    assert.equal(mTim001Repo.status, 'matched');
+    assert.equal(mTim001Repo.project?.name, 'tth-v1');
+
+    const mTim005Repo = matchVercelProjectForRepo({
+      inventory: reportA.projects,
+      repoFullName: 'taminhnghia/NEXOONE-ASIA',
+      domain: 'nexoone.asia',
+    });
+    assert.equal(mTim005Repo.status, 'matched');
+    assert.equal(mTim005Repo.project?.name, 'nexoone-asia');
+
+    const mTim005Domain = matchVercelProjectForRepo({
+      inventory: reportA.projects,
+      domain: 'nexoone.asia',
+    });
+    assert.equal(mTim005Domain.status, 'matched');
+    assert.equal(mTim005Domain.project?.name, 'nexoone-asia');
+
+    // Case B: Slug-only VERCEL_TEAM_SLUG + paginated /v2/teams enriches scope without duplicating & labels scopeType === 'team'
+    delete process.env.VERCEL_TEAM_ID;
+    process.env.VERCEL_TEAM_SLUG = 'tim-ecosystem';
+
+    const seenTeamUrlsB = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/v2/user')) return jsonRes({ user: { username: 'taminhnghia' } });
+      if (u.includes('/v2/teams')) {
+        seenTeamUrlsB.push(u);
+        if (u.includes('until=1700000001')) {
+          return jsonRes({
+            teams: [{ id: 'team_tim_eco', slug: 'tim-ecosystem', name: 'TIM Ecosystem' }],
+            pagination: { next: null },
+          });
+        }
+        return jsonRes({
+          teams: [{ id: 'team_other', slug: 'other-team', name: 'Other Team' }],
+          pagination: { next: 1700000001 },
+        });
+      }
+      if (u.includes('/v10/projects') && u.includes('teamId=team_tim_eco')) {
+        return jsonRes({
+          projects: [
+            {
+              id: 'prj_slug_nexo',
+              name: 'nexoone-asia',
+              link: { type: 'github', org: 'taminhnghia', repo: 'NEXOONE-ASIA' },
+              targets: { production: { id: 'dpl_n2', readyState: 'READY', alias: ['nexoone.asia'] } },
+            },
+          ],
+          pagination: { next: null },
+        });
+      }
+      return jsonRes({ projects: [], pagination: { next: null } });
+    };
+
+    const reportB = await discoverVercelAllTeamsAndProjects('fake-vc-token');
+    assert.equal(seenTeamUrlsB.length, 2, 'Must follow /v2/teams pagination.next cursor');
+    assert.equal(reportB.teamsApiError, null);
+    assert.equal(reportB.configuredScope?.teamSlug, 'tim-ecosystem');
+    // Personal + other-team + tim-ecosystem (enriched, NOT duplicated!)
+    assert.equal(reportB.teamsChecked.length, 3, 'Must enrich slug-only configured team without creating a duplicate scope');
+    const ecoScope = reportB.teamsChecked.find((t) => t.slug === 'tim-ecosystem');
+    assert.equal(ecoScope?.id, 'team_tim_eco');
+    assert.equal(ecoScope?.scopeType, 'team');
+    assert.equal(reportB.projects[0]?.scopeType, 'team');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevTeamId === undefined) delete process.env.VERCEL_TEAM_ID;
+    else process.env.VERCEL_TEAM_ID = prevTeamId;
+    if (prevTeamSlug === undefined) delete process.env.VERCEL_TEAM_SLUG;
+    else process.env.VERCEL_TEAM_SLUG = prevTeamSlug;
+  }
+});
+

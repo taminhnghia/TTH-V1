@@ -24,6 +24,7 @@ import type {
   ServiceAccessCheckItem,
   ServiceAdapterContract,
   ServiceItem,
+  UniversalVercelDiscoveryReport,
 } from '../types.ts';
 import { formatDateTime, tr } from '../i18n.ts';
 import {
@@ -70,6 +71,7 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
   >([]);
   const [servicesTab, setServicesTab] = useState<'adapters' | 'access' | 'inventory'>('adapters');
   const [accessChecks, setAccessChecks] = useState<ServiceAccessCheckItem[]>([]);
+  const [vercelDiscovery, setVercelDiscovery] = useState<UniversalVercelDiscoveryReport | null>(null);
   const [globalInventory, setGlobalInventory] = useState<GlobalInventoryReport | null>(null);
   const [loadingSubTab, setLoadingSubTab] = useState(false);
 
@@ -92,6 +94,7 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
     try {
       const res = await fetchServiceAccessCheck();
       setAccessChecks(res.checks || []);
+      setVercelDiscovery(res.vercelReport || null);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Không kiểm tra được quyền truy cập dịch vụ', 'error');
     } finally {
@@ -297,6 +300,53 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
                 </tbody>
               </table>
             </div>
+            {vercelDiscovery && (
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    {tr(lang, 'Chi tiết phạm vi Vercel đã quét', 'Scanned Vercel Scopes')}
+                  </p>
+                  <span className="font-mono text-[11px] text-slate-500">
+                    {vercelDiscovery.diagnosisCode}
+                    {vercelDiscovery.configuredScope?.teamId ? ` · TEAM_ID=${vercelDiscovery.configuredScope.teamId}` : ''}
+                    {vercelDiscovery.configuredScope?.teamSlug ? ` · SLUG=${vercelDiscovery.configuredScope.teamSlug}` : ''}
+                  </span>
+                </div>
+                {vercelDiscovery.teamsApiError && (
+                  <p className="rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                    {vercelDiscovery.teamsApiError}
+                  </p>
+                )}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <tr>
+                        <th className="py-1.5 pr-3">Phạm vi</th>
+                        <th className="py-1.5 pr-3">Loại</th>
+                        <th className="py-1.5 pr-3">ID / Slug</th>
+                        <th className="py-1.5 pr-3">Trạng thái</th>
+                        <th className="py-1.5 pr-3">Số project</th>
+                        <th className="py-1.5">Lỗi / Nguyên nhân</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {vercelDiscovery.teamsChecked.map((t, idx) => (
+                        <tr key={`${t.scopeType}-${t.id || t.slug || idx}`}>
+                          <td className="py-1.5 pr-3 font-medium text-slate-800 dark:text-slate-200">{t.name}</td>
+                          <td className="py-1.5 pr-3 font-mono text-slate-500">{t.scopeType}</td>
+                          <td className="py-1.5 pr-3 font-mono text-slate-500">{[t.id, t.slug].filter(Boolean).join(' / ') || 'personal'}</td>
+                          <td className={`py-1.5 pr-3 font-mono font-semibold ${t.accessible ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                            {t.accessible ? 'OK' : 'DENIED'}
+                          </td>
+                          <td className="py-1.5 pr-3">{t.projectCount}</td>
+                          <td className="py-1.5 text-slate-500">{t.error || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </section>
         )}
 

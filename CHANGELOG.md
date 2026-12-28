@@ -1,5 +1,18 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.4.2 (2026-12-28) — Vercel Discovery Scope Hotfix
+
+### Fixed
+- **Default Team Environment Scope (`discoveryEngine.ts`)**: `discoverVercelAllTeamsAndProjects()` now defaults `options?.env ?? process.env` instead of silently ignoring `process.env.VERCEL_TEAM_ID` and `VERCEL_TEAM_SLUG` when callers omit `options`.
+- **Explicit Call Sites & Sync Matching (`server.ts`)**: Passed `{ env: process.env }` explicitly to all 6 `discoverVercelAllTeamsAndProjects()` call sites (`resources/verify`, `resources/sync`, `/api/inventory/vercel/discover`, `/api/inventory/global`, `/api/services/access-check`, `/api/projects/:id/discover-from-repo`). Upgraded `resources/sync` HTTP 404 fallback to match via `matchVercelProjectForRepo()` (GitHub repo → domain → project name hint).
+- **Team Slug, Pagination & Error Visibility (`discoveryEngine.ts`, `src/types.ts`)**:
+  - Queues configured `VERCEL_TEAM_ID` and/or `VERCEL_TEAM_SLUG` even when `/v2/teams` does not return the team or fails; enriches matching team entries without duplicating scopes.
+  - Paginates `/v2/teams?limit=100` using `pagination.next` (up to 10 pages with cursor cycle guard).
+  - Stopped swallowing `/v2/teams` API errors: records `teamsApiError` with explicit HTTP `401/403/429` Vietnamese diagnosis, marks `diagnosisCode = 'PARTIAL_ACCESS'` when projects exist, and exposes `configuredScope`.
+  - Fixed `normalizeVercelProjectItem()` `scopeType` to check `teamId || teamSlug` so slug-only teams are labeled `'team'` instead of `'personal'`.
+- **Scope Diagnostic UI (`src/components/ControlCentersView.tsx`)**: Added **Chi tiết phạm vi Vercel đã quét** table under Service Access Matrix displaying every scanned scope, `scopeType`, `id / slug`, status (`OK`/`DENIED`), project count, error reason, `configuredScope`, and `teamsApiError` warning banner.
+- **Regression Test (`tests/reliability.test.mjs`)**: Added V3.4.2 regression test covering omitted `options.env` with `process.env.VERCEL_TEAM_ID`, `/v2/teams` HTTP `403` error reporting, paginated `/v2/teams` enrichment without duplication, slug-only `scopeType === 'team'`, and `matchVercelProjectForRepo()` for `TIM001` (`tth-v1`) and `TIM005` (`nexoone-asia`).
+
 ## V3.4.1 (2026-12-28) — Universal Resource Discovery · Smart Batch Setup · Multi-Cloud Connect (TH76–TH87)
 
 ### Universal Discovery & Multi-Cloud (TH76–TH80)

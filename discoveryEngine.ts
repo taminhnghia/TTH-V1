@@ -78,7 +78,7 @@ function normalizeVercelProjectItem(
     name: String(raw.name || ''),
     teamId,
     teamSlug,
-    scopeType: teamId ? 'team' : 'personal',
+    scopeType: teamId || teamSlug ? 'team' : 'personal',
     repoFullName,
     productionBranch: typeof link.productionBranch === 'string' ? link.productionBranch : null,
     productionUrl: primaryDomain ? `https://${primaryDomain}` : null,
@@ -94,6 +94,10 @@ export async function discoverVercelAllTeamsAndProjects(
   options?: { fetcher?: FetchLike; env?: NodeJS.ProcessEnv; apiBase?: string }
 ): Promise<UniversalVercelDiscoveryReport> {
   const discoveredAt = new Date().toISOString();
+  const env = options?.env ?? process.env;
+  const envTeamId = env.VERCEL_TEAM_ID?.trim() || null;
+  const envTeamSlug = env.VERCEL_TEAM_SLUG?.trim() || null;
+  const configuredScope = { teamId: envTeamId, teamSlug: envTeamSlug };
   const cleanToken = (token || '').trim();
   if (!cleanToken) {
     return {
@@ -101,6 +105,8 @@ export async function discoverVercelAllTeamsAndProjects(
       tokenConfigured: false,
       tokenValid: null,
       userIdentity: null,
+      configuredScope,
+      teamsApiError: null,
       teamsChecked: [],
       projects: [],
       diagnosis: 'Chưa cấu hình VERCEL_TOKEN trên máy chủ.',
@@ -117,6 +123,7 @@ export async function discoverVercelAllTeamsAndProjects(
 
   // 1. Validate token & fetch user identity
   let userIdentity: string | null = null;
+  let userScopeNote: string | null = null;
   try {
     const userRes = await fetcher(`${apiBase}/v2/user`, {
       headers,
@@ -129,6 +136,8 @@ export async function discoverVercelAllTeamsAndProjects(
         tokenConfigured: true,
         tokenValid: false,
         userIdentity: null,
+        configuredScope,
+        teamsApiError: null,
         teamsChecked: [],
         projects: [],
         diagnosis: 'Vercel trả HTTP 401 khi kiểm tra /v2/user — Token không hợp lệ hoặc đã bị thu hồi.',
@@ -141,6 +150,8 @@ export async function discoverVercelAllTeamsAndProjects(
     if (userRes.ok) {
       const uJson = (await userRes.json()) as { user?: { username?: string; email?: string } };
       userIdentity = uJson.user?.username || uJson.user?.email || null;
+    } else {
+      userScopeNote = `GET /v2/user trả HTTP ${userRes.status} (tiếp tục quét các phạm vi đã cấu hình).`;
     }
   } catch (err) {
     return {
@@ -148,6 +159,8 @@ export async function discoverVercelAllTeamsAndProjects(
       tokenConfigured: true,
       tokenValid: null,
       userIdentity: null,
+      configuredScope,
+      teamsApiError: null,
       teamsChecked: [],
       projects: [],
       diagnosis: `Không kết nối được Vercel API /v2/user: ${redactSecrets(err instanceof Error ? err.message : String(err))}`,
@@ -158,45 +171,106 @@ export async function discoverVercelAllTeamsAndProjects(
     };
   }
 
-  // 2. Discover ALL accessible teams (never hardcode a single team!)
+  // 2. Discover ALL accessible teams (never hardcode a single team; always honor configured VERCEL_TEAM_ID / VERCEL_TEAM_SLUG!)
   const teamsToScan: Array<{ id: string | null; slug: string | null; name: string; scopeType: 'personal' | 'team' }> = [
     { id: null, slug: null, name: userIdentity ? `Personal (${userIdentity})` : 'Personal Account', scopeType: 'personal' },
   ];
-  const teamIdSet = new Set<string>();
-  const envTeamId = options?.env?.VERCEL_TEAM_ID?.trim();
-  const envTeamSlug = options?.env?.VERCEL_TEAM_SLUG?.trim();
-  if (envTeamId) {
-    teamsToScan.push({ id: envTeamId, slug: envTeamSlug || null, name: envTeamSlug || envTeamId, scopeType: 'team' });
-    teamIdSet.add(envTeamId);
+  const teamIdMap = new Map<string, number>();
+  const teamSlugMap = new Map<string, number>();
+
+  if (envTeamId || envTeamSlug) {
+    const idx = teamsToScan.length;
+    teamsToScan.push({
+      id: envTeamId,
+      slug: envTeamSlug,
+      name: envTeamSlug || envTeamId || 'Configured Team',
+      scopeType: 'team',
+    });
+    if (envTeamId) teamIdMap.set(envTeamId, idx);
+    if (envTeamSlug) teamSlugMap.set(envTeamSlug.toLowerCase(), idx);
   }
 
-  try {
-    const teamsRes = await fetcher(`${apiBase}/v2/teams?limit=50`, {
-      headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (teamsRes.ok) {
-      const tJson = (await teamsRes.json()) as { teams?: Array<{ id?: string; slug?: string; name?: string }> };
-      for (const t of tJson.teams || []) {
-        if (!t.id || teamIdSet.has(t.id)) continue;
-        teamIdSet.add(t.id);
+  // Paginate /v2/teams and NEVER swallow errors silently!
+  let teamsApiError: string | null = null;
+  let anyAccessError = false;
+  let teamsUntil: string | number | undefined;
+  const seenTeamCursors = new Set<string>();
+  for (let page = 0; page < 10; page++) {
+    const teamsUrl = new URL(`${apiBase}/v2/teams`);
+    teamsUrl.searchParams.set('limit', '100');
+    if (teamsUntil !== undefined) teamsUrl.searchParams.set('until', String(teamsUntil));
+    try {
+      const teamsRes = await fetcher(teamsUrl, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!teamsRes.ok) {
+        anyAccessError = true;
+        teamsApiError =
+          teamsRes.status === 401 || teamsRes.status === 403
+            ? `GET /v2/teams trả HTTP ${teamsRes.status} — Token không đủ quyền liệt kê tất cả teams (vẫn quét personal và team đã cấu hình).`
+            : teamsRes.status === 429
+            ? 'GET /v2/teams trả HTTP 429 — Vercel API tạm giới hạn tốc độ.'
+            : `GET /v2/teams trả HTTP ${teamsRes.status} — Không thể liệt kê đầy đủ teams.`;
+        break;
+      }
+      const tJson = (await teamsRes.json()) as {
+        teams?: Array<{ id?: string; slug?: string; name?: string }>;
+        pagination?: { next?: number | string | null };
+      };
+      const teamItems = Array.isArray(tJson.teams) ? tJson.teams : [];
+      for (const t of teamItems) {
+        const tid = t.id?.trim() || null;
+        const tslug = t.slug?.trim() || null;
+        const tslugKey = tslug ? tslug.toLowerCase() : null;
+        const existingIdx =
+          (tid && teamIdMap.has(tid) ? teamIdMap.get(tid) : undefined) ??
+          (tslugKey && teamSlugMap.has(tslugKey) ? teamSlugMap.get(tslugKey) : undefined);
+
+        if (existingIdx !== undefined) {
+          // Enrich pre-configured team entry with missing id/slug/name returned by /v2/teams
+          const existing = teamsToScan[existingIdx];
+          if (!existing.id && tid) {
+            existing.id = tid;
+            teamIdMap.set(tid, existingIdx);
+          }
+          if (!existing.slug && tslug) {
+            existing.slug = tslug;
+            teamSlugMap.set(tslug.toLowerCase(), existingIdx);
+          }
+          if (t.name && (!existing.name || existing.name === existing.id || existing.name === existing.slug)) {
+            existing.name = t.name;
+          }
+          continue;
+        }
+        if (!tid && !tslug) continue;
+        const newIdx = teamsToScan.length;
         teamsToScan.push({
-          id: t.id,
-          slug: t.slug || null,
-          name: t.name || t.slug || t.id,
+          id: tid,
+          slug: tslug,
+          name: t.name || tslug || tid || 'Team',
           scopeType: 'team',
         });
+        if (tid) teamIdMap.set(tid, newIdx);
+        if (tslugKey) teamSlugMap.set(tslugKey, newIdx);
       }
+      const next = tJson.pagination?.next;
+      if (next === null || next === undefined || teamItems.length === 0) break;
+      const cursorKey = String(next);
+      if (seenTeamCursors.has(cursorKey)) break;
+      seenTeamCursors.add(cursorKey);
+      teamsUntil = next;
+    } catch (err) {
+      anyAccessError = true;
+      teamsApiError = `Lỗi kết nối GET /v2/teams: ${redactSecrets(err instanceof Error ? err.message : String(err))}`;
+      break;
     }
-  } catch {
-    // Keep scanning personal + configured env team honestly
   }
 
-  // 3. Paginate /v10/projects across EVERY discovered scope (personal + all teams)
+  // 3. Paginate /v10/projects across EVERY discovered scope (personal + configured + all teams)
   const teamsChecked: UniversalVercelTeam[] = [];
   const projectMap = new Map<string, UniversalVercelProjectEntry>();
-  let anyAccessError = false;
 
   for (const scope of teamsToScan) {
     let until: string | number | undefined;
@@ -221,7 +295,12 @@ export async function discoverVercelAllTeamsAndProjects(
         if (!res.ok) {
           accessible = false;
           anyAccessError = true;
-          scopeErr = `HTTP ${res.status} (${scope.name})`;
+          scopeErr =
+            res.status === 401 || res.status === 403
+              ? `HTTP ${res.status} (${scope.name}) — Token thiếu quyền đọc project trong phạm vi này.`
+              : res.status === 404
+              ? `HTTP 404 (${scope.name}) — Không tìm thấy team/slug hoặc Token không thuộc phạm vi này.`
+              : `HTTP ${res.status} (${scope.name})`;
           break;
         }
         const json = (await res.json()) as {
@@ -233,7 +312,13 @@ export async function discoverVercelAllTeamsAndProjects(
           const entry = normalizeVercelProjectItem(raw, scope.id, scope.slug);
           if (!entry.id) continue;
           const existing = projectMap.get(entry.id);
-          if (!existing || (scope.id && !existing.teamId)) {
+          // Prefer team-scoped record over personal-scoped duplicate when both appear
+          const preferNew =
+            !existing ||
+            (scope.scopeType === 'team' && existing.scopeType === 'personal') ||
+            (!existing.teamId && Boolean(entry.teamId)) ||
+            (!existing.teamSlug && Boolean(entry.teamSlug));
+          if (preferNew) {
             projectMap.set(entry.id, entry);
           }
           countForScope += 1;
@@ -264,29 +349,38 @@ export async function discoverVercelAllTeamsAndProjects(
   }
 
   const projects = [...projectMap.values()];
+  const accessibleScopes = teamsChecked.filter((t) => t.accessible).length;
   const diagnosisCode: UniversalVercelDiscoveryReport['diagnosisCode'] = anyAccessError
     ? projects.length > 0
       ? 'PARTIAL_ACCESS'
       : 'UNKNOWN'
     : 'OK';
 
+  const detailNotes = [
+    teamsApiError,
+    userScopeNote,
+    ...teamsChecked.filter((t) => t.error).map((t) => t.error!),
+  ].filter(Boolean);
+
   return {
     ok: projects.length > 0 || !anyAccessError,
     tokenConfigured: true,
     tokenValid: true,
     userIdentity,
+    configuredScope,
+    teamsApiError,
     teamsChecked,
     projects,
     diagnosis:
       projects.length > 0
-        ? `Đã quét ${teamsChecked.length} phạm vi Vercel (${teamsChecked.filter((t) => t.accessible).length} truy cập được), phát hiện ${projects.length} project.`
+        ? `Đã quét ${teamsChecked.length} phạm vi Vercel (${accessibleScopes} truy cập được), phát hiện ${projects.length} project.${detailNotes.length ? ` Lưu ý: ${detailNotes.join(' ')}` : ''}`
         : anyAccessError
-        ? 'Token hợp lệ nhưng có phạm vi bị từ chối hoặc giới hạn quyền truy cập.'
-        : 'Token hợp lệ nhưng không tìm thấy project nào trong các phạm vi được cấp quyền.',
+        ? `Token hợp lệ nhưng có phạm vi bị từ chối hoặc giới hạn quyền truy cập. ${detailNotes.join(' ')}`.trim()
+        : `Token hợp lệ nhưng không tìm thấy project nào trong ${teamsChecked.length} phạm vi được cấp quyền.`,
     diagnosisCode,
     checkpointNeeded: anyAccessError && projects.length === 0,
     checkpointReason: anyAccessError
-      ? 'Mở rộng phạm vi VERCEL_TOKEN cho team chứa project bị thiếu (quyền Read Projects).'
+      ? teamsApiError || 'Mở rộng phạm vi VERCEL_TOKEN cho team chứa project bị thiếu (quyền Read Projects / Read Teams).'
       : null,
     discoveredAt,
   };
@@ -621,7 +715,7 @@ export async function discoverProjectFromRepository(params: {
   // Live GitHub discovery (reads metadata, package.json, config filenames, .env.example names only!)
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.4.1',
+    'User-Agent': 'TIM-TECH-HUB/3.4.2',
     ...(params.githubToken?.trim() ? { Authorization: `Bearer ${params.githubToken.trim()}` } : {}),
   };
 
