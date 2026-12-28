@@ -305,8 +305,22 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
 
   // --- Project 360 metadata ---
   if (project) {
-    pushFact('project360', 'Project', `${project.code} – ${project.name} (${project.status}, v${project.version}, ${project.progress}%)`, 'VERIFIED');
-    pushFact('project360', 'Stack', project.techStack.length ? project.techStack.join(', ') : 'Chưa ghi nhận', project.techStack.length ? 'VERIFIED' : 'UNKNOWN');
+    const srcVer = project.resources?.github.sourceVersion;
+    const depVer = project.resources?.vercel.deploymentVersion;
+    const verSummary = [
+      `hồ sơ=v${project.version}`,
+      srcVer ? `source=v${srcVer}` : 'source=UNKNOWN',
+      depVer ? `deploy=${depVer}` : null,
+    ].filter(Boolean).join(', ');
+    pushFact('project360', 'Project', `${project.code} – ${project.name} (${project.status}, ${verSummary}, ${project.progress}%)`, 'VERIFIED');
+    const verifiedStack = project.resources?.github.verifiedStack || [];
+    if (verifiedStack.length > 0) {
+      pushFact('project360', 'Verified Stack', `${verifiedStack.join(', ')} (nguồn: package.json)`, 'VERIFIED');
+    } else if (project.techStack.length > 0) {
+      pushFact('project360', 'Stack (chưa xác minh package.json)', `${project.techStack.join(', ')} — KHÔNG khẳng định nếu chưa đọc repo`, 'INFERRED');
+    } else {
+      pushFact('project360', 'Stack', 'Chưa xác minh — cần đọc package.json/config thực tế (không suy đoán framework)', 'UNKNOWN');
+    }
     pushFact('project360', 'Services', project.services.length ? project.services.join(', ') : 'Chưa gắn dịch vụ', project.services.length ? 'VERIFIED' : 'UNKNOWN');
     const envNamesOnly = store.envVars
       .filter((e) => e.projectId === project.id)
@@ -445,8 +459,11 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
   );
 
   // Compact prompt block capped tightly to keep Gemini fast & frugal on tokens.
-  const compactLines = facts.map((f) => `[${f.confidence}] ${f.source.toUpperCase()} ${f.label}: ${f.value}`);
-  const compactPromptText = redactSecrets(compactLines.join('\n')).slice(0, 1400);
+  const compactLines = [
+    ...facts.map((f) => `[${f.confidence}] ${f.source.toUpperCase()} ${f.label}: ${f.value}`),
+    '[RULE] Không tự suy đoán framework (ví dụ Next.js) nếu thiếu bằng chứng VERIFIED. Đánh dấu đề xuất là INFERRED và thiếu dữ liệu là UNKNOWN.',
+  ];
+  const compactPromptText = redactSecrets(compactLines.join('\n')).slice(0, 1600);
   const summaryLine = `${counts.verified} VERIFIED · ${counts.inferred} INFERRED · ${counts.unknown} UNKNOWN`;
 
   const result: NormalizedProjectContext = {

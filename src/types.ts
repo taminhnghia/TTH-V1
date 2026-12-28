@@ -139,6 +139,9 @@ export interface ProjectGithubResource {
   verifiedAt: string | null;
   latestCommitSha?: string | null;
   ciStatus?: 'success' | 'failure' | 'pending' | 'unknown' | null;
+  sourceVersion?: string | null;
+  verifiedStack?: string[];
+  lastSyncedAt?: string | null;
   lastError?: string | null;
   source: 'manual' | 'github_api' | 'owner_confirmed';
 }
@@ -146,11 +149,14 @@ export interface ProjectGithubResource {
 export interface ProjectVercelResource {
   projectName: string;
   vercelProjectId?: string | null;
+  teamId?: string | null;
   productionUrl: string;
   domain: string;
   status: ProjectResourceLinkState;
   verifiedAt: string | null;
+  deploymentVersion?: string | null;
   lastDeploymentStatus?: 'ready' | 'building' | 'error' | 'unknown' | null;
+  lastSyncedAt?: string | null;
   lastError?: string | null;
   source: 'manual' | 'vercel_api' | 'owner_confirmed';
 }
@@ -1178,6 +1184,12 @@ export interface HubStore {
   idempotencyRecords?: Record<string, DurableIdempotencyRecord>;
   adapterVerifications?: Record<string, PersistedAdapterVerification>;
   oneCommandRuns?: OneCommandRun[];
+  // V3.4.0 TH61–TH75 optional backwards-compatible collections
+  providerAccounts?: ProviderAccountConnection[];
+  automationJobs?: AutomationJob[];
+  automationCheckpoints?: AutomationCheckpoint[];
+  verificationEvidence?: VerificationEvidenceRecord[];
+  connectEvents?: ConnectEventRecord[];
 }
 
 export interface PersistedAdapterVerification {
@@ -1299,3 +1311,186 @@ export type ModuleId =
   | 'modules_catalog';
 
 export type ProjectViewMode = 'grid' | 'list' | 'kanban' | 'timeline' | 'ecosystem' | 'recycle';
+
+// --- V3.4.0 TH61–TH75 Types ---
+
+export type SmartMapping6Class =
+  | 'EXACT_MATCH'
+  | 'HIGH_CONFIDENCE'
+  | 'AMBIGUOUS'
+  | 'NO_MATCH'
+  | 'VERIFIED'
+  | 'CONFLICT';
+
+export type VerificationLadderLevel =
+  | 'credential_configured'
+  | 'auth_verified'
+  | 'resource_accessible'
+  | 'project_linked'
+  | 'config_verified'
+  | 'operation_verified'
+  | 'production_ready';
+
+export interface ProviderAccountConnection {
+  id: string;
+  provider: string;
+  displayName: string;
+  workspace: string;
+  team: string | null;
+  scopes: string[];
+  secretRef: string;
+  authStatus: 'verified' | 'configured' | 'not_configured' | 'expired' | 'error';
+  expiresAt: string | null;
+  allowedProjectIds: string[];
+  reusable: boolean;
+  history: Array<{ at: string; event: string; note: string }>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServiceAdapterContract {
+  id: string;
+  name: string;
+  category: string;
+  integrationMode: 'api_live' | 'contract_ready' | 'manual_handoff' | 'not_supported';
+  capabilities: string[];
+  authMethod: string;
+  requiredScopes: string[];
+  readOps: string[];
+  writeOps: string[];
+  supportsDiscovery: boolean;
+  supportsConfig: boolean;
+  healthCheckMode: string;
+  rateLimitPolicy: string;
+  costPolicy: 'zero_cost_default' | 'requires_approval' | 'unknown';
+  humanCheckpoints: string[];
+  manualNote: string | null;
+}
+
+export interface ProjectConfigDiffReport {
+  projectId: string;
+  projectCode: string;
+  generatedAt: string;
+  requiredKeys: Array<{
+    key: string;
+    scope: 'production' | 'preview' | 'both';
+    service: string;
+    present: boolean;
+    secretRef: string;
+  }>;
+  missingKeys: string[];
+  callbackUrls: string[];
+  webhookUrls: string[];
+  envExample: string;
+  rollbackPlan: string;
+}
+
+export interface VerificationEvidenceRecord {
+  id: string;
+  projectId: string;
+  provider: string;
+  resourceId: string;
+  operation: string;
+  ok: boolean;
+  level: VerificationLadderLevel;
+  evidence: string;
+  timestamp: string;
+  latencyMs: number | null;
+  errorCategory: string | null;
+  scope: string;
+}
+
+export interface ConnectClientScope {
+  clientId: string;
+  tenantId: string;
+  tokenHash?: string;
+  tokenPlainForDev?: string;
+  hmacSecret?: string;
+  scopes: string[];
+  allowedProjectIds?: string[];
+}
+
+export interface AutomationJobServiceStep {
+  service: string;
+  stage: string;
+  status: 'pending' | 'running' | 'completed' | 'checkpoint' | 'failed' | 'skipped';
+  message: string;
+  checkpointId: string | null;
+  retries: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  latencyMs: number | null;
+}
+
+export interface AutomationJob {
+  id: string;
+  type: 'one_click_setup' | 'batch_setup' | 'metadata_sync';
+  projectId: string | null;
+  projectCode: string | null;
+  status: 'queued' | 'running' | 'completed' | 'partial_success' | 'waiting_checkpoint' | 'failed' | 'cancelled';
+  stage: string;
+  progressPct: number;
+  dryRun: boolean;
+  idempotencyKey: string | null;
+  steps: AutomationJobServiceStep[];
+  summary: string;
+  error: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface AutomationCheckpoint {
+  id: string;
+  jobId: string | null;
+  projectId: string;
+  provider: string;
+  reason: 'otp' | '2fa' | 'oauth_consent' | 'new_scope' | 'cost_approval' | 'payment' | 'delete_resource' | 'production_risk' | 'golive_approval';
+  title: string;
+  instructions: string;
+  actionUrl: string | null;
+  costEstimateUsd: number | null;
+  status: 'waiting_owner' | 'approved' | 'rejected';
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+  createdAt: string;
+}
+
+export interface ConnectEventRecord {
+  id: string;
+  eventType: string;
+  sourceApp: string;
+  tenantId: string;
+  correlationId: string | null;
+  idempotencyKey: string | null;
+  payload: Record<string, unknown>;
+  receivedAt: string;
+}
+
+export type GoLiveReadinessState =
+  | 'NOT_READY'
+  | 'READY_FOR_TESTING'
+  | 'READY_FOR_APPROVAL'
+  | 'APPROVED'
+  | 'LIVE_VERIFIED'
+  | 'DEGRADED';
+
+export interface GoLiveReadinessReport {
+  projectId: string;
+  projectCode: string;
+  state: GoLiveReadinessState;
+  zeroCostStatus: 'ZERO_COST_SAFE' | 'APPROVAL_REQUIRED';
+  estimatedMonthlyCostUsd: number;
+  passCount: number;
+  totalCount: number;
+  checks: Array<{
+    id: string;
+    label: string;
+    status: 'pass' | 'warn' | 'fail' | 'unknown';
+    evidence: string;
+  }>;
+  evaluatedAt: string;
+}
+

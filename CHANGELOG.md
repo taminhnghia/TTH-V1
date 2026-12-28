@@ -1,5 +1,25 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.4.0 (2026-12-28) — One-Time Setup · One-Click Connect · TIM Ecosystem Connect (TH61–TH75)
+
+### Bug Fixes (from V3.3.1 Production Baseline)
+- **Vercel Live Inventory Sync**: Upgraded `POST /api/projects/:id/resources/sync` to query team-scoped `GET /v9/projects/:name` directly with paginated `fetchVercelTeamProjects` fallback on 404 and honest HTTP 401/403/429 error messages instead of relying on stale `store.deployments`.
+- **Metadata & Version Accuracy**: Added `readWorkspacePackageEvidence()` and `detectStackFromDependencies()` separating `sourceVersion`, `deploymentVersion`, and profile `version` (`TIM001` reads `3.4.0` from `package.json` instead of `v0.1.0`).
+- **AI Evidence Integrity**: Eliminated unverified `Next.js` stack guessing in `contextEngine.ts` by labeling verified `package.json` stack (`React`, `Vite`, `Express`, `TypeScript`, `Tailwind CSS`) vs `INFERRED`/`UNKNOWN` and adding an explicit anti-guessing rule.
+- **Single Source of Truth**: Added `syncProjectServicesFromResources()` keeping `project.resources`, `store.projectServices`, and legacy fields synchronized.
+- **Checkpoint Mutex Deadlock Fix**: Fixed re-entrant `mutationMutex` deadlock in `POST /api/checkpoints/:id/resolve` and preserved fallthrough to legacy `store.checkpoints` with plaintext secret blocking.
+
+### New Capabilities (TH61–TH75)
+- **TH61–TH62 One-Time Setup & One-Click Connect**: Added reusable provider accounts (`GET /api/ecosystem/setup-accounts`) and 10-stage One-Click Setup pipeline (`POST /api/setup/one-click`, dry-run & retry) inside `Project360Drawer` and `SetupWizardView` (default Quick Setup + Batch Setup + preserved Advanced Setup).
+- **TH63 Universal Service Hub**: Standardized adapter contracts (`GET /api/ecosystem/adapters`) for 16+ services with honest `api_live` / `contract_ready` / `manual_handoff` / `not_supported` modes.
+- **TH65–TH67 Smart Mapping 6-Class, Config Diff & Verification Ladder**: Added `classification6` (`EXACT_MATCH`, `HIGH_CONFIDENCE`, `AMBIGUOUS`, `NO_MATCH`, `VERIFIED`, `CONFLICT`), secret-free `.env.example` & rollback plan (`GET /api/projects/:id/config-diff`), and 7-level `VerificationEvidenceRecord`.
+- **TH70–TH73 TIM Ecosystem Connect & Internal API Gateway**: Added `/api/connect/v1/*` (`health`, `capabilities`, `openapi.json`, `services`, `resources`, `events` with HMAC-SHA256 + 5-min replay protection + idempotency 409, `jobs`, `jobs/:id`), plus `CONTRACT_READY` contracts for VinaOffice/VinaSheet and SOCIVI (Postiz explicitly marked external adapter).
+- **TH74–TH75 Human Checkpoints, GoLive Readiness & Zero Cost Guard**: Added `AutomationCheckpoint` (`GET /api/checkpoints`, `POST /api/checkpoints/:id/resolve`), Batch Setup (`POST /api/setup/batch`), GoLive & `$0` cost policy (`GET /api/projects/:id/golive-readiness`), and additive migration `supabase/migrations/20261228_v340_ecosystem_connect.sql`.
+
+### Verification
+- `tsc --noEmit`: 0 errors · `vite build`: PASS · `npm test`: **16/16 PASS** · `npm run test:reliability`: **19/19 PASS**.
+- Added `ARCHITECTURE_V340.md` documenting API contracts and rollback steps.
+
 ## V3.3.1 (2026-12-28) — Project 360 Resource Management
 
 ### Project 360 Edit & Resource Mapping Engine (`resourceEngine.ts`, `server.ts`, `src/components/ProjectModals.tsx`)

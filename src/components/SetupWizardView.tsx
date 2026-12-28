@@ -8,12 +8,22 @@ import {
   RefreshCw,
   ShieldCheck,
   Loader2,
+  Sparkles,
+  Layers,
+  RotateCcw,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
-import type { HubStore, Lang } from '../types.ts';
+import type { AutomationCheckpoint, AutomationJob, HubStore, Lang } from '../types.ts';
 import { formatDateTime, tr } from '../i18n.ts';
 import {
   apiRequest,
+  fetchAutomationCheckpoints,
+  fetchAutomationJobs,
   fetchProjectResources,
+  resolveAutomationCheckpoint,
+  runBatchSetup,
+  runOneClickSetup,
   syncProjectResources,
   verifyProjectResources,
   type ProjectResourcesResponse,
@@ -86,6 +96,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     [store.projects]
   );
 
+  const [wizardMode, setWizardMode] = useState<'quick' | 'batch' | 'advanced'>('quick');
   const [step, setStep] = useState(1);
   const [projectId, setProjectId] = useState(initialProjectId || activeProjects[0]?.id || '');
   const [serviceIds, setServiceIds] = useState<string[]>(['github', 'vercel', 'supabase', 'gemini']);
@@ -101,7 +112,49 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
   >(null);
   const [syncNotes, setSyncNotes] = useState<string[]>([]);
 
+  // V3.4.0 Quick One-Click Connect & Batch Setup state
+  const [dryRun, setDryRun] = useState(false);
+  const [runningOneClick, setRunningOneClick] = useState(false);
+  const [activeJob, setActiveJob] = useState<AutomationJob | null>(null);
+  const [pipelineStages, setPipelineStages] = useState<string[]>([
+    'DISCOVER',
+    'MATCH',
+    'VALIDATE',
+    'PLAN',
+    'AUTHORIZE',
+    'CONNECT',
+    'CONFIGURE',
+    'VERIFY',
+    'SYNC',
+    'REPORT',
+  ]);
+  const [jobs, setJobs] = useState<AutomationJob[]>([]);
+  const [checkpoints, setCheckpoints] = useState<AutomationCheckpoint[]>([]);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [batchIds, setBatchIds] = useState<string[]>([]);
+  const [runningBatch, setRunningBatch] = useState(false);
+  const [batchReport, setBatchReport] = useState<
+    Array<{ projectId: string; projectCode?: string; status: string; message: string }>
+  >([]);
+
   const project = activeProjects.find((p) => p.id === projectId) || activeProjects[0];
+
+  const loadAutomationState = useCallback(async () => {
+    try {
+      const [jobsRes, chkRes] = await Promise.all([
+        fetchAutomationJobs(),
+        fetchAutomationCheckpoints(),
+      ]);
+      setJobs(jobsRes.jobs || []);
+      setCheckpoints(chkRes.checkpoints || []);
+    } catch {
+      // Keep UI usable even if optional endpoints are unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAutomationState();
+  }, [loadAutomationState]);
 
   const loadResources = useCallback(async (pid: string) => {
     if (!pid) return;
@@ -296,6 +349,69 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     }
   };
 
+  const handleOneClickRun = async (retryJobId?: string) => {
+    if (!project) return;
+    setRunningOneClick(true);
+    try {
+      const targets = (['github', 'vercel', 'supabase', 'gemini'] as const).filter((t) =>
+        serviceIds.includes(t)
+      );
+      const res = await runOneClickSetup({
+        projectId: project.id,
+        services: targets.length > 0 ? targets : ['github', 'vercel', 'supabase', 'gemini'],
+        dryRun,
+        retryJobId,
+      });
+      setActiveJob(res.job);
+      if (res.stages?.length) setPipelineStages(res.stages);
+      await Promise.all([loadResources(project.id), loadAutomationState(), onRefresh()]);
+      onNotify(res.job.summary, res.job.status === 'failed' ? 'error' : 'info');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Thiết lập tự động thất bại', 'error');
+    } finally {
+      setRunningOneClick(false);
+    }
+  };
+
+  const handleResolveCheckpoint = async (checkpointId: string, decision: 'approved' | 'rejected') => {
+    setResolvingId(checkpointId);
+    try {
+      await resolveAutomationCheckpoint(checkpointId, decision);
+      await Promise.all([loadAutomationState(), onRefresh()]);
+      onNotify(
+        decision === 'approved'
+          ? tr(lang, 'Đã phê duyệt điểm dừng xác thực.', 'Checkpoint approved.')
+          : tr(lang, 'Đã từ chối điểm dừng xác thực.', 'Checkpoint rejected.')
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Xử lý điểm dừng thất bại', 'error');
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
+  const handleBatchRun = async () => {
+    if (batchIds.length === 0) return;
+    setRunningBatch(true);
+    try {
+      const targets = (['github', 'vercel', 'supabase', 'gemini'] as const).filter((t) =>
+        serviceIds.includes(t)
+      );
+      const res = await runBatchSetup({
+        projectIds: batchIds,
+        services: targets.length > 0 ? targets : ['github', 'vercel', 'supabase', 'gemini'],
+        dryRun,
+      });
+      setBatchReport(res.report || []);
+      await Promise.all([loadAutomationState(), onRefresh()]);
+      onNotify(res.job.summary, res.job.status === 'failed' ? 'error' : 'info');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Chạy thiết lập hàng loạt thất bại', 'error');
+    } finally {
+      setRunningBatch(false);
+    }
+  };
+
   const steps = [
     tr(lang, '1. Dự án & Liên kết', '1. Project & Links'),
     tr(lang, '2. Checklist & Env', '2. Checklist & Env'),
@@ -304,21 +420,369 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     tr(lang, '5. Nghiệm thu', '5. Acceptance'),
   ];
 
+  const waitingCheckpoints = checkpoints.filter((c) => c.status === 'waiting_owner');
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
-          {tr(lang, 'Production Setup Wizard', 'Production Setup Wizard')}
-        </h1>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          {tr(
-            lang,
-            'Đối chiếu trạng thái Hệ thống với tài nguyên thực tế của từng dự án, chạy xác minh kết nối live, đồng bộ metadata và lưu báo cáo nghiệm thu trung thực.',
-            'Reconcile system vs project resource links, execute live verification probes, sync metadata, and record honest acceptance reports.'
-          )}
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
+            {tr(lang, 'Thiết lập & Kết nối Tự động (One-Click Connect)', 'One-Click Setup & Connect')}
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            {tr(
+              lang,
+              'Thiết lập một lần · Kết nối một chạm · Chỉ dừng lại khi cần xác thực hoặc duyệt chi phí.',
+              'One-time setup · One-click connect · Human by exception.'
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setWizardMode('quick')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+              wizardMode === 'quick'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {tr(lang, 'Quick Setup', 'Quick Setup')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setWizardMode('batch')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+              wizardMode === 'batch'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            {tr(lang, 'Batch Setup', 'Batch Setup')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setWizardMode('advanced')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+              wizardMode === 'advanced'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {tr(lang, 'Advanced Setup', 'Advanced Setup')}
+          </button>
+        </div>
       </div>
 
+      {/* QUICK SETUP (Default One-Click Connect) */}
+      {wizardMode === 'quick' && (
+        <div className="space-y-5">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <label className="block space-y-1.5 text-xs">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  1. {tr(lang, 'Chọn dự án', 'Select project')}
+                </span>
+                <select
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
+                >
+                  {activeProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.name} ({p.status})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="space-y-1.5 text-xs">
+                <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                  2. {tr(lang, 'Chọn dịch vụ kết nối', 'Select services')}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {(['github', 'vercel', 'supabase', 'gemini'] as const).map((sid) => {
+                    const selected = serviceIds.includes(sid);
+                    return (
+                      <button
+                        type="button"
+                        key={sid}
+                        onClick={() => toggleService(sid)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-medium uppercase cursor-pointer ${
+                          selected
+                            ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {sid}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dryRun}
+                  onChange={(e) => setDryRun(e.target.checked)}
+                  className="accent-blue-700"
+                />
+                <span>{tr(lang, 'Chạy Dry-run (chỉ kiểm tra kế hoạch, không thay đổi trạng thái)', 'Dry-run mode (plan check only)')}</span>
+              </label>
+              <button
+                type="button"
+                data-testid="wizard-oneclick-btn"
+                onClick={() => handleOneClickRun()}
+                disabled={runningOneClick || !project}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+              >
+                {runningOneClick ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                {runningOneClick
+                  ? tr(lang, 'Đang chạy pipeline...', 'Running pipeline...')
+                  : tr(lang, '3. TỰ ĐỘNG THIẾT LẬP', '3. AUTO SETUP')}
+              </button>
+            </div>
+
+            {/* 10-Stage Pipeline */}
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+              {pipelineStages.map((stage, i) => {
+                const isCurrent = activeJob?.stage === stage;
+                const isCompleted = activeJob?.status === 'completed';
+                return (
+                  <span
+                    key={stage}
+                    className={`px-2 py-1 rounded border ${
+                      isCurrent
+                        ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-semibold'
+                        : isCompleted
+                        ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-700 dark:text-emerald-400'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    {i + 1}.{stage}
+                  </span>
+                );
+              })}
+            </div>
+
+            {/* Active Job Progress */}
+            {activeJob && (
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">{activeJob.summary}</p>
+                    <p className="font-mono text-[11px] text-slate-500">
+                      Job {activeJob.id} · {activeJob.status.toUpperCase()} · {activeJob.progressPct}%
+                      {activeJob.dryRun ? ' · DRY-RUN' : ''}
+                    </p>
+                  </div>
+                  {activeJob.steps.some((s) => s.status === 'failed') && (
+                    <button
+                      type="button"
+                      onClick={() => handleOneClickRun(activeJob.id)}
+                      disabled={runningOneClick}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      {tr(lang, 'Thử lại bước lỗi', 'Retry failed steps')}
+                    </button>
+                  )}
+                </div>
+                <div className="divide-y divide-slate-200/70 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  {activeJob.steps.map((s) => (
+                    <div key={s.service} className="px-3.5 py-2 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-semibold uppercase text-slate-900 dark:text-white">{s.service}</p>
+                        <p className="text-[11px] text-slate-500">{s.message}</p>
+                      </div>
+                      <span
+                        className={`font-mono text-[11px] font-semibold shrink-0 ${
+                          s.status === 'completed'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : s.status === 'checkpoint'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : s.status === 'failed'
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {s.status.toUpperCase()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Human Authentication Checkpoints */}
+          {waitingCheckpoints.length > 0 && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/60 dark:bg-amber-950/20 p-5 space-y-3 text-xs">
+              <h2 className="text-sm font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4" />
+                {tr(lang, `Điểm dừng chờ Owner xử lý (${waitingCheckpoints.length})`, `Human Checkpoints (${waitingCheckpoints.length})`)}
+              </h2>
+              <div className="divide-y divide-amber-200/70 dark:divide-amber-900/60 rounded-lg border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-900">
+                {waitingCheckpoints.map((chk) => (
+                  <div key={chk.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-slate-900 dark:text-white">{chk.title}</p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400">{chk.instructions}</p>
+                      <p className="text-[10px] font-mono text-slate-500 uppercase">
+                        {chk.provider} · {chk.reason}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={resolvingId === chk.id}
+                        onClick={() => handleResolveCheckpoint(chk.id, 'approved')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-medium disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {tr(lang, 'Phê duyệt', 'Approve')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={resolvingId === chk.id}
+                        onClick={() => handleResolveCheckpoint(chk.id, 'rejected')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-medium disabled:opacity-50 cursor-pointer"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        {tr(lang, 'Từ chối', 'Reject')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Recent Automation Jobs */}
+          {jobs.length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 text-xs">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {tr(lang, 'Lịch sử tác vụ gần đây', 'Recent Automation Jobs')}
+              </h2>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {jobs.slice(0, 6).map((j) => (
+                  <div key={j.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-900 dark:text-white truncate">
+                        {j.projectCode || 'BATCH'} · {j.summary}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-500">
+                        {formatDateTime(j.createdAt, lang)} {j.dryRun ? '· DRY-RUN' : ''}
+                      </p>
+                    </div>
+                    <span className="font-mono text-[11px] font-semibold uppercase text-slate-600 dark:text-slate-300 shrink-0">
+                      {j.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* BATCH SETUP */}
+      {wizardMode === 'batch' && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {tr(lang, 'Thiết lập hàng loạt (Batch Setup)', 'Batch Setup')}
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {tr(
+                  lang,
+                  'Hệ thống tự bỏ qua hoặc đánh dấu cảnh báo nếu dự án có tài nguyên mơ hồ hoặc xung đột.',
+                  'Ambiguous or conflicting project mappings are flagged honestly without forced overwrite.'
+                )}
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={dryRun}
+                onChange={(e) => setDryRun(e.target.checked)}
+                className="accent-blue-700"
+              />
+              <span>Dry-run</span>
+            </label>
+          </div>
+          <div className="max-h-64 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {activeProjects.map((p) => {
+              const checked = batchIds.includes(p.id);
+              return (
+                <label
+                  key={p.id}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer ${
+                    checked
+                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/30 text-blue-900 dark:text-blue-200'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setBatchIds((prev) =>
+                        prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                      )
+                    }
+                    className="accent-blue-700"
+                  />
+                  <span className="truncate">
+                    <span className="font-mono font-semibold">{p.code}</span> · {p.name}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <span className="text-slate-500">
+              {tr(lang, `Đã chọn ${batchIds.length} dự án`, `Selected ${batchIds.length} projects`)}
+            </span>
+            <button
+              type="button"
+              onClick={handleBatchRun}
+              disabled={runningBatch || batchIds.length === 0}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
+            >
+              {runningBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
+              {tr(lang, 'Chạy Batch Setup', 'Run Batch Setup')}
+            </button>
+          </div>
+          {batchReport.length > 0 && (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+              {batchReport.map((item) => (
+                <div key={item.projectId} className="px-3.5 py-2 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                      {item.projectCode || item.projectId}
+                    </span>
+                    <p className="text-[11px] text-slate-500">{item.message}</p>
+                  </div>
+                  <span className="font-mono text-[11px] font-semibold uppercase text-slate-600 dark:text-slate-300 shrink-0">
+                    {item.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ADVANCED 5-STEP WIZARD (Preserved) */}
+      {wizardMode === 'advanced' && (
+      <>
       {/* Stepper */}
       <div className="flex flex-wrap gap-2">
         {steps.map((label, idx) => {
@@ -600,6 +1064,8 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

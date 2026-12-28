@@ -496,3 +496,86 @@ export function approveSmartMappings(
   });
 }
 
+// --- V3.4.0 TH61–TH75 Client API Helpers ---
+
+export function fetchSetupAccounts(): Promise<{
+  accounts: import('./types.ts').ProviderAccountConnection[];
+  schemaVersion: string;
+}> {
+  return apiRequest('/api/ecosystem/setup-accounts');
+}
+
+export function fetchUniversalAdapters(): Promise<{
+  adapters: import('./types.ts').ServiceAdapterContract[];
+  schemaVersion: string;
+}> {
+  return apiRequest('/api/ecosystem/adapters');
+}
+
+export function fetchEcosystemApps(): Promise<{
+  apps: Array<{ id: string; name: string; status: string; category: string; ownsDatabase: boolean }>;
+  schemaVersion: string;
+}> {
+  return apiRequest('/api/ecosystem/apps');
+}
+
+export function fetchProjectConfigDiff(projectId: string): Promise<import('./types.ts').ProjectConfigDiffReport> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/config-diff`);
+}
+
+export function fetchProjectGoLiveReadiness(projectId: string): Promise<import('./types.ts').GoLiveReadinessReport> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/golive-readiness`);
+}
+
+export function runOneClickSetup(payload: {
+  projectId: string;
+  services?: string[];
+  dryRun?: boolean;
+  retryJobId?: string;
+}): Promise<{
+  job: import('./types.ts').AutomationJob;
+  stages: string[];
+  checkpoints: import('./types.ts').AutomationCheckpoint[];
+  evidence: import('./types.ts').VerificationEvidenceRecord[];
+  persisted: boolean;
+}> {
+  return apiRequest('/api/setup/one-click', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runBatchSetup(payload: {
+  projectIds: string[];
+  services?: string[];
+  dryRun?: boolean;
+}): Promise<{
+  job: import('./types.ts').AutomationJob;
+  report: Array<{ projectId: string; projectCode?: string; status: string; message: string }>;
+}> {
+  return apiRequest('/api/setup/batch', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAutomationJobs(): Promise<{ jobs: import('./types.ts').AutomationJob[] }> {
+  return apiRequest('/api/jobs');
+}
+
+export function fetchAutomationCheckpoints(): Promise<{ checkpoints: import('./types.ts').AutomationCheckpoint[] }> {
+  return apiRequest('/api/checkpoints');
+}
+
+export function resolveAutomationCheckpoint(
+  checkpointId: string,
+  decision: 'approved' | 'rejected',
+  note?: string
+): Promise<{ checkpoint: import('./types.ts').AutomationCheckpoint }> {
+  return apiRequest(`/api/checkpoints/${encodeURIComponent(checkpointId)}/resolve`, {
+    method: 'POST',
+    body: JSON.stringify({ decision, note }),
+  });
+}
+
+

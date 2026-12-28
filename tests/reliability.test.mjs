@@ -37,6 +37,15 @@ import {
   runGeminiGenerateContent,
 } from '../aiGateway.ts';
 import {
+  ONE_CLICK_PIPELINE_STAGES,
+  classifySmartMapping6,
+  detectStackFromDependencies,
+  getUniversalServiceAdapters,
+  readWorkspacePackageEvidence,
+  signConnectWebhookPayload,
+  verifyConnectWebhookSignature,
+} from '../ecosystemEngine.ts';
+import {
   FACTORY_PIPELINE_STAGES,
   buildNormalizedProjectContext,
   classifyOneCommandIntent,
@@ -487,7 +496,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.3.1');
+    assert.equal(live.version, '3.4.0');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -990,7 +999,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.3.1');
+      assert.equal(statusJson.schemaVersion, '3.4.0');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1548,3 +1557,263 @@ test('V3.3.1 HTTP: Project 360 Edit, Resource Mapping validation, safe unlink, S
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Universal Adapters & HMAC replay guard', () => {
+  // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
+  const ev = readWorkspacePackageEvidence(process.cwd());
+  assert.equal(ev.confidence, 'VERIFIED');
+  assert.equal(ev.sourceVersion, '3.4.0');
+  assert.ok(ev.detectedStack.includes('React'));
+  assert.ok(ev.detectedStack.includes('Vite'));
+  assert.ok(ev.detectedStack.includes('Express'));
+  assert.ok(ev.detectedStack.includes('TypeScript'));
+  assert.ok(ev.detectedStack.includes('Tailwind CSS'));
+  assert.ok(!ev.detectedStack.includes('Next.js'));
+
+  // 2. Empty dependency list yields UNKNOWN (zero guessing)
+  const emptyStack = detectStackFromDependencies([]);
+  assert.equal(emptyStack.confidence, 'UNKNOWN');
+  assert.deepEqual(emptyStack.stack, []);
+
+  // 3. Verified dependency list yields VERIFIED stack
+  const realStack = detectStackFromDependencies({ react: '^19.0.0', vite: '^6.0.0' });
+  assert.equal(realStack.confidence, 'VERIFIED');
+  assert.ok(realStack.stack.includes('React') && realStack.stack.includes('Vite'));
+  assert.ok(!realStack.stack.includes('Next.js'));
+
+  // 4. 6-class Smart Auto Mapping
+  assert.equal(
+    classifySmartMapping6({ currentStatus: 'verified', optionCount: 1, topConfidence: 100 }),
+    'VERIFIED'
+  );
+  assert.equal(
+    classifySmartMapping6({ currentStatus: 'unlinked', optionCount: 1, topConfidence: 90, hasConflict: true }),
+    'CONFLICT'
+  );
+  assert.equal(
+    classifySmartMapping6({ currentStatus: 'unlinked', optionCount: 2, topConfidence: 80 }),
+    'AMBIGUOUS'
+  );
+  assert.equal(
+    classifySmartMapping6({ currentStatus: 'unlinked', optionCount: 0, topConfidence: 0 }),
+    'NO_MATCH'
+  );
+  assert.equal(
+    classifySmartMapping6({ currentStatus: 'unlinked', optionCount: 1, topConfidence: 95 }),
+    'EXACT_MATCH'
+  );
+  assert.equal(
+    classifySmartMapping6({ currentStatus: 'unlinked', optionCount: 1, topConfidence: 75 }),
+    'HIGH_CONFIDENCE'
+  );
+
+  // 5. Universal Adapters cover 16+ services with honest integrationMode
+  const adapters = getUniversalServiceAdapters();
+  assert.ok(adapters.length >= 16);
+  assert.ok(adapters.some((a) => a.id === 'github' && a.integrationMode === 'api_live'));
+  assert.ok(adapters.some((a) => a.id === 'vercel' && a.integrationMode === 'api_live'));
+  assert.ok(adapters.some((a) => a.id === 'google_ai_studio' && a.integrationMode === 'manual_handoff'));
+  assert.equal(ONE_CLICK_PIPELINE_STAGES.length, 10);
+
+  // 6. HMAC-SHA256 webhook signature + 5-min replay protection
+  const secret = 'unit-test-hmac-secret-not-a-real-key';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const body = JSON.stringify({ eventType: 'doc.created', sourceApp: 'vinaoffice' });
+  const validSig = signConnectWebhookPayload(secret, String(nowSec), body);
+  assert.equal(
+    verifyConnectWebhookSignature({
+      secret,
+      timestampHeader: String(nowSec),
+      signatureHeader: validSig,
+      rawBody: body,
+      nowMs: nowSec * 1000,
+    }).ok,
+    true
+  );
+  assert.equal(
+    verifyConnectWebhookSignature({
+      secret,
+      timestampHeader: String(nowSec),
+      signatureHeader: 'sha256=deadbeef',
+      rawBody: body,
+      nowMs: nowSec * 1000,
+    }).ok,
+    false
+  );
+  const expiredTs = String(nowSec - 360); // 6 minutes ago (> 5-min window)
+  const expiredSig = signConnectWebhookPayload(secret, expiredTs, body);
+  assert.equal(
+    verifyConnectWebhookSignature({
+      secret,
+      timestampHeader: expiredTs,
+      signatureHeader: expiredSig,
+      rawBody: body,
+      nowMs: nowSec * 1000,
+    }).ok,
+    false
+  );
+
+  // 7. TIM001 canonical metadata includes sourceVersion 3.4.0, vercelTeamId & SSOT projectServices
+  const store = createSeedStore();
+  ensureProjectResourceDefaults(store);
+  const tim001 = store.projects.find((p) => p.code === 'TIM001');
+  assert.ok(tim001);
+  assert.equal(tim001.resources.github.sourceVersion, '3.4.0');
+  assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
+  assert.ok(tim001.resources.github.verifiedStack.includes('React'));
+  assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
+  assert.ok(
+    store.projectServices.some((ps) => ps.projectId === tim001.id && ps.serviceId === 'github')
+  );
+});
+
+test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLive/$0 & Connect API v1', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v340-'));
+  const filePath = path.join(tmpDir, 'store.json');
+  const storageAdapter = new LocalJsonStorageAdapter(filePath);
+  try {
+    await withApp(createApp({ storageAdapter }), async (baseUrl) => {
+      const headers = { 'Content-Type': 'application/json', 'x-tim-role': 'owner', 'x-tim-session': '1' };
+
+      const storeJson = await fetch(`${baseUrl}/api/store`).then((r) => r.json());
+      const tim001 = storeJson.projects.find((p) => p.code === 'TIM001');
+      const tim002 = storeJson.projects.find((p) => p.code === 'TIM002');
+      assert.ok(tim001 && tim002);
+
+      // 1. Setup Accounts, Universal Adapters, Ecosystem Apps & Contracts
+      const accRes = await fetch(`${baseUrl}/api/ecosystem/setup-accounts`).then((r) => r.json());
+      assert.ok(Array.isArray(accRes.accounts) && accRes.accounts.length >= 4);
+
+      const adpRes = await fetch(`${baseUrl}/api/ecosystem/adapters`).then((r) => r.json());
+      assert.ok(Array.isArray(adpRes.adapters) && adpRes.adapters.length >= 16);
+
+      const appsRes = await fetch(`${baseUrl}/api/ecosystem/apps`).then((r) => r.json());
+      assert.ok(appsRes.apps.some((a) => a.id === 'vinaoffice'));
+      assert.ok(appsRes.apps.some((a) => a.id === 'vinasheet'));
+      assert.ok(appsRes.apps.some((a) => a.id === 'socivi'));
+
+      const voContract = await fetch(`${baseUrl}/api/ecosystem/contracts/vinaoffice`).then((r) => r.json());
+      assert.equal(voContract.status, 'CONTRACT_READY');
+
+      const sociviContract = await fetch(`${baseUrl}/api/ecosystem/contracts/socivi`).then((r) => r.json());
+      assert.equal(sociviContract.status, 'CONTRACT_READY');
+      assert.ok(String(sociviContract.externalAdapterDistinction || '').includes('Postiz'));
+
+      // 2. Smart Mappings include TH65 classification6
+      const smartRes = await fetch(`${baseUrl}/api/portfolio/smart-mappings`).then((r) => r.json());
+      assert.ok(smartRes.candidates.every((c) => typeof c.classification6 === 'string'));
+
+      // 3. Config Diff (secret-free .env.example + rollback plan) & GoLive Readiness (Zero Cost)
+      const diffRes = await fetch(`${baseUrl}/api/projects/${tim001.id}/config-diff`).then((r) => r.json());
+      assert.ok(typeof diffRes.envExample === 'string' && diffRes.envExample.length > 0);
+      assert.equal(containsPlaintextSecret(diffRes.envExample), false);
+      assert.ok(typeof diffRes.rollbackPlan === 'string' && diffRes.rollbackPlan.length > 0);
+
+      const goliveRes = await fetch(`${baseUrl}/api/projects/${tim001.id}/golive-readiness`).then((r) => r.json());
+      assert.ok(['NOT_READY', 'READY_FOR_TESTING', 'READY_FOR_APPROVAL', 'APPROVED', 'LIVE_VERIFIED', 'DEGRADED'].includes(goliveRes.state));
+      assert.ok(['ZERO_COST_SAFE', 'APPROVAL_REQUIRED'].includes(goliveRes.zeroCostStatus));
+
+      // 4. One-Click Setup Dry-run & Live (no duplicate projects, honest checkpoints)
+      const dryRunRes = await fetch(`${baseUrl}/api/setup/one-click`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ projectId: tim001.id, services: ['github', 'vercel'], dryRun: true }),
+      });
+      assert.equal(dryRunRes.status, 201);
+      const dryJson = await dryRunRes.json();
+      assert.equal(dryJson.job.dryRun, true);
+      assert.equal(dryJson.stages.length, 10);
+
+      const liveSetupRes = await fetch(`${baseUrl}/api/setup/one-click`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ projectId: tim001.id, services: ['github', 'vercel', 'supabase'] }),
+      });
+      assert.equal(liveSetupRes.status, 201);
+      const liveSetupJson = await liveSetupRes.json();
+      assert.ok(liveSetupJson.job.id);
+      assert.ok(liveSetupJson.job.steps.length === 3);
+
+      // Jobs list & checkpoint resolution
+      const jobsJson = await fetch(`${baseUrl}/api/jobs`).then((r) => r.json());
+      assert.ok(jobsJson.jobs.some((j) => j.id === liveSetupJson.job.id));
+
+      if (liveSetupJson.checkpoints.length > 0) {
+        const chkId = liveSetupJson.checkpoints[0].id;
+        // Plaintext secret in checkpoint note must be rejected
+        const badChk = await fetch(`${baseUrl}/api/checkpoints/${chkId}/resolve`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ decision: 'approved', note: 'Bearer fake_unit_test_token_0123456789' }),
+        });
+        assert.equal(badChk.status, 400);
+
+        const okChk = await fetch(`${baseUrl}/api/checkpoints/${chkId}/resolve`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ decision: 'approved', note: 'Owner verified externally.' }),
+        });
+        assert.equal(okChk.status, 200);
+        const okChkJson = await okChk.json();
+        assert.equal(okChkJson.checkpoint.status, 'approved');
+      }
+
+      // 5. Batch Setup dry-run protects ambiguous/unlinked projects honestly
+      const batchRes = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ projectIds: [tim001.id, tim002.id], dryRun: true }),
+      });
+      assert.equal(batchRes.status, 201);
+      const batchJson = await batchRes.json();
+      assert.equal(batchJson.report.length, 2);
+
+      // 6. Internal API Gateway (/api/connect/v1/*)
+      const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
+      assert.equal(gwHealth.ok, true);
+      assert.equal(gwHealth.gateway, 'tim-connect-v1');
+      assert.equal(gwHealth.hubVersion, '3.4.0');
+
+      const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
+      assert.equal(gwCaps.replayWindowSec, 300);
+
+      const gwOpenApi = await fetch(`${baseUrl}/api/connect/v1/openapi.json`).then((r) => r.json());
+      assert.equal(gwOpenApi.openapi, '3.1.0');
+
+      const gwSvc = await fetch(`${baseUrl}/api/connect/v1/services`).then((r) => r.json());
+      assert.ok(gwSvc.services.length >= 16);
+
+      const gwRes = await fetch(`${baseUrl}/api/connect/v1/resources`).then((r) => r.json());
+      assert.equal(gwRes.projectsCount, 44);
+
+      // Event ingestion with idempotency (409 on replay) and correlation ID
+      const evtHeaders = {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'evt-test-idem-v340',
+        'x-correlation-id': 'corr-v340-1',
+      };
+      const evt1 = await fetch(`${baseUrl}/api/connect/v1/events`, {
+        method: 'POST',
+        headers: evtHeaders,
+        body: JSON.stringify({ eventType: 'sheet.synced', sourceApp: 'vinasheet', tenantId: 'tim' }),
+      });
+      assert.equal(evt1.status, 202);
+      const evt1Json = await evt1.json();
+      assert.equal(evt1Json.accepted, true);
+      assert.equal(evt1Json.correlationId, 'corr-v340-1');
+
+      const evtDup = await fetch(`${baseUrl}/api/connect/v1/events`, {
+        method: 'POST',
+        headers: evtHeaders,
+        body: JSON.stringify({ eventType: 'sheet.synced', sourceApp: 'vinasheet', tenantId: 'tim' }),
+      });
+      assert.equal(evtDup.status, 409);
+
+      const gwJobs = await fetch(`${baseUrl}/api/connect/v1/jobs`).then((r) => r.json());
+      assert.ok(Array.isArray(gwJobs.jobs) && gwJobs.jobs.length >= 2);
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

@@ -14,15 +14,22 @@ import {
   CheckCircle2,
   Loader2,
   Save,
+  Sparkles,
+  Rocket,
+  FileCode2,
+  RotateCcw,
 } from 'lucide-react';
 import type {
+  AutomationJob,
   CustomField,
+  GoLiveReadinessReport,
   HubStore,
   Lang,
   LifecycleStatus,
   ModuleId,
   PriorityLevel,
   Project,
+  ProjectConfigDiffReport,
   ProjectResourceLinkState,
   ReadinessStage,
   RoleId,
@@ -38,7 +45,10 @@ import {
 } from '../i18n.ts';
 import {
   apiRequest,
+  fetchProjectConfigDiff,
+  fetchProjectGoLiveReadiness,
   fetchProjectResources,
+  runOneClickSetup,
   saveProjectResources,
   syncProjectResources,
   unlinkProjectResource,
@@ -355,7 +365,15 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
   const [customKey, setCustomKey] = useState('');
   const [customVal, setCustomVal] = useState('');
   const [progressDraft, setProgressDraft] = useState(0);
-  const [activePanel, setActivePanel] = useState<'overview' | 'edit' | 'resources'>('overview');
+  const [activePanel, setActivePanel] = useState<'overview' | 'edit' | 'resources' | 'config_diff' | 'golive'>('overview');
+
+  // V3.4.0 One-Click Setup, Config Diff, GoLive state
+  const [oneClickBusy, setOneClickBusy] = useState(false);
+  const [lastSetupJob, setLastSetupJob] = useState<AutomationJob | null>(null);
+  const [configDiff, setConfigDiff] = useState<ProjectConfigDiffReport | null>(null);
+  const [loadingDiff, setLoadingDiff] = useState(false);
+  const [goliveReport, setGoliveReport] = useState<GoLiveReadinessReport | null>(null);
+  const [loadingGolive, setLoadingGolive] = useState(false);
 
   // Edit Project form state
   const [editName, setEditName] = useState('');
@@ -398,6 +416,9 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
     setEditBudget(project.budgetUsd);
     setEditServices(project.services || []);
     setVerifyMsg(null);
+    setLastSetupJob(null);
+    setConfigDiff(null);
+    setGoliveReport(null);
 
     const r = project.resources;
     setGhRepo(r?.github.repoFullName || project.repository || '');
@@ -529,6 +550,64 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
     }
   };
 
+  const handleOneClickSetup = async (retryJobId?: string) => {
+    setOneClickBusy(true);
+    try {
+      const res = await runOneClickSetup({
+        projectId: project.id,
+        services: ['github', 'vercel', 'supabase', 'gemini'],
+        retryJobId,
+      });
+      setLastSetupJob(res.job);
+      setVerifyMsg(res.job.summary);
+      await onRefresh();
+      onNotify(
+        res.job.summary,
+        res.job.status === 'failed' ? 'error' : 'info'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Thiết lập tự động thất bại';
+      setVerifyMsg(msg);
+      onNotify(msg, 'error');
+    } finally {
+      setOneClickBusy(false);
+    }
+  };
+
+  const handleToggleConfigDiff = async () => {
+    if (activePanel === 'config_diff') {
+      setActivePanel('overview');
+      return;
+    }
+    setActivePanel('config_diff');
+    setLoadingDiff(true);
+    try {
+      const data = await fetchProjectConfigDiff(project.id);
+      setConfigDiff(data);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không tải được Config Diff', 'error');
+    } finally {
+      setLoadingDiff(false);
+    }
+  };
+
+  const handleToggleGoLive = async () => {
+    if (activePanel === 'golive') {
+      setActivePanel('overview');
+      return;
+    }
+    setActivePanel('golive');
+    setLoadingGolive(true);
+    try {
+      const data = await fetchProjectGoLiveReadiness(project.id);
+      setGoliveReport(data);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không tải được báo cáo GoLive', 'error');
+    } finally {
+      setLoadingGolive(false);
+    }
+  };
+
   const handleUnlink = async (kind: 'github' | 'vercel' | 'supabase' | 'gemini') => {
     try {
       await unlinkProjectResource(project.id, kind);
@@ -576,12 +655,31 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
         {/* Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-              {project.code} · v{project.version} · {project.category}
-            </p>
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-white mt-0.5 truncate">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">{project.code}</span>
+              <span>· {project.category}</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                hồ sơ v{project.version}
+              </span>
+              {resCfg?.github.sourceVersion && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300">
+                  source v{resCfg.github.sourceVersion}
+                </span>
+              )}
+              {resCfg?.vercel.deploymentVersion && (
+                <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300">
+                  deploy {resCfg.vercel.deploymentVersion}
+                </span>
+              )}
+            </div>
+            <h2 className="text-xl font-semibold text-slate-900 dark:text-white mt-1 truncate">
               {project.name}
             </h2>
+            {resCfg?.github.verifiedStack && resCfg.github.verifiedStack.length > 0 && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                Stack xác minh: {resCfg.github.verifiedStack.join(' · ')}
+              </p>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -592,8 +690,18 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
           </button>
         </div>
 
-        {/* Action Toolbar (Chỉnh sửa / Liên kết tài nguyên / Xác minh kết nối / Đồng bộ dữ liệu) */}
+        {/* Action Toolbar */}
         <div className="px-4 sm:px-6 py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="project360-oneclick-btn"
+            onClick={() => handleOneClickSetup()}
+            disabled={!canMutate || oneClickBusy}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50 cursor-pointer"
+          >
+            {oneClickBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            {oneClickBusy ? tr(lang, 'Đang thiết lập...', 'Setting up...') : tr(lang, 'TỰ ĐỘNG THIẾT LẬP', 'AUTO SETUP')}
+          </button>
           <button
             type="button"
             data-testid="project360-edit-btn"
@@ -639,7 +747,33 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {tr(lang, 'Đồng bộ dữ liệu', 'Sync')}
+            {tr(lang, 'Đồng bộ', 'Sync')}
+          </button>
+          <button
+            type="button"
+            data-testid="project360-diff-btn"
+            onClick={handleToggleConfigDiff}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+              activePanel === 'config_diff'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <FileCode2 className="w-3.5 h-3.5" />
+            {tr(lang, 'Config Diff', 'Config Diff')}
+          </button>
+          <button
+            type="button"
+            data-testid="project360-golive-btn"
+            onClick={handleToggleGoLive}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+              activePanel === 'golive'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            {tr(lang, 'GoLive / $0', 'GoLive / $0')}
           </button>
         </div>
 
@@ -648,6 +782,172 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
           {verifyMsg && (
             <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 break-words">
               {verifyMsg}
+            </div>
+          )}
+
+          {/* One-Click Setup Live Step Progress */}
+          {lastSetupJob && (
+            <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    Kết quả tự động thiết lập · <span className="font-mono uppercase">{lastSetupJob.status}</span>
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono">
+                    Job: {lastSetupJob.id} · Tiến độ {lastSetupJob.progressPct}%
+                  </p>
+                </div>
+                {lastSetupJob.steps.some((s) => s.status === 'failed') && canMutate && (
+                  <button
+                    type="button"
+                    onClick={() => handleOneClickSetup(lastSetupJob.id)}
+                    disabled={oneClickBusy}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Thử lại bước lỗi
+                  </button>
+                )}
+              </div>
+              <div className="divide-y divide-slate-200/70 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                {lastSetupJob.steps.map((s) => (
+                  <div key={s.service} className="px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-semibold uppercase text-slate-900 dark:text-white">{s.service}</span>
+                      <p className="text-[11px] text-slate-500 truncate">{s.message}</p>
+                    </div>
+                    <span
+                      className={`font-mono text-[11px] font-semibold shrink-0 ${
+                        s.status === 'completed'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : s.status === 'checkpoint'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : s.status === 'failed'
+                          ? 'text-rose-700 dark:text-rose-400'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {s.status.toUpperCase()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* PANEL: CONFIG DIFF / .env.example */}
+          {activePanel === 'config_diff' && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Config Diff &amp; mẫu .env.example (không chứa secret)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setActivePanel('overview')}
+                  className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+              {loadingDiff ? (
+                <p className="text-slate-500 inline-flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang phân tích cấu hình...
+                </p>
+              ) : configDiff ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                      <p className="font-semibold text-slate-700 dark:text-slate-200">
+                        Biến còn thiếu ({configDiff.missingKeys.length})
+                      </p>
+                      <p className="font-mono text-[11px] text-amber-700 dark:text-amber-400 mt-1 break-all">
+                        {configDiff.missingKeys.length > 0 ? configDiff.missingKeys.join(', ') : 'Không có'}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                      <p className="font-semibold text-slate-700 dark:text-slate-200">Kế hoạch Rollback</p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                        {configDiff.rollbackPlan}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <p className="font-semibold text-slate-700 dark:text-slate-200">Mẫu .env.example</p>
+                    <pre className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 font-mono text-[11px] overflow-x-auto text-slate-700 dark:text-slate-300">
+                      {configDiff.envExample}
+                    </pre>
+                  </div>
+                </>
+              ) : (
+                <p className="text-slate-500">Không có dữ liệu Config Diff.</p>
+              )}
+            </div>
+          )}
+
+          {/* PANEL: GOLIVE & ZERO COST */}
+          {activePanel === 'golive' && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Sẵn sàng GoLive &amp; Kiểm soát chi phí $0
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setActivePanel('overview')}
+                  className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+              {loadingGolive ? (
+                <p className="text-slate-500 inline-flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang đánh giá...
+                </p>
+              ) : goliveReport ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+                    <span className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold text-slate-900 dark:text-white">
+                      {goliveReport.state}
+                    </span>
+                    <span
+                      className={`px-2 py-1 rounded border font-semibold ${
+                        goliveReport.zeroCostStatus === 'ZERO_COST_SAFE'
+                          ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {goliveReport.zeroCostStatus === 'ZERO_COST_SAFE' ? 'Chi phí $0 an toàn' : 'Cần duyệt chi phí'} (${goliveReport.estimatedMonthlyCostUsd}/tháng)
+                    </span>
+                    <span className="text-slate-500">
+                      Đạt {goliveReport.passCount}/{goliveReport.totalCount}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-200/70 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                    {goliveReport.checks.map((c) => (
+                      <div key={c.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-800 dark:text-slate-200">{c.label}</p>
+                          <p className="text-[11px] text-slate-500 truncate">{c.evidence}</p>
+                        </div>
+                        <span
+                          className={`font-mono text-[11px] font-semibold uppercase shrink-0 ${
+                            c.status === 'pass'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : c.status === 'fail'
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {c.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="text-slate-500">Không có báo cáo GoLive.</p>
+              )}
             </div>
           )}
 
@@ -693,7 +993,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                   <input
                     value={editVersion}
                     onChange={(e) => setEditVersion(e.target.value)}
-                    placeholder="3.3.1"
+                    placeholder="3.4.0"
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
                   />
                 </label>

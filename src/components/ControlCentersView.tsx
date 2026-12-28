@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Unplug,
   ExternalLink,
@@ -9,10 +9,27 @@ import {
   CreditCard,
   GitBranch,
   Globe,
+  Sparkles,
+  KeyRound,
+  Blocks,
+  Network,
 } from 'lucide-react';
-import type { HubStore, Lang, ModuleId, RoleId, ServiceItem } from '../types.ts';
+import type {
+  HubStore,
+  Lang,
+  ModuleId,
+  ProviderAccountConnection,
+  RoleId,
+  ServiceAdapterContract,
+  ServiceItem,
+} from '../types.ts';
 import { formatDateTime, tr } from '../i18n.ts';
-import { apiRequest } from '../api.ts';
+import {
+  apiRequest,
+  fetchEcosystemApps,
+  fetchSetupAccounts,
+  fetchUniversalAdapters,
+} from '../api.ts';
 import { AdaptersStatusPanel } from './AdaptersStatusPanel.tsx';
 import { DeploymentProbeAndEnvPanel } from './Smp05Workbench.tsx';
 
@@ -42,6 +59,24 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
   );
   const [sandboxAmount, setSandboxAmount] = useState(150000);
   const [sandboxLog, setSandboxLog] = useState<string | null>(null);
+  const [setupAccounts, setSetupAccounts] = useState<ProviderAccountConnection[]>([]);
+  const [adapterContracts, setAdapterContracts] = useState<ServiceAdapterContract[]>([]);
+  const [ecosystemApps, setEcosystemApps] = useState<
+    Array<{ id: string; name: string; status: string; category: string; ownsDatabase: boolean }>
+  >([]);
+
+  useEffect(() => {
+    if (mode !== 'services') return;
+    Promise.all([
+      fetchSetupAccounts().catch(() => ({ accounts: [] as ProviderAccountConnection[] })),
+      fetchUniversalAdapters().catch(() => ({ adapters: [] as ServiceAdapterContract[] })),
+      fetchEcosystemApps().catch(() => ({ apps: [] })),
+    ]).then(([acc, adp, eco]) => {
+      setSetupAccounts(acc.accounts || []);
+      setAdapterContracts(adp.adapters || []);
+      setEcosystemApps(eco.apps || []);
+    });
+  }, [mode]);
 
   const activeProjects = useMemo(
     () => store.projects.filter((p) => !p.isDeleted),
@@ -112,24 +147,161 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
     return { text: tr(lang, 'Chưa kết nối', 'Not Connected'), cls: 'text-slate-500 dark:text-slate-400' };
   };
 
-  // --- SERVICE REGISTRY (All 17 Services) ---
+  // --- SERVICE REGISTRY (All 17 Services + V3.4.0 Ecosystem Hub) ---
   if (mode === 'services') {
+    const modeBadge = (m: ServiceAdapterContract['integrationMode']) => {
+      switch (m) {
+        case 'api_live':
+          return { text: 'API LIVE', cls: 'text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30' };
+        case 'contract_ready':
+          return { text: 'CONTRACT READY', cls: 'text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30' };
+        case 'manual_handoff':
+          return { text: 'MANUAL HANDOFF', cls: 'text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30' };
+        default:
+          return { text: 'NOT SUPPORTED', cls: 'text-slate-500 border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800' };
+      }
+    };
+
     return (
       <div className="space-y-5">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
-            {tr(lang, 'Danh mục dịch vụ & Service Adapters', 'Service Registry & Adapters')}
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {tr(
-              lang,
-              '17 nhà cung cấp tích hợp chuẩn hóa (OAuth · API · MCP · CLI · Webhook). Không giả lập kết nối thành công.',
-              '17 standardized providers (OAuth · API · MCP · CLI · Webhook). External connections are never faked.'
-            )}
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
+              {tr(lang, 'Universal Service Hub & Hệ sinh thái TIM', 'Universal Service Hub & Adapters')}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {tr(
+                lang,
+                'Thiết lập tài khoản một lần, chuẩn Adapter 16+ dịch vụ và cổng kết nối hệ sinh thái TIM. Không giả lập kết nối thành công.',
+                'One-time setup accounts, 16+ standardized adapter contracts, and TIM Ecosystem Connect gateway.'
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('wizard')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 px-4 py-2 text-xs font-semibold text-white shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {tr(lang, 'TỰ ĐỘNG THIẾT LẬP', 'AUTO SETUP')}
+          </button>
         </div>
 
         <AdaptersStatusPanel lang={lang} onNotify={onNotify} />
+
+        {/* TH61 One-Time Setup Accounts */}
+        {setupAccounts.length > 0 && (
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {tr(lang, 'Tài khoản thiết lập một lần (One-Time Setup)', 'One-Time Setup Provider Accounts')}
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              {setupAccounts.map((acc) => (
+                <div
+                  key={acc.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-white">{acc.displayName}</span>
+                    <span
+                      className={`font-mono text-[10px] font-semibold uppercase ${
+                        acc.authStatus === 'verified'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : acc.authStatus === 'configured'
+                          ? 'text-blue-700 dark:text-blue-400'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {acc.authStatus}
+                    </span>
+                  </div>
+                  <p className="font-mono text-[11px] text-slate-500 truncate">{acc.workspace}{acc.team ? ` · ${acc.team}` : ''}</p>
+                  <p className="font-mono text-[10px] text-slate-400 truncate">{acc.secretRef}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* TH70-TH73 TIM Ecosystem Connect */}
+        {ecosystemApps.length > 0 && (
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Network className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {tr(lang, 'TIM Ecosystem Connect (Internal API Gateway v1)', 'TIM Ecosystem Connect')}
+                </h2>
+              </div>
+              <a
+                href="/api/connect/v1/openapi.json"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-mono text-blue-700 dark:text-blue-400 hover:underline"
+              >
+                OpenAPI v1 <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 text-xs">
+              {ecosystemApps.map((app) => (
+                <div
+                  key={app.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 space-y-0.5"
+                >
+                  <p className="font-semibold text-slate-900 dark:text-white truncate">{app.name}</p>
+                  <p className="text-[10px] font-mono text-blue-700 dark:text-blue-400 uppercase">{app.status}</p>
+                  <p className="text-[10px] text-slate-500">{app.category}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* TH63 Universal Adapter Contracts */}
+        {adapterContracts.length > 0 && (
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <Blocks className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {tr(lang, `Chuẩn Adapter (${adapterContracts.length} dịch vụ)`, `Universal Adapter Contracts (${adapterContracts.length})`)}
+              </h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs min-w-[640px]">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 text-slate-500">
+                    <th className="py-2 pr-3">Dịch vụ</th>
+                    <th className="py-2 px-3">Chế độ tích hợp</th>
+                    <th className="py-2 px-3">Xác thực</th>
+                    <th className="py-2 px-3">Chi phí</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {adapterContracts.map((adp) => {
+                    const badge = modeBadge(adp.integrationMode);
+                    return (
+                      <tr key={adp.id}>
+                        <td className="py-2 pr-3 font-medium text-slate-900 dark:text-white">{adp.name}</td>
+                        <td className="py-2 px-3">
+                          <span className={`px-2 py-0.5 rounded border font-mono text-[10px] font-semibold ${badge.cls}`}>
+                            {badge.text}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-slate-500">{adp.authMethod}</td>
+                        <td className="py-2 px-3 text-[11px] text-slate-600 dark:text-slate-400">
+                          {adp.costPolicy === 'zero_cost_default' ? '$0 mặc định' : adp.costPolicy === 'requires_approval' ? 'Cần duyệt' : 'Chưa rõ'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {store.services.map((svc) => {

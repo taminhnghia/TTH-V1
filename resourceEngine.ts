@@ -1,4 +1,5 @@
 import { redactSecrets, validatePublicHttpsTarget } from './security.ts';
+import { readWorkspacePackageEvidence, syncProjectServicesFromResources } from './ecosystemEngine.ts';
 import type {
   HubStore,
   Project,
@@ -14,11 +15,13 @@ export const TIM001_CANONICAL_RESOURCES = {
   githubRepo: 'taminhnghia/TTH-V1',
   githubBranch: 'main',
   vercelProject: 'tth-v1',
+  vercelTeamId: 'team_Skt6pTIWrN1ZEXc7ebtyx3vE',
   productionUrl: 'https://tth-v1.vercel.app/',
   domain: 'tth-v1.vercel.app',
   supabaseProjectRef: 'wgtlknioxjpnbbtehaoq',
   supabaseUrl: 'https://wgtlknioxjpnbbtehaoq.supabase.co',
   aiProvider: 'gemini' as const,
+  verifiedModelHint: 'gemini-3.5-flash-lite',
 };
 
 export function createEmptyResourceConfig(actor = 'system'): ProjectResourceConfig {
@@ -284,15 +287,33 @@ export function ensureProjectResourceDefaults(store: HubStore): { updatedCount: 
         };
         changed = true;
       }
-      if (!r.vercel.projectName || !r.vercel.productionUrl) {
+      if (!r.vercel.projectName || !r.vercel.productionUrl || !r.vercel.teamId) {
         r.vercel = {
           ...r.vercel,
           projectName: r.vercel.projectName || TIM001_CANONICAL_RESOURCES.vercelProject,
+          teamId: r.vercel.teamId || TIM001_CANONICAL_RESOURCES.vercelTeamId,
           productionUrl: r.vercel.productionUrl || TIM001_CANONICAL_RESOURCES.productionUrl,
           domain: r.vercel.domain || TIM001_CANONICAL_RESOURCES.domain,
           status: r.vercel.status === 'verified' ? 'verified' : 'linked_unverified',
           source: 'owner_confirmed',
         };
+        changed = true;
+      }
+      // TH68: Sync actual sourceVersion & verifiedStack from workspace package.json (fix v0.1.0 & Next.js bugs!)
+      const wsEvidence = readWorkspacePackageEvidence();
+      if (wsEvidence.sourceVersion && r.github.sourceVersion !== wsEvidence.sourceVersion) {
+        r.github.sourceVersion = wsEvidence.sourceVersion;
+        if (project.version === '0.1.0' || !project.version) {
+          project.version = wsEvidence.sourceVersion;
+        }
+        changed = true;
+      }
+      if (wsEvidence.detectedStack.length > 0 && (!r.github.verifiedStack || r.github.verifiedStack.length === 0)) {
+        r.github.verifiedStack = wsEvidence.detectedStack;
+        // Replace stale unverified Next.js guess with verified workspace stack for TIM001
+        if (project.techStack.some((t) => /^next\.?js$/i.test(t)) || project.techStack.length <= 2) {
+          project.techStack = wsEvidence.detectedStack;
+        }
         changed = true;
       }
       if (!r.supabase.projectRef) {
@@ -308,7 +329,7 @@ export function ensureProjectResourceDefaults(store: HubStore): { updatedCount: 
       if (r.gemini.status === 'unlinked') {
         r.gemini = {
           provider: 'gemini',
-          model: store.adapterVerifications?.gemini?.model || '',
+          model: store.adapterVerifications?.gemini?.model || TIM001_CANONICAL_RESOURCES.verifiedModelHint,
           status: 'linked_unverified',
           verifiedAt: null,
           latencyMs: null,
@@ -340,9 +361,11 @@ export function ensureProjectResourceDefaults(store: HubStore): { updatedCount: 
       }
       if (changed) {
         r.updatedAt = now;
-        r.updatedBy = 'owner-canonical-v3.3.1';
+        r.updatedBy = 'owner-canonical-v3.4.0';
       }
     }
+    // TH69: Keep projectServices aligned with project.resources (Single Source of Truth)
+    syncProjectServicesFromResources(store, project, now);
 
     if (changed) {
       syncLegacyFieldsFromResources(project);
