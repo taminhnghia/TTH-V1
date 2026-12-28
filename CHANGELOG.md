@@ -1,5 +1,24 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.4.1 (2026-12-28) — Universal Resource Discovery · Smart Batch Setup · Multi-Cloud Connect (TH76–TH87)
+
+### Universal Discovery & Multi-Cloud (TH76–TH80)
+- **TH76 Universal Vercel Discovery (`discoveryEngine.ts`)**: Scans `/v2/user`, `/v2/teams`, and paginated `/v10/projects` across personal scope + ALL accessible teams (`GET /api/inventory/vercel/discover`) so projects like `nexoone-asia` on non-default teams no longer return HTTP 404. Preserves `buildVercelScopedUrl()` / `fetchVercelTeamProjects()` from commit `3bf65ff`.
+- **TH77 Repository-First Auto Discovery**: Added `POST /api/projects/:id/discover-from-repo` inspecting repo metadata, `package.json`, config files, and `.env.example` (key names only, never values), separating `sourceVersion`, `deploymentVersion`, `profileVersion`, and `commitSha`.
+- **TH78–TH79 Multi-Cloud Database Registry & Firebase/GCP Adapters**: Added `DatabaseProviderKind` (`supabase_postgres`, `firebase_firestore`, `firebase_rtdb`, `postgres`, `mysql`, `mongodb`, `other`, `local_persistence`, `none`, `unknown`) with honest states (`DETECTED | CONFIGURED | ACCESSIBLE | VERIFIED | NOT_REQUIRED | UNKNOWN | NEEDS_AUTHORIZATION`) plus `firebase`, `firestore`, `firebase_auth`, `firebase_storage`, and `google_cloud` adapters (no private keys, no auto-create, no Production IAM/Rules edits).
+- **TH80 Project-Level AI Provider Separation**: Separated system Hub Gemini from project-level AI (`not_required`, `project_own`, `shared_tim_gateway`, `detected_in_source`). Stopped inheriting TIM TECH HUB's system Gemini onto unrelated projects (`TIM005`).
+
+### Batch Resolution, Canonical Mapping, SSOT & GoLive Integrity (TH81–TH84)
+- **TH81 Smart Batch Resolution Center**: Added `POST /api/batch/analyze` and upgraded `POST /api/setup/batch` + `SetupWizardView.tsx` with **Dry-run ON by default**, select-all / filter-by-status, inline repository selector (`repoOverrides`), and honest 9-state status badges. **UNKNOWN with missing required repo is NEVER marked `READY_FOR_ONE_CLICK`**.
+- **TH82 Canonical Resource Mapping**: Preserved `TIM001` (`taminhnghia/TTH-V1@main`, Vercel `tth-v1`, Supabase `wgtlknioxjpnbbtehaoq`, AI `project_own`); added `TIM005` NEXO ONE (`taminhnghia/NEXOONE-ASIA@main`, Vercel `nexoone-asia`, domain `nexoone.asia`, `firebase_firestore` `DETECTED`, no Supabase, no system Gemini, demoted legacy `NEXO-One` to `companion`); kept `TIM003/TIM006/TIM009/TIM014/TIM024` as review candidates only.
+- **TH83 Single Source of Truth Repair**: Fixed **Công nghệ & Dịch vụ liên kết** in `ProjectModals.tsx` to show 3 distinct tiers (**Hệ thống** / **Dự án** / **Vận hành live**) from `project.resources` + `store.projectServices` instead of conflating `store.services` system status with project status.
+- **TH84 GoLive Readiness Integrity**: Distinguished `CODE_READY`, `CI_PASS`, `DEPLOYED`, `CONNECTIVITY_VERIFIED`, `PRODUCTION_READY`, and `LIVE_VERIFIED`. Requires CI + DB/RLS evidence before `LIVE_VERIFIED`. `$0` is documented as default policy, not a verified invoice.
+
+### Security, Global Inventory & Resume (TH85–TH87)
+- **TH85 Fail-Closed Connect Gateway**: `GET /api/connect/v1/resources` and `POST /api/connect/v1/events` now return `503 CONNECT_AUTH_NOT_CONFIGURED` in Production when `TIM_CONNECT_CLIENTS_JSON` / `TIM_CONNECT_WEBHOOK_SECRET` are missing.
+- **TH86 Global Resource Inventory & Access Matrix**: Added `GET /api/inventory/global` and `GET /api/services/access-check` surfaced inside **Service Hub** (`ControlCentersView.tsx` — zero new Level-1 menus!).
+- **TH87 One-Click Resume & Recovery**: Added `POST /api/jobs/:id/resume` to resume strictly pending/failed/checkpointed steps in place without re-running completed steps or duplicating jobs.
+
 ## V3.4.0 (2026-12-28) — One-Time Setup · One-Click Connect · TIM Ecosystem Connect (TH61–TH75)
 
 ### Bug Fixes (from V3.3.1 Production Baseline)

@@ -18,6 +18,7 @@ import {
   Rocket,
   FileCode2,
   RotateCcw,
+  Search,
 } from 'lucide-react';
 import type {
   AutomationJob,
@@ -32,6 +33,7 @@ import type {
   ProjectConfigDiffReport,
   ProjectResourceLinkState,
   ReadinessStage,
+  RepositoryDiscoveryReport,
   RoleId,
 } from '../types.ts';
 import {
@@ -45,9 +47,11 @@ import {
 } from '../i18n.ts';
 import {
   apiRequest,
+  discoverProjectFromRepo,
   fetchProjectConfigDiff,
   fetchProjectGoLiveReadiness,
   fetchProjectResources,
+  resumeAutomationJob,
   runOneClickSetup,
   saveProjectResources,
   syncProjectResources,
@@ -367,13 +371,15 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
   const [progressDraft, setProgressDraft] = useState(0);
   const [activePanel, setActivePanel] = useState<'overview' | 'edit' | 'resources' | 'config_diff' | 'golive'>('overview');
 
-  // V3.4.0 One-Click Setup, Config Diff, GoLive state
+  // V3.4.0 / V3.4.1 One-Click Setup, Config Diff, GoLive, Repo Discovery state
   const [oneClickBusy, setOneClickBusy] = useState(false);
   const [lastSetupJob, setLastSetupJob] = useState<AutomationJob | null>(null);
   const [configDiff, setConfigDiff] = useState<ProjectConfigDiffReport | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [goliveReport, setGoliveReport] = useState<GoLiveReadinessReport | null>(null);
   const [loadingGolive, setLoadingGolive] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryReport, setDiscoveryReport] = useState<RepositoryDiscoveryReport | null>(null);
 
   // Edit Project form state
   const [editName, setEditName] = useState('');
@@ -574,6 +580,44 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
     }
   };
 
+  const handleResumeJob = async (jobId: string) => {
+    setOneClickBusy(true);
+    try {
+      const res = await resumeAutomationJob(jobId);
+      setLastSetupJob(res.job);
+      setVerifyMsg(res.job.summary);
+      await onRefresh();
+      onNotify(`Đã tiếp tục tại chỗ (giữ nguyên ${res.skippedCompleted.length} bước hoàn tất).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Tiếp tục tác vụ thất bại', 'error');
+    } finally {
+      setOneClickBusy(false);
+    }
+  };
+
+  const handleDiscoverFromRepo = async (apply = false) => {
+    setDiscovering(true);
+    try {
+      const res = await discoverProjectFromRepo(project.id, { apply });
+      setDiscoveryReport(res.report);
+      setVerifyMsg(
+        `Đã quét ${res.report.repoFullName}@${res.report.branch} (${res.report.evidenceLevel}) · DB: ${res.report.databaseProviders[0]?.provider || 'unknown'} · AI: ${res.report.aiProviders[0]?.mode || 'unknown'}`
+      );
+      if (apply) {
+        await onRefresh();
+        onNotify(`Đã áp dụng kết quả phát hiện từ GitHub cho ${project.code}.`);
+      } else {
+        onNotify(`Đã phân tích mã nguồn ${res.report.repoFullName} (chỉ xem trước).`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Tự phát hiện từ GitHub thất bại';
+      setVerifyMsg(msg);
+      onNotify(msg, 'error');
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
   const handleToggleConfigDiff = async () => {
     if (activePanel === 'config_diff') {
       setActivePanel('overview');
@@ -751,6 +795,16 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
           </button>
           <button
             type="button"
+            data-testid="project360-discover-btn"
+            onClick={() => handleDiscoverFromRepo(false)}
+            disabled={!canMutate || discovering}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-xs font-medium text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100/70 disabled:opacity-50 cursor-pointer"
+          >
+            {discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+            {tr(lang, 'Tự phát hiện từ GitHub', 'Discover from GitHub')}
+          </button>
+          <button
+            type="button"
             data-testid="project360-diff-btn"
             onClick={handleToggleConfigDiff}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
@@ -785,6 +839,72 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
             </div>
           )}
 
+          {/* TH77 Repository-First Discovery Preview */}
+          {discoveryReport && (
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    Kết quả tự phát hiện từ GitHub · <span className="font-mono">{discoveryReport.repoFullName}@{discoveryReport.branch}</span>
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Bằng chứng: <span className="font-mono uppercase">{discoveryReport.evidenceLevel}</span> · sourceVersion: <span className="font-mono">{discoveryReport.sourceVersion || 'chưa rõ'}</span> · profileVersion: <span className="font-mono">{discoveryReport.profileVersion}</span>
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {canMutate && (
+                    <button
+                      type="button"
+                      onClick={() => handleDiscoverFromRepo(true)}
+                      disabled={discovering}
+                      className="px-3 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      Áp dụng phát hiện
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDiscoveryReport(null)}
+                    className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                  <p className="text-[11px] text-slate-500">Cơ sở dữ liệu phát hiện</p>
+                  <p className="font-mono font-semibold text-slate-900 dark:text-white">
+                    {discoveryReport.databaseProviders.map((d) => `${d.provider} (${d.status})`).join(', ') || 'unknown'}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                  <p className="text-[11px] text-slate-500">AI Provider cấp dự án</p>
+                  <p className="font-mono font-semibold text-slate-900 dark:text-white">
+                    {discoveryReport.aiProviders.map((a) => `${a.provider} / ${a.mode}`).join(', ') || 'not_required'}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                  <p className="text-[11px] text-slate-500">Khớp Vercel Inventory</p>
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    {discoveryReport.vercelMatch.status.toUpperCase()} {discoveryReport.vercelMatch.project ? `→ ${discoveryReport.vercelMatch.project.name}` : ''}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
+                  <p className="text-[11px] text-slate-500">Stack phát hiện</p>
+                  <p className="text-slate-900 dark:text-white truncate">
+                    {discoveryReport.detectedStack.join(' · ') || 'Chưa phát hiện'}
+                  </p>
+                </div>
+              </div>
+              {discoveryReport.envKeyNames.length > 0 && (
+                <p className="text-[11px] text-slate-500 font-mono">
+                  Env keys (.env.example): {discoveryReport.envKeyNames.join(', ')}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* One-Click Setup Live Step Progress */}
           {lastSetupJob && (
             <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-4 space-y-3 text-xs">
@@ -797,15 +917,15 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                     Job: {lastSetupJob.id} · Tiến độ {lastSetupJob.progressPct}%
                   </p>
                 </div>
-                {lastSetupJob.steps.some((s) => s.status === 'failed') && canMutate && (
+                {(lastSetupJob.steps.some((s) => s.status === 'failed' || s.status === 'checkpoint')) && canMutate && (
                   <button
                     type="button"
-                    onClick={() => handleOneClickSetup(lastSetupJob.id)}
+                    onClick={() => handleResumeJob(lastSetupJob.id)}
                     disabled={oneClickBusy}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium disabled:opacity-50 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    Thử lại bước lỗi
+                    Tiếp tục (Resume)
                   </button>
                 )}
               </div>
@@ -993,7 +1113,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                   <input
                     value={editVersion}
                     onChange={(e) => setEditVersion(e.target.value)}
-                    placeholder="3.4.0"
+                    placeholder="3.4.1"
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
                   />
                 </label>
@@ -1471,32 +1591,108 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
             </label>
           </div>
 
-          {/* Services & Tech Stack */}
+          {/* TH83 Single Source of Truth: 3-tier Services & Tech Stack */}
           <div className="space-y-2 text-xs">
-            <h3 className="font-semibold text-slate-900 dark:text-white">
-              {tr(lang, 'Công nghệ & Dịch vụ liên kết', 'Tech Stack & Linked Services')}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold text-slate-900 dark:text-white">
+                {tr(lang, 'Công nghệ & Dịch vụ liên kết (3 tầng SSOT)', 'Tech Stack & Linked Services (3-Tier SSOT)')}
+              </h3>
+              <span className="text-[11px] text-slate-500">
+                {tr(lang, 'Hệ thống ≠ Dự án ≠ Vận hành live', 'System ≠ Project ≠ Live')}
+              </span>
+            </div>
             <p className="text-slate-600 dark:text-slate-300">
               {project.techStack.join(' · ')}
             </p>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
-              {project.services.map((sid) => {
-                const svc = store.services.find((s) => s.id === sid);
-                return (
-                  <div key={sid} className="px-3 py-2 flex items-center justify-between">
-                    <span className="font-medium text-slate-800 dark:text-slate-200">
-                      {svc?.name || sid}
-                    </span>
-                    <span className="text-slate-500">
-                      {svc?.status === 'configured'
-                        ? tr(lang, 'Đã cấu hình (Server)', 'Configured (Server)')
-                        : svc?.status === 'manual_only'
-                        ? tr(lang, 'Thủ công', 'Manual only')
-                        : tr(lang, 'Chưa kết nối', 'Not connected')}
-                    </span>
-                  </div>
-                );
-              })}
+            {/* Flexible Database & Project AI Summary */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-3 py-2">
+                <p className="text-[10px] uppercase tracking-wide text-slate-500">Cơ sở dữ liệu dự án</p>
+                <p className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">
+                  {project.resources?.database?.provider || (project.resources?.supabase.projectRef ? 'supabase_postgres' : 'unknown')} · {project.resources?.database?.status || 'UNKNOWN'}
+                </p>
+                {project.resources?.database?.note && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">{project.resources.database.note}</p>
+                )}
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-3 py-2">
+                <p className="text-[10px] uppercase tracking-wide text-slate-500">AI Provider cấp dự án</p>
+                <p className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">
+                  {project.resources?.aiMode || project.resources?.gemini.mode || 'not_required'}
+                  {project.resources?.gemini.provider && project.resources.gemini.provider !== 'none' ? ` · ${project.resources.gemini.provider}` : ''}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {project.resources?.aiMode === 'not_required'
+                    ? 'Không bắt buộc AI — không kế thừa Gemini hệ thống.'
+                    : project.resources?.gemini.runtimeVerified
+                    ? 'Đã xác minh runtime.'
+                    : 'Tách biệt với Gemini Hub hệ thống.'}
+                </p>
+              </div>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-left text-[11px]">
+                <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-3 py-1.5 font-medium">Dịch vụ</th>
+                    <th className="px-3 py-1.5 font-medium">Hệ thống (Hub)</th>
+                    <th className="px-3 py-1.5 font-medium">Dự án (Resource)</th>
+                    <th className="px-3 py-1.5 font-medium">Vận hành live</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(() => {
+                    const res = project.resources;
+                    const psIds = store.projectServices.filter((ps) => ps.projectId === project.id).map((ps) => ps.serviceId);
+                    const allIds = Array.from(new Set([...project.services, ...psIds]));
+                    return allIds.map((sid) => {
+                      const svc = store.services.find((s) => s.id === sid);
+                      const ps = store.projectServices.find((x) => x.projectId === project.id && x.serviceId === sid);
+                      const sysLabel =
+                        svc?.status === 'configured'
+                          ? 'Đã cấu hình'
+                          : svc?.status === 'manual_only'
+                          ? 'Thủ công'
+                          : 'Chưa cấu hình';
+                      let projLabel = ps?.status || 'chưa gắn';
+                      let liveLabel = 'Chưa xác minh';
+                      let liveTone = 'text-slate-500';
+                      if (sid === 'github' && res) {
+                        projLabel = res.github.repoFullName || 'unlinked';
+                        liveLabel = res.github.status === 'verified' ? 'Đã xác minh' : res.github.status === 'error' ? 'Lỗi' : 'Chưa xác minh';
+                        liveTone = res.github.status === 'verified' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : res.github.status === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-slate-500';
+                      } else if (sid === 'vercel' && res) {
+                        projLabel = res.vercel.projectName || 'unlinked';
+                        liveLabel = res.vercel.status === 'verified' ? 'Đã xác minh' : res.vercel.status === 'error' ? 'Lỗi' : 'Chưa xác minh';
+                        liveTone = res.vercel.status === 'verified' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : res.vercel.status === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-slate-500';
+                      } else if (sid === 'supabase' && res) {
+                        projLabel = res.supabase.projectRef || 'not_linked';
+                        liveLabel = res.supabase.status === 'verified' ? 'Đã xác minh' : res.supabase.status === 'error' ? 'Lỗi' : 'Chưa xác minh';
+                        liveTone = res.supabase.status === 'verified' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : res.supabase.status === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-slate-500';
+                      } else if (sid === 'firebase' && res?.database) {
+                        projLabel = res.database.gcpProjectId || res.database.provider;
+                        liveLabel = res.database.status;
+                        liveTone = res.database.status === 'VERIFIED' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : res.database.status === 'DETECTED' ? 'text-amber-700 dark:text-amber-400 font-semibold' : 'text-slate-500';
+                      } else if (sid === 'gemini' && res) {
+                        projLabel = res.aiMode === 'not_required' ? 'not_required' : res.gemini.model || res.gemini.mode || 'unlinked';
+                        liveLabel = res.aiMode === 'not_required' ? 'Không bắt buộc' : res.gemini.status === 'verified' ? 'Đã xác minh' : res.gemini.status === 'error' ? 'Lỗi' : 'Chưa xác minh';
+                        liveTone = res.gemini.status === 'verified' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500';
+                      } else if (ps?.status === 'verified') {
+                        liveLabel = 'Đã xác minh';
+                        liveTone = 'text-emerald-700 dark:text-emerald-400 font-semibold';
+                      }
+                      return (
+                        <tr key={sid}>
+                          <td className="px-3 py-2 font-medium text-slate-800 dark:text-slate-200">{svc?.name || sid}</td>
+                          <td className="px-3 py-2 text-slate-500">{sysLabel}</td>
+                          <td className="px-3 py-2 font-mono text-slate-700 dark:text-slate-300 truncate max-w-[180px]">{projLabel}</td>
+                          <td className={`px-3 py-2 ${liveTone}`}>{liveLabel}</td>
+                        </tr>
+                      );
+                    });
+                  })()}
+                </tbody>
+              </table>
             </div>
           </div>
 

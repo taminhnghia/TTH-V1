@@ -15,11 +15,13 @@ import {
   Network,
 } from 'lucide-react';
 import type {
+  GlobalInventoryReport,
   HubStore,
   Lang,
   ModuleId,
   ProviderAccountConnection,
   RoleId,
+  ServiceAccessCheckItem,
   ServiceAdapterContract,
   ServiceItem,
 } from '../types.ts';
@@ -27,6 +29,8 @@ import { formatDateTime, tr } from '../i18n.ts';
 import {
   apiRequest,
   fetchEcosystemApps,
+  fetchGlobalInventory,
+  fetchServiceAccessCheck,
   fetchSetupAccounts,
   fetchUniversalAdapters,
 } from '../api.ts';
@@ -64,6 +68,10 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
   const [ecosystemApps, setEcosystemApps] = useState<
     Array<{ id: string; name: string; status: string; category: string; ownsDatabase: boolean }>
   >([]);
+  const [servicesTab, setServicesTab] = useState<'adapters' | 'access' | 'inventory'>('adapters');
+  const [accessChecks, setAccessChecks] = useState<ServiceAccessCheckItem[]>([]);
+  const [globalInventory, setGlobalInventory] = useState<GlobalInventoryReport | null>(null);
+  const [loadingSubTab, setLoadingSubTab] = useState(false);
 
   useEffect(() => {
     if (mode !== 'services') return;
@@ -77,6 +85,32 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
       setEcosystemApps(eco.apps || []);
     });
   }, [mode]);
+
+  const loadAccessCheck = async () => {
+    setServicesTab('access');
+    setLoadingSubTab(true);
+    try {
+      const res = await fetchServiceAccessCheck();
+      setAccessChecks(res.checks || []);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không kiểm tra được quyền truy cập dịch vụ', 'error');
+    } finally {
+      setLoadingSubTab(false);
+    }
+  };
+
+  const loadGlobalInventory = async () => {
+    setServicesTab('inventory');
+    setLoadingSubTab(true);
+    try {
+      const res = await fetchGlobalInventory();
+      setGlobalInventory(res);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không tải được Kho tài nguyên toàn cục', 'error');
+    } finally {
+      setLoadingSubTab(false);
+    }
+  };
 
   const activeProjects = useMemo(
     () => store.projects.filter((p) => !p.isDeleted),
@@ -186,6 +220,156 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
             {tr(lang, 'TỰ ĐỘNG THIẾT LẬP', 'AUTO SETUP')}
           </button>
         </div>
+
+        {/* V3.4.1 TH86 Sub-tabs inside Service Hub (zero new Level-1 menus) */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setServicesTab('adapters')}
+            className={`px-3 py-1.5 rounded-lg font-medium border cursor-pointer ${
+              servicesTab === 'adapters'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {tr(lang, 'Dịch vụ & Adapter', 'Services & Adapters')}
+          </button>
+          <button
+            type="button"
+            onClick={loadAccessCheck}
+            className={`px-3 py-1.5 rounded-lg font-medium border cursor-pointer ${
+              servicesTab === 'access'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {tr(lang, 'Kiểm tra quyền truy cập', 'Service Access Check')}
+          </button>
+          <button
+            type="button"
+            onClick={loadGlobalInventory}
+            className={`px-3 py-1.5 rounded-lg font-medium border cursor-pointer ${
+              servicesTab === 'inventory'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {tr(lang, 'Kho tài nguyên', 'Global Inventory')}
+          </button>
+        </div>
+
+        {servicesTab === 'access' && (
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {tr(lang, 'Ma trận quyền truy cập dịch vụ', 'Service Access Matrix')}
+              </h2>
+              <button
+                type="button"
+                onClick={loadAccessCheck}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingSubTab ? 'animate-spin' : ''}`} />
+                Kiểm tra lại
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-3">Dịch vụ</th>
+                    <th className="py-2 pr-3">Phạm vi</th>
+                    <th className="py-2 pr-3">Trạng thái</th>
+                    <th className="py-2 pr-3">Tài nguyên thấy được</th>
+                    <th className="py-2">Quyền tối thiểu / Ghi chú</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {accessChecks.map((item) => (
+                    <tr key={item.serviceId}>
+                      <td className="py-2 pr-3 font-medium text-slate-900 dark:text-white">{item.name}</td>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-slate-500">{item.scopeChecked}</td>
+                      <td className="py-2 pr-3 font-mono text-[11px] font-semibold">{item.state}</td>
+                      <td className="py-2 pr-3">{item.accessibleCount ?? '—'}</td>
+                      <td className="py-2 text-slate-500">{item.minimalPermissionNeeded || item.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {servicesTab === 'inventory' && (
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {tr(lang, 'Kho tài nguyên toàn cục (TH86)', 'Global Resource Inventory')}
+              </h2>
+              <button
+                type="button"
+                onClick={loadGlobalInventory}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingSubTab ? 'animate-spin' : ''}`} />
+                Làm mới
+              </button>
+            </div>
+            {globalInventory && (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                  {[
+                    ['Tổng', globalInventory.summary.totalResources],
+                    ['Đã liên kết', globalInventory.summary.linked],
+                    ['Chưa gắn', globalInventory.summary.unlinked],
+                    ['Mơ hồ', globalInventory.summary.ambiguous],
+                    ['Trùng lặp', globalInventory.summary.duplicate],
+                    ['Thiếu quyền', globalInventory.summary.accessDenied],
+                  ].map(([lbl, val]) => (
+                    <div key={String(lbl)} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-2.5">
+                      <p className="text-[10px] text-slate-500">{lbl}</p>
+                      <p className="text-base font-semibold text-slate-900 dark:text-white">{val}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1.5">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      GitHub ({globalInventory.categories.github.length})
+                    </p>
+                    <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {globalInventory.categories.github.slice(0, 40).map((g) => (
+                        <div key={g.id} className="py-1 flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] truncate">{g.name}</span>
+                          <span className="text-[10px] text-slate-500 shrink-0">{g.projectCodes.join(', ') || g.state}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1.5">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Vercel ({globalInventory.categories.vercel.length}) · Supabase ({globalInventory.categories.supabase.length}) · Firebase ({globalInventory.categories.firebase.length})
+                    </p>
+                    <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {globalInventory.categories.vercel.slice(0, 20).map((v) => (
+                        <div key={v.id} className="py-1 flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] truncate">vc:{v.name}</span>
+                          <span className="text-[10px] text-slate-500 shrink-0">{v.projectCodes.join(', ') || v.state}</span>
+                        </div>
+                      ))}
+                      {globalInventory.categories.firebase.map((fb) => (
+                        <div key={fb.id} className="py-1 flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] truncate">fb:{fb.name}</span>
+                          <span className="text-[10px] text-amber-600 shrink-0">{fb.projectCodes.join(', ')} ({fb.state})</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+        )}
 
         <AdaptersStatusPanel lang={lang} onNotify={onNotify} />
 

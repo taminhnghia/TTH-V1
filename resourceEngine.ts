@@ -24,6 +24,29 @@ export const TIM001_CANONICAL_RESOURCES = {
   verifiedModelHint: 'gemini-3.5-flash-lite',
 };
 
+export const TIM005_CANONICAL_RESOURCES = {
+  code: 'TIM005',
+  name: 'NEXO ONE',
+  githubRepo: 'taminhnghia/NEXOONE-ASIA',
+  githubBranch: 'main',
+  vercelProject: 'nexoone-asia',
+  productionUrl: 'https://nexoone.asia/',
+  domain: 'nexoone.asia',
+  databaseProvider: 'firebase_firestore' as const,
+};
+
+/**
+ * Candidate repositories for Owner review during Discovery/Batch Setup.
+ * NOT hardcoded as verified — must be matched against live inventory or Owner confirmation!
+ */
+export const KNOWN_ECOSYSTEM_REPO_CANDIDATES: Record<string, { repoCandidate: string; domainHint?: string; note: string }> = {
+  TIM003: { repoCandidate: 'taminhnghia/VinaOffice', note: 'Cần đối chiếu inventory trước khi xác nhận.' },
+  TIM006: { repoCandidate: 'taminhnghia/BIZBOX', note: 'Cần đối chiếu inventory trước khi xác nhận.' },
+  TIM009: { repoCandidate: 'taminhnghia/ROAR-Coffee-V3', note: 'Kiểm tra ROAR-Coffee-V3 và các repository ROAR hiện hữu.' },
+  TIM014: { repoCandidate: '', domainHint: 'pure-global-360.vercel.app', note: 'Đối chiếu deployment pure-global-360.vercel.app với repository thực tế.' },
+  TIM024: { repoCandidate: 'taminhnghia/SOCIVI', note: 'Cần đối chiếu inventory trước khi xác nhận.' },
+};
+
 export function createEmptyResourceConfig(actor = 'system'): ProjectResourceConfig {
   return {
     github: {
@@ -57,14 +80,25 @@ export function createEmptyResourceConfig(actor = 'system'): ProjectResourceConf
       source: 'manual',
     },
     gemini: {
-      provider: 'gemini',
+      provider: 'none',
+      mode: 'not_required',
       model: '',
       status: 'unlinked',
       verifiedAt: null,
       latencyMs: null,
+      detectedInSource: false,
+      runtimeVerified: false,
+      sharedPolicyApproved: false,
       lastError: null,
-      source: 'server_env',
+      source: 'manual',
     },
+    database: {
+      provider: 'unknown',
+      status: 'UNKNOWN',
+      authMode: 'unknown',
+      note: 'Chưa xác định database provider từ mã nguồn.',
+    },
+    aiMode: 'not_required',
     updatedAt: new Date().toISOString(),
     updatedBy: actor,
   };
@@ -250,16 +284,22 @@ export function ensureProjectResourceDefaults(store: HubStore): { updatedCount: 
         };
       }
 
-      if (project.services.includes('gemini')) {
+      // TH80: NEVER auto-inherit TIM TECH HUB's system Gemini model onto unrelated projects!
+      if (project.code.toUpperCase() !== TIM001_CANONICAL_RESOURCES.code && project.services.includes('gemini')) {
         cfg.gemini = {
           provider: 'gemini',
-          model: store.adapterVerifications?.gemini?.model || '',
+          mode: 'detected_in_source',
+          model: '',
           status: 'linked_unverified',
           verifiedAt: null,
           latencyMs: null,
+          detectedInSource: false,
+          runtimeVerified: false,
+          sharedPolicyApproved: false,
           lastError: null,
-          source: 'server_env',
+          source: 'manual',
         };
+        cfg.aiMode = 'detected_in_source';
       }
 
       project.resources = cfg;
@@ -359,12 +399,103 @@ export function ensureProjectResourceDefaults(store: HubStore): { updatedCount: 
           changed = true;
         }
       }
+      if (!r.database || r.database.provider !== 'supabase_postgres') {
+        r.database = {
+          provider: 'supabase_postgres',
+          status: r.supabase.status === 'verified' ? 'VERIFIED' : 'CONFIGURED',
+          supabaseProjectRef: TIM001_CANONICAL_RESOURCES.supabaseProjectRef,
+          authMode: 'server_env',
+          note: 'Cơ sở dữ liệu lõi của TIM TECH HUB (giữ nguyên Supabase).',
+          verifiedAt: r.supabase.verifiedAt || null,
+        };
+        changed = true;
+      }
+      r.aiMode = 'project_own';
       if (changed) {
         r.updatedAt = now;
-        r.updatedBy = 'owner-canonical-v3.4.0';
+        r.updatedBy = 'owner-canonical-v3.4.1';
       }
     }
-    // TH69: Keep projectServices aligned with project.resources (Single Source of Truth)
+
+    // TH82: Canonical Owner-confirmed mapping for TIM005 (NEXO ONE)
+    // Official repo: taminhnghia/NEXOONE-ASIA@main, Vercel: nexoone-asia, Domain: nexoone.asia
+    // Database: Firebase/Firestore (DETECTED, NOT requiring Supabase, NOT inheriting system Gemini!)
+    if (project.code.toUpperCase() === TIM005_CANONICAL_RESOURCES.code && !project.isDeleted) {
+      const r = project.resources;
+      const staleLegacy = !r.github.repoFullName || /\/nexo-one$/i.test(r.github.repoFullName);
+      if (staleLegacy) {
+        r.github = {
+          ...r.github,
+          repoFullName: TIM005_CANONICAL_RESOURCES.githubRepo,
+          branch: TIM005_CANONICAL_RESOURCES.githubBranch,
+          repositoryId:
+            store.repositories.find(
+              (repo) => repo.fullName.toLowerCase() === TIM005_CANONICAL_RESOURCES.githubRepo.toLowerCase()
+            )?.id || null,
+          status: 'linked_unverified',
+          verifiedAt: null,
+          lastError: null,
+          source: 'owner_confirmed',
+        };
+        changed = true;
+      }
+      if (!r.vercel.projectName || !r.vercel.domain) {
+        r.vercel = {
+          ...r.vercel,
+          projectName: r.vercel.projectName || TIM005_CANONICAL_RESOURCES.vercelProject,
+          productionUrl: r.vercel.productionUrl || TIM005_CANONICAL_RESOURCES.productionUrl,
+          domain: r.vercel.domain || TIM005_CANONICAL_RESOURCES.domain,
+          status: r.vercel.status === 'verified' ? 'verified' : 'linked_unverified',
+          source: 'owner_confirmed',
+        };
+        changed = true;
+      }
+      if (!r.database || r.database.provider === 'unknown' || r.database.provider === 'supabase_postgres') {
+        r.database = {
+          provider: 'firebase_firestore',
+          status: 'DETECTED',
+          firestoreDatabaseId: '(default)',
+          authMode: 'unknown',
+          detectedFrom: ['owner_confirmed_profile'],
+          note: 'NEXO ONE sử dụng Firebase/Firestore (không yêu cầu Supabase). Chờ xác minh tài nguyên Google Cloud/Firebase cụ thể.',
+        };
+        changed = true;
+      }
+      // Ensure TIM005 does NOT carry TIM TECH HUB's system Gemini model or Supabase requirement
+      if (r.gemini.source === 'server_env' || r.gemini.model === TIM001_CANONICAL_RESOURCES.verifiedModelHint) {
+        r.gemini = {
+          provider: 'unknown',
+          mode: 'not_required',
+          model: '',
+          status: 'unlinked',
+          verifiedAt: null,
+          detectedInSource: false,
+          runtimeVerified: false,
+          sharedPolicyApproved: false,
+          lastError: null,
+          source: 'manual',
+        };
+        r.aiMode = 'not_required';
+        changed = true;
+      }
+      // Demote legacy NEXO-One repo link to 'legacy' (NEVER delete!)
+      for (const link of store.projectRepositoryLinks) {
+        if (link.projectId !== project.id) continue;
+        const repo = store.repositories.find((x) => x.id === link.repositoryId);
+        if (repo && /\/nexo-one$/i.test(repo.fullName) && link.role === 'primary') {
+          link.role = 'companion';
+          link.reason = 'Repository lịch sử NEXO-One (giữ nguyên để tham chiếu, đã thay primary sang NEXOONE-ASIA).';
+          link.updatedAt = now;
+          changed = true;
+        }
+      }
+      if (changed) {
+        r.updatedAt = now;
+        r.updatedBy = 'owner-canonical-v3.4.1';
+      }
+    }
+
+    // TH69/TH83: Keep projectServices aligned with project.resources (Single Source of Truth)
     syncProjectServicesFromResources(store, project, now);
 
     if (changed) {

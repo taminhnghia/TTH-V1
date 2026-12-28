@@ -46,6 +46,12 @@ import {
   verifyConnectWebhookSignature,
 } from '../ecosystemEngine.ts';
 import {
+  detectAiProvidersFromEvidence,
+  detectDatabaseProvidersFromEvidence,
+  discoverVercelAllTeamsAndProjects,
+  extractEnvKeyNamesFromExample,
+} from '../discoveryEngine.ts';
+import {
   FACTORY_PIPELINE_STAGES,
   buildNormalizedProjectContext,
   classifyOneCommandIntent,
@@ -496,7 +502,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.4.0');
+    assert.equal(live.version, '3.4.1');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -999,7 +1005,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.4.0');
+      assert.equal(statusJson.schemaVersion, '3.4.1');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1562,7 +1568,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.4.0');
+  assert.equal(ev.sourceVersion, '3.4.1');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1613,6 +1619,9 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   assert.ok(adapters.some((a) => a.id === 'github' && a.integrationMode === 'api_live'));
   assert.ok(adapters.some((a) => a.id === 'vercel' && a.integrationMode === 'api_live'));
   assert.ok(adapters.some((a) => a.id === 'google_ai_studio' && a.integrationMode === 'manual_handoff'));
+  assert.ok(adapters.some((a) => a.id === 'firebase'));
+  assert.ok(adapters.some((a) => a.id === 'firestore'));
+  assert.ok(adapters.some((a) => a.id === 'google_cloud'));
   assert.equal(ONE_CLICK_PIPELINE_STAGES.length, 10);
 
   // 6. HMAC-SHA256 webhook signature + 5-min replay protection
@@ -1658,7 +1667,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.4.0');
+  assert.equal(tim001.resources.github.sourceVersion, '3.4.1');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1772,7 +1781,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.4.0');
+      assert.equal(gwHealth.hubVersion, '3.4.1');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -1817,3 +1826,194 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
   }
 });
 
+// --- V3.4.1 TH76–TH87 UNIT & HTTP TESTS ---
+
+test('V3.4.1 unit: TH76 multi-team Vercel discovery, TH78 Firebase/Supabase DB detection, TH80 AI separation & TIM005 canonical', async () => {
+  // 1. TH76 Universal Vercel Discovery across personal + 2 teams (finds nexoone-asia on non-default team!)
+  const mockFetcher = async (url) => {
+    const u = String(url);
+    if (u.includes('/v2/user')) {
+      return new Response(JSON.stringify({ user: { username: 'taminhnghia', email: 'owner@tim.local' } }), { status: 200 });
+    }
+    if (u.includes('/v2/teams')) {
+      return new Response(JSON.stringify({
+        teams: [
+          { id: 'team_default', slug: 'tims-projects', name: 'TIM Default' },
+          { id: 'team_nexo', slug: 'nexo-asia', name: 'NEXO Asia' },
+        ],
+      }), { status: 200 });
+    }
+    if (u.includes('teamId=team_default')) {
+      return new Response(JSON.stringify({
+        projects: [{ id: 'prj_tth', name: 'tth-v1', link: { org: 'taminhnghia', repo: 'TTH-V1' }, targets: { production: { url: 'tth-v1.vercel.app', readyState: 'READY' } } }],
+      }), { status: 200 });
+    }
+    if (u.includes('teamId=team_nexo')) {
+      return new Response(JSON.stringify({
+        projects: [{ id: 'prj_nexo', name: 'nexoone-asia', link: { org: 'taminhnghia', repo: 'NEXOONE-ASIA' }, targets: { production: { url: 'nexoone.asia', readyState: 'READY' } } }],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ projects: [] }), { status: 200 });
+  };
+  const vcReport = await discoverVercelAllTeamsAndProjects('fake-vc-token', { fetcher: mockFetcher });
+  assert.equal(vcReport.ok, true);
+  assert.equal(vcReport.teamsChecked.length, 3); // personal + 2 teams
+  assert.ok(vcReport.projects.some((p) => p.name === 'nexoone-asia' && p.teamId === 'team_nexo'));
+  assert.ok(vcReport.projects.some((p) => p.name === 'tth-v1' && p.teamId === 'team_default'));
+
+  // Invalid token diagnosis (401)
+  const badTokenReport = await discoverVercelAllTeamsAndProjects('bad-token', {
+    fetcher: async () => new Response('Unauthorized', { status: 401 }),
+  });
+  assert.equal(badTokenReport.diagnosisCode, 'TOKEN_INVALID');
+  assert.equal(badTokenReport.checkpointNeeded, true);
+
+  // 2. TH78 Multi-Cloud DB Detection (Firebase vs Supabase vs Unknown)
+  const fbDb = detectDatabaseProvidersFromEvidence({
+    dependencies: { firebase: '^11.0.0' },
+    configFiles: ['.firebaserc', 'firebase.json', 'firestore.rules'],
+    firebaserc: { projects: { default: 'nexoone-prod' } },
+  });
+  assert.equal(fbDb[0].provider, 'firebase_firestore');
+  assert.equal(fbDb[0].status, 'DETECTED');
+  assert.equal(fbDb[0].gcpProjectId, 'nexoone-prod');
+
+  const unkDb = detectDatabaseProvidersFromEvidence({ dependencies: { react: '^19.0.0' }, configFiles: [] });
+  assert.equal(unkDb[0].provider, 'unknown');
+  assert.equal(unkDb[0].status, 'UNKNOWN');
+
+  // 3. TH80 Project-level AI separation (no AI deps => not_required)
+  const noAi = detectAiProvidersFromEvidence({ dependencies: { react: '^19.0.0' }, envKeyNames: [] });
+  assert.equal(noAi[0].mode, 'not_required');
+  assert.equal(noAi[0].provider, 'none');
+
+  const envKeys = extractEnvKeyNamesFromExample('VITE_API_URL=https://secret.example\nFIREBASE_PROJECT_ID=my-proj\n# comment\nEMPTY=');
+  assert.deepEqual(envKeys, ['VITE_API_URL', 'FIREBASE_PROJECT_ID', 'EMPTY']);
+  assert.equal(envKeys.some((k) => k.includes('secret.example')), false);
+
+  // 4. Customer Zero 02: TIM005 canonical mapping uses NEXOONE-ASIA + firebase_firestore + NOT system Gemini!
+  const store = createSeedStore();
+  ensureProjectResourceDefaults(store);
+  const tim005 = store.projects.find((p) => p.code === 'TIM005');
+  assert.ok(tim005);
+  assert.equal(tim005.resources.github.repoFullName, 'taminhnghia/NEXOONE-ASIA');
+  assert.equal(tim005.resources.vercel.projectName, 'nexoone-asia');
+  assert.equal(tim005.resources.database.provider, 'firebase_firestore');
+  assert.equal(tim005.resources.database.status, 'DETECTED');
+  assert.equal(tim005.resources.supabase.projectRef, '');
+  assert.equal(tim005.resources.aiMode, 'not_required');
+  assert.equal(tim005.resources.gemini.status, 'unlinked');
+});
+
+test('V3.4.1 HTTP: TH81 Batch Resolution (UNKNOWN != READY), TH84 GoLive integrity, TH85 fail-closed, TH86 Inventory & TH87 Resume', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v341-'));
+  const filePath = path.join(tmpDir, 'store.json');
+  const storageAdapter = new LocalJsonStorageAdapter(filePath);
+  const prevAppMode = process.env.APP_MODE;
+  const prevConnectClients = process.env.TIM_CONNECT_CLIENTS_JSON;
+  const prevWebhookSecret = process.env.TIM_CONNECT_WEBHOOK_SECRET;
+  try {
+    await withApp(createApp({ storageAdapter }), async (baseUrl) => {
+      const headers = { 'Content-Type': 'application/json', 'x-tim-role': 'owner', 'x-tim-session': '1' };
+      const storeJson = await fetch(`${baseUrl}/api/store`).then((r) => r.json());
+      const tim001 = storeJson.projects.find((p) => p.code === 'TIM001');
+      const tim005 = storeJson.projects.find((p) => p.code === 'TIM005');
+      const tim014 = storeJson.projects.find((p) => p.code === 'TIM014');
+      assert.ok(tim001 && tim005 && tim014);
+
+      // 1. TH81: Batch Analyze across all 44 projects — TIM014 UNKNOWN MUST NEVER be READY_FOR_ONE_CLICK!
+      const analyzeAll = await fetch(`${baseUrl}/api/batch/analyze`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ projectIds: [] }),
+      }).then((r) => r.json());
+      assert.equal(analyzeAll.dryRun, true);
+      assert.equal(analyzeAll.total, 44);
+      const tim014Row = analyzeAll.items.find((i) => i.projectCode === 'TIM014');
+      if (tim014Row && !tim014Row.currentRepo) {
+        assert.notEqual(tim014Row.status, 'READY_FOR_ONE_CLICK');
+      }
+
+      // Inline repoOverrides promotes project to READY_FOR_ONE_CLICK in dry-run preview
+      const analyzeOverride = await fetch(`${baseUrl}/api/batch/analyze`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ projectIds: [tim014.id], repoOverrides: { [tim014.id]: 'taminhnghia/pureoils-demo' } }),
+      }).then((r) => r.json());
+      assert.equal(analyzeOverride.items[0].status, 'READY_FOR_ONE_CLICK');
+
+      // POST /api/setup/batch defaults to dryRun=true
+      const batchDefault = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ projectIds: [tim001.id, tim005.id, tim014.id] }),
+      }).then((r) => r.json());
+      assert.equal(batchDefault.dryRun, true);
+      assert.equal(batchDefault.job.dryRun, true);
+
+      // 2. TH84: GoLive readiness for TIM001 must be honest (NOT LIVE_VERIFIED without live CI_PASS + DB/RLS evidence!)
+      const gl1 = await fetch(`${baseUrl}/api/projects/${tim001.id}/golive-readiness`).then((r) => r.json());
+      assert.notEqual(gl1.state, 'LIVE_VERIFIED');
+      assert.ok(String(gl1.costNote || '').includes('$0'));
+
+      // TIM005 Config Diff must NOT require Supabase or Gemini!
+      const diff5 = await fetch(`${baseUrl}/api/projects/${tim005.id}/config-diff`).then((r) => r.json());
+      assert.equal(diff5.requiredKeys.some((k) => k.key === 'SUPABASE_URL'), false);
+      assert.equal(diff5.requiredKeys.some((k) => k.key === 'GEMINI_API_KEY'), false);
+
+      // 3. TH86: Global Inventory & Service Access Check
+      const inv = await fetch(`${baseUrl}/api/inventory/global`).then((r) => r.json());
+      assert.ok(inv.summary.totalResources >= 4, `Expected >=4 resources, got ${inv.summary.totalResources}`);
+      assert.ok(Array.isArray(inv.categories.firebase) && inv.categories.firebase.some((f) => f.projectCodes.includes('TIM005')));
+      assert.ok(inv.categories.internalApps.length >= 3);
+      assert.ok(inv.categories.externalServices.length >= 15);
+
+      const accCheck = await fetch(`${baseUrl}/api/services/access-check`).then((r) => r.json());
+      assert.ok(Array.isArray(accCheck.checks) && accCheck.checks.length >= 4);
+
+      // 4. TH87: One-Click Resume skips completed steps & does NOT create duplicate job
+      const oc = await fetch(`${baseUrl}/api/setup/one-click`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ projectId: tim001.id, services: ['github', 'vercel', 'supabase'], dryRun: false }),
+      }).then((r) => r.json());
+      const jobsBefore = (await fetch(`${baseUrl}/api/jobs`).then((r) => r.json())).jobs.length;
+      const resumed = await fetch(`${baseUrl}/api/jobs/${oc.job.id}/resume`, {
+        method: 'POST',
+        headers,
+      }).then((r) => r.json());
+      const jobsAfter = (await fetch(`${baseUrl}/api/jobs`).then((r) => r.json())).jobs.length;
+      assert.equal(resumed.resumedInPlace, true);
+      assert.equal(resumed.duplicateJobCreated, false);
+      assert.equal(jobsAfter, jobsBefore);
+    });
+
+    // 5. TH85: Fail-closed Connect API in Production when secrets are missing!
+    process.env.APP_MODE = 'production';
+    delete process.env.TIM_CONNECT_CLIENTS_JSON;
+    delete process.env.TIM_CONNECT_WEBHOOK_SECRET;
+    await withApp(createApp({ storageAdapter }), async (prodUrl) => {
+      const r1 = await fetch(`${prodUrl}/api/connect/v1/resources`);
+      assert.equal(r1.status, 503);
+      const j1 = await r1.json();
+      assert.equal(j1.code, 'CONNECT_AUTH_NOT_CONFIGURED');
+
+      const r2 = await fetch(`${prodUrl}/api/connect/v1/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventType: 'test', sourceApp: 'vinaoffice' }),
+      });
+      assert.equal(r2.status, 503);
+      const j2 = await r2.json();
+      assert.equal(j2.code, 'CONNECT_AUTH_NOT_CONFIGURED');
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    if (prevConnectClients === undefined) delete process.env.TIM_CONNECT_CLIENTS_JSON;
+    else process.env.TIM_CONNECT_CLIENTS_JSON = prevConnectClients;
+    if (prevWebhookSecret === undefined) delete process.env.TIM_CONNECT_WEBHOOK_SECRET;
+    else process.env.TIM_CONNECT_WEBHOOK_SECRET = prevWebhookSecret;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

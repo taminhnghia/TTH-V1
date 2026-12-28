@@ -347,7 +347,13 @@ export async function attachVerifiedActor(
     const isPublicHealth =
       req.method === 'GET' &&
       (req.path === '/health' || req.path === '/health/live' || req.path === '/health/ready');
-    if (isPublicHealth) {
+    // TH85: Connect Gateway machine-to-machine routes enforce their own fail-closed scoped-token / HMAC auth
+    // (returning 503 CONNECT_AUTH_NOT_CONFIGURED in Production if secrets are missing, or 401 on invalid auth).
+    const isConnectGatewayRoute =
+      (req.method === 'GET' && req.path === '/connect/v1/resources') ||
+      (req.method === 'POST' && req.path === '/connect/v1/events');
+
+    if (isPublicHealth || isConnectGatewayRoute) {
       (req as Request & { resolvedActor?: ResolvedActor }).resolvedActor = {
         actor: 'anonymous',
         role: 'viewer',

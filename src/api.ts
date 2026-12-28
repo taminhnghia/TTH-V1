@@ -549,13 +549,16 @@ export function runBatchSetup(payload: {
   projectIds: string[];
   services?: string[];
   dryRun?: boolean;
+  repoOverrides?: Record<string, string>;
 }): Promise<{
   job: import('./types.ts').AutomationJob;
-  report: Array<{ projectId: string; projectCode?: string; status: string; message: string }>;
+  dryRun: boolean;
+  report: Array<{ projectId: string; projectCode?: string; status: string; resolutionStatus?: string; message: string; missingRequired?: string[]; proposedChanges?: string[] }>;
+  items?: import('./types.ts').BatchResolutionItem[];
 }> {
   return apiRequest('/api/setup/batch', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ dryRun: true, ...payload }),
   });
 }
 
@@ -578,4 +581,62 @@ export function resolveAutomationCheckpoint(
   });
 }
 
+// --- V3.4.1 TH76–TH87 Client API Helpers ---
 
+export function discoverVercelUniversal(): Promise<import('./types.ts').UniversalVercelDiscoveryReport> {
+  return apiRequest('/api/inventory/vercel/discover');
+}
+
+export function fetchGlobalInventory(): Promise<import('./types.ts').GlobalInventoryReport> {
+  return apiRequest('/api/inventory/global');
+}
+
+export function fetchServiceAccessCheck(): Promise<{
+  checks: import('./types.ts').ServiceAccessCheckItem[];
+  vercelReport: import('./types.ts').UniversalVercelDiscoveryReport | null;
+  checkedAt: string;
+}> {
+  return apiRequest('/api/services/access-check');
+}
+
+export function discoverProjectFromRepo(
+  projectId: string,
+  payload?: { repoFullName?: string; branch?: string; apply?: boolean }
+): Promise<{
+  report: import('./types.ts').RepositoryDiscoveryReport;
+  applied: boolean;
+  persisted: boolean;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/discover-from-repo`, {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export function analyzeBatchSetup(payload: {
+  projectIds?: string[];
+  repoOverrides?: Record<string, string>;
+}): Promise<{
+  dryRun: boolean;
+  total: number;
+  counts: Record<string, number>;
+  items: import('./types.ts').BatchResolutionItem[];
+  analyzedAt: string;
+}> {
+  return apiRequest('/api/batch/analyze', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resumeAutomationJob(jobId: string): Promise<{
+  job: import('./types.ts').AutomationJob;
+  resumedInPlace: boolean;
+  duplicateJobCreated: boolean;
+  skippedCompleted: string[];
+  resumedSteps: string[];
+}> {
+  return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/resume`, {
+    method: 'POST',
+  });
+}

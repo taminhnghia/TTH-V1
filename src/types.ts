@@ -150,14 +150,17 @@ export interface ProjectVercelResource {
   projectName: string;
   vercelProjectId?: string | null;
   teamId?: string | null;
+  teamSlug?: string | null;
   productionUrl: string;
   domain: string;
   status: ProjectResourceLinkState;
   verifiedAt: string | null;
   deploymentVersion?: string | null;
+  commitSha?: string | null;
   lastDeploymentStatus?: 'ready' | 'building' | 'error' | 'unknown' | null;
   lastSyncedAt?: string | null;
   lastError?: string | null;
+  diagnosis?: 'ok' | 'not_found_across_accessible_teams' | 'scope_restricted' | 'invalid_token' | 'team_mismatch' | 'unknown' | null;
   source: 'manual' | 'vercel_api' | 'owner_confirmed';
 }
 
@@ -170,14 +173,60 @@ export interface ProjectSupabaseResource {
   source: 'manual' | 'supabase_api' | 'owner_confirmed';
 }
 
+export type ProjectAiMode =
+  | 'not_required'
+  | 'project_own'
+  | 'shared_tim_gateway'
+  | 'detected_in_source'
+  | 'runtime_verified';
+
 export interface ProjectGeminiResource {
-  provider: 'gemini';
+  provider: 'gemini' | 'openai' | 'anthropic' | 'none' | 'unknown';
+  mode?: ProjectAiMode;
   model: string;
   status: ProjectResourceLinkState;
   verifiedAt: string | null;
   latencyMs?: number | null;
+  detectedInSource?: boolean;
+  runtimeVerified?: boolean;
+  sharedPolicyApproved?: boolean;
   lastError?: string | null;
-  source: 'server_env' | 'manual' | 'owner_confirmed';
+  source: 'server_env' | 'manual' | 'owner_confirmed' | 'repo_detected';
+}
+
+export type DatabaseProviderKind =
+  | 'supabase_postgres'
+  | 'firebase_firestore'
+  | 'firebase_rtdb'
+  | 'postgres'
+  | 'mysql'
+  | 'mongodb'
+  | 'other'
+  | 'local_persistence'
+  | 'none'
+  | 'unknown';
+
+export type DatabaseResourceStatus =
+  | 'DETECTED'
+  | 'CONFIGURED'
+  | 'ACCESSIBLE'
+  | 'VERIFIED'
+  | 'NOT_REQUIRED'
+  | 'UNKNOWN'
+  | 'NEEDS_AUTHORIZATION';
+
+export interface ProjectDatabaseResource {
+  provider: DatabaseProviderKind;
+  status: DatabaseResourceStatus;
+  gcpProjectId?: string | null;
+  firebaseAppId?: string | null;
+  firestoreDatabaseId?: string | null;
+  supabaseProjectRef?: string | null;
+  authMode?: 'client_sdk' | 'admin_sdk' | 'workload_identity_oidc' | 'server_env' | 'none' | 'unknown';
+  detectedFrom?: string[];
+  note?: string | null;
+  verifiedAt?: string | null;
+  lastError?: string | null;
 }
 
 export interface ProjectResourceConfig {
@@ -185,6 +234,8 @@ export interface ProjectResourceConfig {
   vercel: ProjectVercelResource;
   supabase: ProjectSupabaseResource;
   gemini: ProjectGeminiResource;
+  database?: ProjectDatabaseResource;
+  aiMode?: ProjectAiMode;
   updatedAt: string;
   updatedBy: string;
 }
@@ -1475,22 +1526,176 @@ export type GoLiveReadinessState =
   | 'READY_FOR_APPROVAL'
   | 'APPROVED'
   | 'LIVE_VERIFIED'
-  | 'DEGRADED';
+  | 'DEGRADED'
+  | 'UI_CHECK_PASSED'
+  | 'CODE_READY'
+  | 'CI_PASS'
+  | 'DEPLOYED'
+  | 'CONNECTIVITY_VERIFIED'
+  | 'DATA_PERSISTENCE_VERIFIED'
+  | 'PRODUCTION_READY';
 
 export interface GoLiveReadinessReport {
   projectId: string;
   projectCode: string;
   state: GoLiveReadinessState;
+  highestEvidenceTier?: GoLiveReadinessState;
   zeroCostStatus: 'ZERO_COST_SAFE' | 'APPROVAL_REQUIRED';
+  costNote?: string;
   estimatedMonthlyCostUsd: number;
   passCount: number;
   totalCount: number;
   checks: Array<{
     id: string;
     label: string;
-    status: 'pass' | 'warn' | 'fail' | 'unknown';
+    status: 'pass' | 'warn' | 'fail' | 'unknown' | 'not_required';
     evidence: string;
   }>;
   evaluatedAt: string;
 }
+
+// --- V3.4.1 TH76–TH87 Types ---
+
+export interface UniversalVercelTeam {
+  id: string | null; // null = personal scope
+  slug: string | null;
+  name: string;
+  scopeType: 'personal' | 'team';
+  accessible: boolean;
+  projectCount: number;
+  error?: string | null;
+}
+
+export interface UniversalVercelProjectEntry {
+  id: string;
+  name: string;
+  teamId: string | null;
+  teamSlug: string | null;
+  scopeType: 'personal' | 'team';
+  repoFullName: string | null;
+  productionBranch: string | null;
+  productionUrl: string | null;
+  domains: string[];
+  latestDeploymentId: string | null;
+  latestCommitSha: string | null;
+  readyState: string | null;
+}
+
+export interface UniversalVercelDiscoveryReport {
+  ok: boolean;
+  tokenConfigured: boolean;
+  tokenValid: boolean | null;
+  userIdentity: string | null;
+  teamsChecked: UniversalVercelTeam[];
+  projects: UniversalVercelProjectEntry[];
+  diagnosis: string;
+  diagnosisCode: 'OK' | 'TOKEN_MISSING' | 'TOKEN_INVALID' | 'PARTIAL_ACCESS' | 'UNKNOWN';
+  checkpointNeeded: boolean;
+  checkpointReason: string | null;
+  discoveredAt: string;
+}
+
+export interface RepositoryDiscoveryReport {
+  projectId: string;
+  projectCode: string;
+  repoFullName: string;
+  branch: string;
+  sourceVersion: string | null;
+  profileVersion: string;
+  deploymentVersion: string | null;
+  latestCommitSha: string | null;
+  detectedStack: string[];
+  databaseProviders: Array<{
+    provider: DatabaseProviderKind;
+    status: DatabaseResourceStatus;
+    evidence: string;
+    gcpProjectId?: string | null;
+    firestoreDatabaseId?: string | null;
+    firebaseAppId?: string | null;
+    authMode?: ProjectDatabaseResource['authMode'];
+  }>;
+  aiProviders: Array<{
+    provider: 'gemini' | 'openai' | 'anthropic' | 'none' | 'unknown';
+    mode: ProjectAiMode;
+    evidence: string;
+  }>;
+  envKeyNames: string[];
+  configFilesDetected: string[];
+  vercelMatch: {
+    status: 'matched' | 'ambiguous' | 'not_found' | 'access_denied' | 'unknown';
+    project: UniversalVercelProjectEntry | null;
+    candidates: UniversalVercelProjectEntry[];
+    reason: string;
+  };
+  proposedServices: string[];
+  evidenceLevel: 'live_api' | 'local_workspace' | 'snapshot_only' | 'unknown';
+  discoveredAt: string;
+}
+
+export type BatchResolutionStatus =
+  | 'VERIFIED'
+  | 'READY_FOR_ONE_CLICK'
+  | 'NEEDS_OWNER_RESOLUTION'
+  | 'NEEDS_AUTHORIZATION'
+  | 'UNKNOWN'
+  | 'NOT_REQUIRED'
+  | 'BLOCKED'
+  | 'FAILED'
+  | 'PARTIAL_SUCCESS';
+
+export interface BatchResolutionItem {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  status: BatchResolutionStatus;
+  confidence: number;
+  currentRepo: string;
+  candidateRepos: SmartMappingOption[];
+  candidateVercel: Array<{ id: string; name: string; teamId: string | null; productionUrl: string | null }>;
+  databaseProvider: DatabaseProviderKind;
+  databaseStatus: DatabaseResourceStatus;
+  aiMode: ProjectAiMode;
+  domain: string;
+  accessError: string | null;
+  evidenceNote: string;
+  missingRequired: string[];
+  proposedChanges: string[];
+}
+
+export interface ServiceAccessCheckItem {
+  serviceId: string;
+  name: string;
+  category: string;
+  tier: 'system_account' | 'project_resource' | 'live_operation';
+  state: 'VERIFIED' | 'CONFIGURED' | 'DETECTED' | 'NEEDS_AUTHORIZATION' | 'NOT_CONFIGURED' | 'MANUAL_HANDOFF' | 'ERROR';
+  scopeChecked: string;
+  identity: string | null;
+  accessibleCount: number | null;
+  minimalPermissionNeeded: string | null;
+  note: string;
+}
+
+export interface GlobalInventoryReport {
+  generatedAt: string;
+  summary: {
+    totalResources: number;
+    linked: number;
+    unlinked: number;
+    ambiguous: number;
+    duplicate: number;
+    accessDenied: number;
+  };
+  categories: {
+    github: Array<{ id: string; name: string; state: 'linked' | 'unlinked' | 'duplicate' | 'ambiguous'; projectCodes: string[]; role?: string }>;
+    vercel: Array<{ id: string; name: string; teamId: string | null; repoFullName: string | null; domain: string | null; state: 'linked' | 'unlinked' | 'access_denied'; projectCodes: string[] }>;
+    supabase: Array<{ id: string; name: string; state: 'linked' | 'unlinked'; projectCodes: string[] }>;
+    firebase: Array<{ id: string; name: string; state: 'detected' | 'linked' | 'needs_authorization'; projectCodes: string[] }>;
+    gcp: Array<{ id: string; name: string; state: 'detected' | 'needs_authorization'; projectCodes: string[] }>;
+    domains: Array<{ id: string; name: string; state: 'linked' | 'unlinked'; projectCodes: string[] }>;
+    aiProviders: Array<{ id: string; name: string; scope: 'system_hub' | 'project_own' | 'shared_tim_gateway'; state: string; projectCodes: string[] }>;
+    internalApps: Array<{ id: string; name: string; state: string; category: string }>;
+    externalServices: Array<{ id: string; name: string; state: string; category: string }>;
+  };
+}
+
 

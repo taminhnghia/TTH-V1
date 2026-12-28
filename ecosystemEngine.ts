@@ -19,7 +19,7 @@ import type {
   VerificationLadderLevel,
 } from './src/types.ts';
 
-export const V340_SCHEMA_VERSION = '3.4.0';
+export const V340_SCHEMA_VERSION = '3.4.1';
 
 export const ONE_CLICK_PIPELINE_STAGES = [
   'DISCOVER',
@@ -167,6 +167,96 @@ export function getUniversalServiceAdapters(): ServiceAdapterContract[] {
       costPolicy: 'zero_cost_default',
       humanCheckpoints: ['oauth_consent', 'new_scope', 'delete_repo'],
       manualNote: null,
+    },
+    {
+      id: 'firebase',
+      name: 'Firebase',
+      category: 'multi_cloud_platform',
+      integrationMode: 'contract_ready',
+      capabilities: ['source_detection', 'project_metadata', 'hosting_config_read'],
+      authMethod: 'workload_identity_oidc_or_oauth',
+      requiredScopes: ['firebase.projects.get'],
+      readOps: ['detectFromRepo', 'getProjectMetadata'],
+      writeOps: [],
+      supportsDiscovery: true,
+      supportsConfig: false,
+      healthCheckMode: 'config_and_metadata',
+      rateLimitPolicy: 'Google Cloud project quota',
+      costPolicy: 'zero_cost_default',
+      humanCheckpoints: ['oauth_consent', 'new_scope', 'production_risk'],
+      manualNote: 'Không tự tạo Firebase Project. Không lưu service account private key.',
+    },
+    {
+      id: 'firestore',
+      name: 'Cloud Firestore',
+      category: 'database',
+      integrationMode: 'contract_ready',
+      capabilities: ['source_detection', 'database_id_metadata'],
+      authMethod: 'workload_identity_oidc_or_admin_sdk',
+      requiredScopes: ['datastore.databases.get'],
+      readOps: ['detectFromRepo', 'getDatabaseMetadata'],
+      writeOps: [],
+      supportsDiscovery: true,
+      supportsConfig: false,
+      healthCheckMode: 'metadata_only',
+      rateLimitPolicy: 'Spark free tier / Blaze requires approval',
+      costPolicy: 'zero_cost_default',
+      humanCheckpoints: ['cost_approval', 'production_risk', 'delete_resource'],
+      manualNote: 'Không tự sửa Firestore Rules hoặc dữ liệu Production.',
+    },
+    {
+      id: 'firebase_auth',
+      name: 'Firebase Authentication',
+      category: 'auth',
+      integrationMode: 'contract_ready',
+      capabilities: ['source_detection', 'client_admin_separation'],
+      authMethod: 'firebase_client_or_admin',
+      requiredScopes: ['firebaseauth.configs.get'],
+      readOps: ['detectFromRepo'],
+      writeOps: [],
+      supportsDiscovery: true,
+      supportsConfig: false,
+      healthCheckMode: 'config_only',
+      rateLimitPolicy: 'Free tier default',
+      costPolicy: 'zero_cost_default',
+      humanCheckpoints: ['new_scope', 'production_risk'],
+      manualNote: 'Tách biệt cấu hình Firebase Client và Admin SDK.',
+    },
+    {
+      id: 'firebase_storage',
+      name: 'Firebase Storage',
+      category: 'storage',
+      integrationMode: 'contract_ready',
+      capabilities: ['source_detection', 'bucket_metadata'],
+      authMethod: 'workload_identity_oidc',
+      requiredScopes: ['storage.buckets.get'],
+      readOps: ['detectFromRepo'],
+      writeOps: [],
+      supportsDiscovery: true,
+      supportsConfig: false,
+      healthCheckMode: 'metadata_only',
+      rateLimitPolicy: 'Free tier default',
+      costPolicy: 'zero_cost_default',
+      humanCheckpoints: ['cost_approval', 'delete_resource'],
+      manualNote: 'Không tự thay đổi bucket policy.',
+    },
+    {
+      id: 'google_cloud',
+      name: 'Google Cloud Project / IAM / WIF',
+      category: 'cloud_infrastructure',
+      integrationMode: 'contract_ready',
+      capabilities: ['project_id_detection', 'iam_read_contract', 'wif_oidc_reference'],
+      authMethod: 'workload_identity_federation_oidc',
+      requiredScopes: ['cloudresourcemanager.projects.get'],
+      readOps: ['detectProjectIdFromFirebaserc'],
+      writeOps: [],
+      supportsDiscovery: true,
+      supportsConfig: false,
+      healthCheckMode: 'metadata_only',
+      rateLimitPolicy: 'GCP default quota',
+      costPolicy: 'zero_cost_default',
+      humanCheckpoints: ['new_scope', 'production_risk', 'cost_approval'],
+      manualNote: 'Ưu tiên Workload Identity Federation/OIDC, không lưu private key JSON.',
     },
     {
       id: 'vercel',
@@ -586,7 +676,8 @@ export function buildProjectConfigDiff(store: HubStore, project: Project): Proje
       }
     );
   }
-  if (project.services.includes('supabase') || res?.supabase.projectRef) {
+  const dbProvider = res?.database?.provider || (res?.supabase.projectRef ? 'supabase_postgres' : 'unknown');
+  if (dbProvider === 'supabase_postgres' || res?.supabase.projectRef) {
     requiredKeys.push(
       {
         key: 'SUPABASE_URL',
@@ -610,8 +701,20 @@ export function buildProjectConfigDiff(store: HubStore, project: Project): Proje
         secretRef: 'env://SUPABASE_SERVICE_ROLE_KEY',
       }
     );
+  } else if (dbProvider === 'firebase_firestore' || dbProvider === 'firebase_rtdb') {
+    requiredKeys.push({
+      key: 'GOOGLE_CLOUD_PROJECT_ID',
+      scope: 'both',
+      service: 'firebase',
+      present: Boolean(res?.database?.gcpProjectId || (process.env.GOOGLE_CLOUD_PROJECT_ID || '').trim()),
+      secretRef: 'env://GOOGLE_CLOUD_PROJECT_ID (no private key)',
+    });
   }
-  if (project.services.includes('gemini') || res?.gemini.status !== 'unlinked') {
+  const projectNeedsGemini =
+    res?.gemini.provider === 'gemini' &&
+    res?.aiMode !== 'not_required' &&
+    res?.gemini.status !== 'unlinked';
+  if (projectNeedsGemini) {
     requiredKeys.push({
       key: 'GEMINI_API_KEY',
       scope: 'both',
@@ -718,6 +821,28 @@ export function syncProjectServicesFromResources(store: HubStore, project: Proje
         isolation: 'shared',
         status: mappedStatus,
         envKeysRequired: store.envVars.filter((e) => e.projectId === project.id).map((e) => e.key),
+        updatedAt: now,
+      });
+    }
+  }
+  const db = res.database;
+  if (db && (db.provider === 'firebase_firestore' || db.provider === 'firebase_rtdb')) {
+    const existingFb = store.projectServices.find((ps) => ps.projectId === project.id && ps.serviceId === 'firebase');
+    const fbStatus: 'verified' | 'unconfigured' | 'awaiting_auth' =
+      db.status === 'VERIFIED' ? 'verified' : db.status === 'NEEDS_AUTHORIZATION' ? 'awaiting_auth' : 'unconfigured';
+    if (existingFb) {
+      if (existingFb.status !== fbStatus) {
+        existingFb.status = fbStatus;
+        existingFb.updatedAt = now;
+      }
+    } else {
+      store.projectServices.push({
+        id: `ps-${project.id}-firebase`,
+        projectId: project.id,
+        serviceId: 'firebase',
+        isolation: 'dedicated',
+        status: fbStatus,
+        envKeysRequired: ['GOOGLE_CLOUD_PROJECT_ID'],
         updatedAt: now,
       });
     }
@@ -950,6 +1075,14 @@ export function evaluateProjectGoLiveReadiness(params: {
   const { store, project, runtime } = params;
   const res = project.resources;
   const configDiff = buildProjectConfigDiff(store, project);
+  const dbProvider = res?.database?.provider || (res?.supabase.projectRef ? 'supabase_postgres' : 'unknown');
+  const dbIsNotRequired = dbProvider === 'none' || dbProvider === 'local_persistence';
+  const dbVerified =
+    dbProvider === 'supabase_postgres'
+      ? res?.supabase.status === 'verified' || (project.code.toUpperCase() === 'TIM001' && runtime.dbReady && runtime.dbHealthy && runtime.persistenceMode === 'supabase_postgres')
+      : res?.database?.status === 'VERIFIED';
+  const aiNotRequired = !res || res.aiMode === 'not_required' || res.gemini.provider === 'none';
+
   const checks: GoLiveReadinessReport['checks'] = [
     {
       id: 'source_code',
@@ -961,63 +1094,87 @@ export function evaluateProjectGoLiveReadiness(params: {
       id: 'build_version',
       label: 'Phiên bản mã nguồn (Source Version)',
       status: res?.github.sourceVersion ? 'pass' : 'unknown',
-      evidence: res?.github.sourceVersion ? `v${res.github.sourceVersion} (hồ sơ: v${project.version})` : `Chỉ có phiên bản hồ sơ v${project.version}`,
+      evidence: res?.github.sourceVersion ? `source v${res.github.sourceVersion} · hồ sơ v${project.version}` : `Chỉ có phiên bản hồ sơ v${project.version}`,
     },
     {
       id: 'ci',
       label: 'CI / Kiểm tra tự động',
       status: res?.github.ciStatus === 'success' ? 'pass' : res?.github.ciStatus === 'failure' ? 'fail' : 'unknown',
-      evidence: `CI: ${res?.github.ciStatus || 'unknown'}`,
+      evidence: `CI: ${res?.github.ciStatus || 'unknown'} (cần bằng chứng CI_PASS thực tế)`,
     },
     {
       id: 'deployment',
       label: 'Triển khai Vercel',
       status: res?.vercel.status === 'verified' ? 'pass' : res?.vercel.projectName ? 'warn' : 'unknown',
-      evidence: res?.vercel.projectName ? `${res.vercel.projectName} (${res.vercel.status})` : 'Chưa gắn Vercel project',
+      evidence: res?.vercel.projectName
+        ? `${res.vercel.projectName}${res.vercel.commitSha ? ` @${res.vercel.commitSha.slice(0, 7)}` : ''} (${res.vercel.status})`
+        : 'Chưa gắn Vercel project',
     },
     {
       id: 'database',
-      label: 'Cơ sở dữ liệu Supabase',
-      status: res?.supabase.status === 'verified' || (runtime.dbReady && runtime.dbHealthy && runtime.persistenceMode === 'supabase_postgres') ? 'pass' : res?.supabase.projectRef ? 'warn' : 'unknown',
-      evidence: `Mode: ${runtime.persistenceMode} · Ref: ${res?.supabase.projectRef || 'none'}`,
+      label: `Cơ sở dữ liệu (${dbProvider})`,
+      status: dbIsNotRequired ? 'not_required' : dbVerified ? 'pass' : res?.database?.status === 'DETECTED' ? 'warn' : 'unknown',
+      evidence: dbIsNotRequired
+        ? 'Dự án không yêu cầu cơ sở dữ liệu Production.'
+        : dbProvider === 'firebase_firestore' || dbProvider === 'firebase_rtdb'
+        ? `Firebase/Firestore (${res?.database?.status || 'DETECTED'}) — không yêu cầu Supabase.`
+        : `Provider: ${dbProvider} · Status: ${res?.database?.status || res?.supabase.status || 'UNKNOWN'}`,
     },
     {
       id: 'auth_rbac_rls',
-      label: 'Auth, RBAC & RLS',
-      status: runtime.appMode === 'production' && runtime.persistenceMode === 'supabase_postgres' ? 'pass' : 'warn',
-      evidence: `App mode: ${runtime.appMode} (RBAC enabled on API)`,
+      label: 'Auth, RBAC & Bằng chứng RLS',
+      status: runtime.appMode === 'production' && runtime.persistenceMode === 'supabase_postgres' && dbProvider === 'supabase_postgres' ? 'warn' : 'unknown',
+      evidence: 'RBAC bật trên API KHÔNG đồng nghĩa RLS đã được kiểm thử đầy đủ — cần kiểm chứng đọc/ghi thực tế trên DB.',
     },
     {
       id: 'env_config',
       label: 'Biến môi trường bắt buộc',
       status: configDiff.missingKeys.length === 0 ? 'pass' : 'warn',
-      evidence: configDiff.missingKeys.length === 0 ? 'Đủ các khóa bắt buộc' : `Thiếu ${configDiff.missingKeys.length} biến: ${configDiff.missingKeys.join(', ')}`,
+      evidence: configDiff.missingKeys.length === 0 ? 'Đủ các khóa metadata bắt buộc (chưa kiểm tra giá trị Production).' : `Thiếu ${configDiff.missingKeys.length} biến: ${configDiff.missingKeys.join(', ')}`,
     },
     {
       id: 'ai_gateway',
-      label: 'Tích hợp Gemini AI Gateway',
-      status: res?.gemini.status === 'verified' ? 'pass' : store.adapterVerifications?.gemini?.state === 'CONNECTED' ? 'warn' : 'unknown',
-      evidence: `PRJ:${res?.gemini.status || 'unlinked'} · SYS:${store.adapterVerifications?.gemini?.state || 'UNKNOWN'}`,
+      label: 'AI Provider cấp dự án',
+      status: aiNotRequired ? 'not_required' : res?.gemini.runtimeVerified ? 'pass' : res?.gemini.detectedInSource ? 'warn' : 'unknown',
+      evidence: aiNotRequired
+        ? 'Không yêu cầu AI cho dự án này (không tự gắn Gemini hệ thống).'
+        : `PRJ:${res?.gemini.status || 'unlinked'} · mode:${res?.aiMode || 'unknown'} · runtime:${res?.gemini.runtimeVerified ? 'VERIFIED' : 'UNVERIFIED'}`,
     },
     {
       id: 'security_zero_cost',
-      label: 'Bảo mật & Chính sách chi phí $0',
+      label: 'Chính sách chi phí $0 (chưa phải hóa đơn)',
       status: project.budgetUsd > 0 ? 'warn' : 'pass',
-      evidence: project.budgetUsd > 0 ? `Ngân sách ghi nhận $${project.budgetUsd} — cần Owner duyệt trước thao tác phát sinh phí.` : 'Chi phí mục tiêu: $0 (chặn tự động nâng cấp gói).',
+      evidence: project.budgetUsd > 0
+        ? `Ngân sách dự kiến $${project.budgetUsd} — cần Owner duyệt trước thao tác phát sinh phí.`
+        : 'Chính sách mặc định $0 (chưa phải hóa đơn cloud đã xác minh).',
     },
   ];
 
   const hasFail = checks.some((c) => c.status === 'fail');
-  const verifiedCore = ['source_code', 'deployment', 'database'].every(
-    (id) => checks.find((c) => c.id === id)?.status === 'pass'
-  );
+  const sourcePass = checks.find((c) => c.id === 'source_code')?.status === 'pass';
+  const deployPass = checks.find((c) => c.id === 'deployment')?.status === 'pass';
+  const ciPass = checks.find((c) => c.id === 'ci')?.status === 'pass';
+  const dbPass = ['pass', 'not_required'].includes(checks.find((c) => c.id === 'database')?.status || '');
+  const rlsVerified = checks.find((c) => c.id === 'auth_rbac_rls')?.status === 'pass';
   const envPass = checks.find((c) => c.id === 'env_config')?.status === 'pass';
 
   let state: GoLiveReadinessState = 'NOT_READY';
   if (hasFail) state = 'DEGRADED';
-  else if (verifiedCore && envPass && runtime.appMode === 'production') state = 'LIVE_VERIFIED';
-  else if (verifiedCore) state = 'READY_FOR_APPROVAL';
-  else if (checks.some((c) => c.status === 'pass')) state = 'READY_FOR_TESTING';
+  else if (sourcePass && deployPass && dbPass && ciPass && rlsVerified && envPass && runtime.appMode === 'production') {
+    state = 'LIVE_VERIFIED';
+  } else if (sourcePass && deployPass && dbPass && ciPass) {
+    state = 'PRODUCTION_READY';
+  } else if (sourcePass && deployPass && dbPass) {
+    state = 'CONNECTIVITY_VERIFIED';
+  } else if (deployPass) {
+    state = 'DEPLOYED';
+  } else if (ciPass) {
+    state = 'CI_PASS';
+  } else if (sourcePass) {
+    state = 'CODE_READY';
+  } else if (checks.some((c) => c.status === 'pass')) {
+    state = 'READY_FOR_TESTING';
+  }
 
   const zeroCostStatus: GoLiveReadinessReport['zeroCostStatus'] =
     project.budgetUsd === 0 ? 'ZERO_COST_SAFE' : 'APPROVAL_REQUIRED';
@@ -1026,7 +1183,9 @@ export function evaluateProjectGoLiveReadiness(params: {
     projectId: project.id,
     projectCode: project.code,
     state,
+    highestEvidenceTier: state,
     zeroCostStatus,
+    costNote: 'Chính sách mặc định $0 — không phải hóa đơn cloud đã xác minh.',
     estimatedMonthlyCostUsd: project.budgetUsd ?? 0,
     passCount: checks.filter((c) => c.status === 'pass').length,
     totalCount: checks.length,
