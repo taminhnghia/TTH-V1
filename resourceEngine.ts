@@ -67,23 +67,23 @@ export function isPreservedVerifiedProject(code?: string | null): boolean {
  */
 export const CANONICAL_PROJECT_REGISTRY: CanonicalProjectEntry[] = [
   { code: 'TIM001', name: 'TIM TECH HUB', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/TTH-V1', domainHint: 'tth-v1.vercel.app', note: 'Nền tảng lõi điều phối hệ sinh thái TIM. Bảo toàn liên kết đã xác minh; tách riêng đồng bộ version, deployment SHA và runtime.' },
-  { code: 'TIM002', name: 'NEXO ERP', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, sharedPlatformWith: 'TIM004', note: 'Rà soát quan hệ dùng chung nền tảng với TIM004 (NEXO VinaOffice Suite) nếu Owner xác nhận. Không tự chọn nhầm repository legacy.' },
-  { code: 'TIM003', name: 'VinaOffice', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/VinaOffice', note: 'Bảo toàn liên kết đã xác minh của VinaOffice; hỗ trợ kiểm tra CI mới nhất không dùng cache cũ.' },
-  { code: 'TIM004', name: 'NEXO VinaOffice Suite', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/NEXO-VinaOffice-Suite', sharedPlatformWith: 'TIM002', note: 'Ứng viên ưu tiên — có thể xác nhận dùng chung nền tảng với TIM002 (NEXO ERP). Không tự chọn nhầm repository legacy.' },
+  { code: 'TIM002', name: 'NEXO ERP', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, sharedPlatformWith: 'TIM004', domainHint: 'nexoerp.asia', note: 'Rà soát Shared Platform Mapping với TIM004 (NEXO VinaOffice Suite · nexo-vinaoffice-suite · nexoerp.asia). Ứng viên legacy: NEXO-ERP-Suite, NEXO-ERP-V1.0 — không tự hợp nhất hoặc xóa hồ sơ.' },
+  { code: 'TIM003', name: 'VinaOffice', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/VinaOffice', note: 'Bảo toàn liên kết đã xác minh — đồng bộ CI mới nhất theo commit SHA (không dùng cache cũ).' },
+  { code: 'TIM004', name: 'NEXO VinaOffice Suite', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/NEXO-VinaOffice-Suite', sharedPlatformWith: 'TIM002', domainHint: 'nexoerp.asia', note: 'Ứng viên ưu tiên — hỗ trợ Shared Platform Mapping với TIM002 (NEXO ERP). Không tự chọn nhầm repository legacy.' },
   { code: 'TIM005', name: 'NEXO ONE', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/NEXOONE-ASIA', domainHint: 'nexoone.asia', note: 'Bảo toàn liên kết đã xác minh (Firebase/Firestore, không ép Supabase). Hỗ trợ điều tra Vercel HTTP 404 theo Project ID / Team ID.' },
   { code: 'TIM006', name: 'BIZBOX', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/BIZBOX', note: 'Bảo toàn liên kết đã xác minh của BIZBOX.' },
   { code: 'TIM007', name: 'TIM BOS', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Cần Owner rà soát xem có mã nguồn độc lập hay thuộc hệ thống nội bộ.' },
   { code: 'TIM008', name: 'TIM Investment Holdings', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Pháp nhân/đầu tư — không yêu cầu GitHub, Vercel hay database.' },
   { code: 'TIM009', name: 'ROAR Coffee', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/ROAR-Coffee-V3', note: 'Bảo toàn liên kết đã xác minh ROAR-Coffee-V3 (giữ nguyên repo cũ để tham chiếu).' },
   { code: 'TIM010', name: 'BAKERA', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/BAKERA', note: 'Ứng viên ưu tiên — chưa mặc định xác minh, cần bằng chứng inventory.' },
-  { code: 'TIM011', name: 'NEXA', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Ứng dụng AI đang kiểm thử — chờ đồng bộ GitHub/Vercel để xác định repo chính thức.' },
+  { code: 'TIM011', name: 'NEXA', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Ứng dụng AI đang kiểm thử — rà inventory/deployment metadata; nếu không đủ bằng chứng thì giữ UNKNOWN và tạo 1 checkpoint rõ ràng.' },
   { code: 'TIM012', name: 'VietSource', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/VietSource', note: 'Ứng viên ưu tiên — chưa mặc định xác minh, cần đối chiếu metadata.' },
   { code: 'TIM013', name: 'Mama Care 360', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Chưa xác nhận repository mã nguồn.' },
   { code: 'TIM014', name: 'PureOils', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, domainHint: 'pure-global-360.vercel.app', note: 'Truy ngược Vercel project pure-global-360 (Git Link / deployment metadata) để xác định GitHub repository thực tế.' },
   { code: 'TIM015', name: 'NESTRA', registryClass: 'active', platformPreference: 'unified', preservedVerified: false, candidateRepo: 'taminhnghia/NESTRA', note: 'Ưu tiên nền tảng Unified (NESTRA). Ứng viên ưu tiên — giữ nguyên hồ sơ NESTRA Pro (TIM016).' },
-  { code: 'TIM016', name: 'NESTRA Pro', registryClass: 'consolidated', platformPreference: 'pro_preserved', preservedVerified: false, candidateRepo: null, consolidatedInto: 'TIM015', note: 'Hồ sơ Pro được bảo toàn (không xóa dữ liệu/repo cũ), ưu tiên hợp nhất vận hành về NESTRA Unified (TIM015).' },
+  { code: 'TIM016', name: 'NESTRA Pro', registryClass: 'consolidated', platformPreference: 'pro_preserved', preservedVerified: false, candidateRepo: null, consolidatedInto: 'TIM015', note: 'Bảo toàn repository, deployment và database riêng biệt của NESTRA Pro — không hợp nhất với bản consumer khi chưa có quyết định của Owner.' },
   { code: 'TIM017', name: 'NTRIP', registryClass: 'active', platformPreference: 'unified', preservedVerified: false, candidateRepo: 'taminhnghia/NTrip', note: 'Ưu tiên nền tảng Unified (NTrip). Ứng viên ưu tiên — giữ nguyên hồ sơ NTRIP Pro (TIM018).' },
-  { code: 'TIM018', name: 'NTRIP Pro', registryClass: 'consolidated', platformPreference: 'pro_preserved', preservedVerified: false, candidateRepo: null, consolidatedInto: 'TIM017', note: 'Hồ sơ Pro được bảo toàn (không xóa dữ liệu/repo cũ), ưu tiên hợp nhất vận hành về NTRIP Unified (TIM017).' },
+  { code: 'TIM018', name: 'NTRIP Pro', registryClass: 'consolidated', platformPreference: 'pro_preserved', preservedVerified: false, candidateRepo: null, consolidatedInto: 'TIM017', note: 'Bảo toàn repository, deployment và database riêng biệt của NTRIP Pro — không hợp nhất với bản consumer khi chưa có quyết định của Owner.' },
   { code: 'TIM019', name: 'Malay House', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/Malay-House', note: 'Ứng viên ưu tiên — cần kiểm tra GitHub ID và Vercel Git Link.' },
   { code: 'TIM020', name: 'VIVORA', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/VIVORA', note: 'Ứng viên ưu tiên — chưa mặc định xác minh.' },
   { code: 'TIM021', name: 'DENHUB', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/DENHUB', note: 'Ứng viên ưu tiên — chưa mặc định xác minh.' },
@@ -1018,94 +1018,95 @@ export function computeProjectVerificationMatrix(
   // 1. Repository
   const gh = res?.github;
   const repository: ProjectVerificationMatrix['repository'] = isNonSoftware && !gh?.repoFullName
-    ? { status: 'NOT_REQUIRED', note: 'Dự án phi phần mềm — không yêu cầu repository.' }
+    ? { status: 'NOT_APPLICABLE', note: 'Dự án phi phần mềm — không yêu cầu repository.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: null, nextAction: null }
     : gh?.status === 'verified'
-    ? { status: 'VERIFIED', note: `Đã xác minh ${gh.repoFullName}${gh.githubRepoId ? ` (#${gh.githubRepoId})` : ''}.`, verifiedAt: gh.verifiedAt }
+    ? { status: 'VERIFIED', note: `Đã xác minh ${gh.repoFullName}${gh.githubRepoId ? ` (#${gh.githubRepoId})` : ''}.`, verifiedAt: gh.verifiedAt, checkedAt: gh.verifiedAt || now, evidence: `${gh.repoFullName}@${gh.branch || 'main'}${gh.latestCommitSha ? ` (${gh.latestCommitSha.slice(0, 7)})` : ''}`, source: gh.source || 'github_api', latencyMs: null, unverifiedReason: null, nextAction: null }
     : gh?.status === 'error'
-    ? { status: 'FAILED', note: gh.lastError || 'Lỗi xác minh GitHub repository.' }
+    ? { status: 'FAILED', note: gh.lastError || 'Lỗi xác minh GitHub repository.', evidence: gh.repoFullName || null, checkedAt: now, source: gh.source || 'github_api', latencyMs: null, unverifiedReason: gh.lastError || 'GitHub API trả lỗi.', nextAction: 'Kiểm tra quyền GITHUB_TOKEN hoặc tên repository.' }
     : gh?.repoFullName
-    ? { status: 'PARTIAL', note: `Đã liên kết ${gh.repoFullName} nhưng chưa xác minh live API.` }
+    ? { status: 'PARTIAL', note: `Đã liên kết ${gh.repoFullName} nhưng chưa xác minh live API.`, evidence: gh.repoFullName, checkedAt: now, source: gh.source || 'manual', latencyMs: null, unverifiedReason: 'Chưa gọi GitHub API xác minh live.', nextAction: 'Chạy xác minh GitHub độc lập.' }
     : entry?.candidateRepo
-    ? { status: 'DETECTED', note: `Có ứng viên ưu tiên ${entry.candidateRepo} (chưa xác minh).` }
-    : { status: isHistorical ? 'NOT_REQUIRED' : 'UNKNOWN', note: isHistorical ? 'Hồ sơ lịch sử — chờ Owner rà soát.' : 'Chưa liên kết repository.' };
+    ? { status: 'DETECTED', note: `Có ứng viên ưu tiên ${entry.candidateRepo} (chưa xác minh).`, evidence: entry.candidateRepo, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: 'Chưa được Owner xác nhận và xác minh live.', nextAction: 'Xác nhận ứng viên trong Batch Setup.' }
+    : { status: isHistorical ? 'NOT_APPLICABLE' : 'UNKNOWN', note: isHistorical ? 'Hồ sơ lịch sử — chờ Owner rà soát.' : 'Chưa liên kết repository.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: isHistorical ? null : 'Thiếu liên kết GitHub repository.', nextAction: isHistorical ? null : 'Chọn repository chính thức hoặc truy ngược từ Vercel.' };
 
   // 2. Deployment
   const vc = res?.vercel;
   const deployment: ProjectVerificationMatrix['deployment'] = isNonSoftware && !vc?.projectName
-    ? { status: 'NOT_REQUIRED', note: 'Dự án phi phần mềm — không yêu cầu deployment.' }
+    ? { status: 'NOT_APPLICABLE', note: 'Dự án phi phần mềm — không yêu cầu deployment.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: null, nextAction: null }
     : vc?.status === 'verified' && vc.lastDeploymentStatus === 'ready'
-    ? { status: 'VERIFIED', note: `Vercel ${vc.projectName} (${vc.teamId ? `team ${vc.teamId}` : 'personal'}) đang READY.`, verifiedAt: vc.verifiedAt }
+    ? { status: 'VERIFIED', note: `Vercel ${vc.projectName} (${vc.teamId ? `team ${vc.teamId}` : 'personal'}) đang READY.`, verifiedAt: vc.verifiedAt, checkedAt: vc.verifiedAt || now, evidence: `${vc.vercelProjectId || vc.projectName}${vc.productionUrl ? ` · ${vc.productionUrl}` : ''}`, source: vc.source || 'vercel_api', latencyMs: null, unverifiedReason: null, nextAction: null }
     : vc?.status === 'verified'
-    ? { status: 'PARTIAL', note: `Đã liên kết Vercel ${vc.projectName}, trạng thái deploy: ${vc.lastDeploymentStatus || 'unknown'}.`, verifiedAt: vc.verifiedAt }
+    ? { status: 'PARTIAL', note: `Đã liên kết Vercel ${vc.projectName}, trạng thái deploy: ${vc.lastDeploymentStatus || 'unknown'}.`, verifiedAt: vc.verifiedAt, checkedAt: vc.verifiedAt || now, evidence: vc.vercelProjectId || vc.projectName, source: vc.source || 'vercel_api', latencyMs: null, unverifiedReason: `Trạng thái deployment là ${vc.lastDeploymentStatus || 'unknown'}.`, nextAction: 'Chờ deployment READY hoặc kiểm tra build log Vercel.' }
     : vc?.status === 'error'
-    ? { status: 'FAILED', note: vc.lastError || 'Lỗi truy cập Vercel project.' }
+    ? { status: 'FAILED', note: vc.lastError || 'Lỗi truy cập Vercel project.', evidence: vc.vercelProjectId || vc.projectName || null, checkedAt: now, source: vc.source || 'vercel_api', latencyMs: null, unverifiedReason: vc.lastError || 'Vercel API trả lỗi.', nextAction: 'Chạy Điều tra Vercel 404 / kiểm tra Team ID & quyền token.' }
     : vc?.projectName || vc?.productionUrl
-    ? { status: 'PARTIAL', note: `Đã cấu hình ${vc.projectName || vc.productionUrl}, chưa xác minh live Vercel.` }
-    : { status: 'UNKNOWN', note: 'Chưa xác minh Vercel deployment.' };
+    ? { status: 'PARTIAL', note: `Đã cấu hình ${vc.projectName || vc.productionUrl}, chưa xác minh live Vercel.`, evidence: vc.projectName || vc.productionUrl || null, checkedAt: now, source: vc.source || 'manual', latencyMs: null, unverifiedReason: 'Chưa xác minh live qua Vercel API.', nextAction: 'Quét Universal Vercel Inventory và xác minh bằng Project ID/Team ID.' }
+    : { status: 'UNKNOWN', note: 'Chưa xác minh Vercel deployment.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: 'Chưa gắn Vercel project.', nextAction: 'Đối chiếu Vercel theo GitHub Repo ID / domain.' };
 
-  // 3. Runtime
+  // 3. Runtime (HTTP 200 on homepage alone NEVER proves full backend readiness!)
   const rt = res?.runtimeHealth;
   const runtime: ProjectVerificationMatrix['runtime'] = isNonSoftware && !vc?.productionUrl
-    ? { status: 'NOT_REQUIRED', note: 'Không áp dụng runtime check cho dự án phi phần mềm.' }
+    ? { status: 'NOT_APPLICABLE', note: 'Không áp dụng runtime check cho dự án phi phần mềm.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: null, nextAction: null }
     : rt?.status === 'healthy'
-    ? { status: 'VERIFIED', note: `HTTP ${rt.httpStatus ?? 200} (${rt.latencyMs ?? 0}ms) tại ${rt.url || vc?.productionUrl || 'production'}.`, verifiedAt: rt.checkedAt || null }
+    ? { status: 'PARTIAL', note: `HTTP ${rt.httpStatus ?? 200} (${rt.latencyMs ?? 0}ms) tại ${rt.url || vc?.productionUrl || 'production'} — mới kiểm tra bề mặt, chưa xác minh toàn bộ backend.`, verifiedAt: null, checkedAt: rt.checkedAt || now, evidence: `HTTP ${rt.httpStatus ?? 200} @ ${rt.url || vc?.productionUrl || ''}`, source: 'public_http_probe', latencyMs: rt.latencyMs ?? null, unverifiedReason: 'HTTP 200 trang chủ không đủ chứng minh toàn bộ API/backend hoạt động.', nextAction: 'Bổ sung health/readiness endpoint chuyên sâu (/api/health/ready).' }
     : rt?.status === 'degraded'
-    ? { status: 'PARTIAL', note: rt.note || `Runtime suy giảm (HTTP ${rt.httpStatus ?? '?'}).` }
+    ? { status: 'PARTIAL', note: rt.note || `Runtime suy giảm (HTTP ${rt.httpStatus ?? '?'}).`, checkedAt: rt.checkedAt || now, evidence: rt.url || null, source: 'public_http_probe', latencyMs: rt.latencyMs ?? null, unverifiedReason: rt.note || 'Phản hồi suy giảm.', nextAction: 'Kiểm tra log Production runtime.' }
     : rt?.status === 'unreachable'
-    ? { status: 'FAILED', note: rt.note || 'Không truy cập được URL Production.' }
-    : { status: 'PENDING', note: 'Chưa kiểm tra HTTP runtime live trên domain Production.' };
+    ? { status: 'FAILED', note: rt.note || 'Không truy cập được URL Production.', checkedAt: rt.checkedAt || now, evidence: rt.url || null, source: 'public_http_probe', latencyMs: rt.latencyMs ?? null, unverifiedReason: rt.note || 'Không thể kết nối.', nextAction: 'Kiểm tra DNS, deployment và TLS.' }
+    : { status: 'PENDING', note: 'Chưa kiểm tra HTTP runtime live trên domain Production.', evidence: null, checkedAt: now, source: 'public_http_probe', latencyMs: null, unverifiedReason: 'Chưa thực thi probe runtime.', nextAction: 'Chạy Tự động hoàn tất thiết lập để kiểm tra URL Production.' };
 
-  // 4. Database
+  // 4. Database (dependency/env names NEVER prove live DB connection!)
   const db = res?.database;
   const database: ProjectVerificationMatrix['database'] = !db || db.provider === 'unknown'
     ? isNonSoftware
-      ? { status: 'NOT_REQUIRED', note: 'Dự án phi phần mềm.' }
-      : { status: 'UNKNOWN', note: 'Chưa phát hiện database provider từ mã nguồn.' }
+      ? { status: 'NOT_APPLICABLE', note: 'Dự án phi phần mềm.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: null, nextAction: null }
+      : { status: 'UNKNOWN', note: 'Chưa phát hiện database provider từ mã nguồn.', evidence: null, checkedAt: now, source: 'source_scan', latencyMs: null, unverifiedReason: 'Chưa quét cấu hình database.', nextAction: 'Chạy DISCOVER từ GitHub.' }
     : db.status === 'NOT_REQUIRED' || db.provider === 'none'
-    ? { status: 'NOT_REQUIRED', note: db.note || 'Không yêu cầu database.' }
+    ? { status: 'NOT_APPLICABLE', note: db.note || 'Không yêu cầu database.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: null, nextAction: null }
     : db.status === 'RUNTIME_VERIFIED'
-    ? { status: 'VERIFIED', note: `${db.provider} đã xác minh runtime.`, verifiedAt: db.verifiedAt || null }
+    ? { status: 'VERIFIED', note: `${db.provider} đã xác minh truy vấn runtime.`, verifiedAt: db.verifiedAt || null, checkedAt: db.verifiedAt || now, evidence: db.supabaseProjectRef || db.gcpProjectId || db.provider, source: 'runtime_db_probe', latencyMs: null, unverifiedReason: null, nextAction: null }
     : db.status === 'VERIFIED' || (db.provider === 'supabase_postgres' && res?.supabase.status === 'verified')
-    ? { status: 'VERIFIED', note: `${db.provider} đã xác minh kết nối.`, verifiedAt: db.verifiedAt || res?.supabase.verifiedAt || null }
+    ? { status: 'VERIFIED', note: `${db.provider} đã xác minh kết nối.`, verifiedAt: db.verifiedAt || res?.supabase.verifiedAt || null, checkedAt: db.verifiedAt || res?.supabase.verifiedAt || now, evidence: db.supabaseProjectRef || db.provider, source: 'supabase_api', latencyMs: null, unverifiedReason: null, nextAction: null }
     : db.status === 'CONFIGURED' || db.status === 'LINKED'
-    ? { status: 'CONFIGURED', note: db.note || `${db.provider} đã cấu hình, chưa xác minh truy vấn runtime.` }
+    ? { status: 'CONFIGURED', note: db.note || `${db.provider} đã cấu hình, chưa xác minh truy vấn runtime.`, evidence: db.supabaseProjectRef || db.gcpProjectId || db.provider, checkedAt: now, source: 'config_metadata', latencyMs: null, unverifiedReason: 'Biến môi trường/cấu hình không chứng minh kết nối database live.', nextAction: 'Thực hiện kiểm tra kết nối/health DB live.' }
     : db.status === 'NEEDS_AUTHORIZATION'
-    ? { status: 'PENDING', note: db.note || `${db.provider} cần cấp quyền/WIF để xác minh.` }
-    : { status: 'DETECTED', note: db.note || `Phát hiện ${db.provider} từ mã nguồn (chưa xác minh runtime).` };
+    ? { status: 'PENDING', note: db.note || `${db.provider} cần cấp quyền/WIF để xác minh.`, evidence: db.gcpProjectId || db.provider, checkedAt: now, source: 'source_scan', latencyMs: null, unverifiedReason: 'Thiếu quyền truy cập provider.', nextAction: 'Owner cấp quyền đọc/probe tối thiểu.' }
+    : { status: 'DETECTED', note: db.note || `Phát hiện ${db.provider} từ mã nguồn (chưa xác minh runtime).`, evidence: db.provider, checkedAt: now, source: 'source_scan', latencyMs: null, unverifiedReason: 'Chỉ phát hiện dependency/cấu hình — chưa chứng minh DB đã kết nối.', nextAction: 'Giữ nguyên provider hiện hữu và cấu hình health probe DB.' };
 
-  // 5. Authentication
+  // 5. Authentication & RBAC
   const authItem = project.readiness.find((i) => i.category === 'auth');
   const authentication: ProjectVerificationMatrix['authentication'] = isNonSoftware
-    ? { status: 'NOT_REQUIRED', note: 'Không áp dụng xác thực phần mềm.' }
+    ? { status: 'NOT_APPLICABLE', note: 'Không áp dụng xác thực phần mềm.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: null, nextAction: null }
     : authItem?.stage === 'accepted' || authItem?.stage === 'tested'
-    ? { status: 'VERIFIED', note: authItem.note || 'Đã kiểm thử luồng xác thực.', verifiedAt: authItem.updatedAt }
+    ? { status: 'VERIFIED', note: authItem.note || 'Đã kiểm thử luồng xác thực/RBAC.', verifiedAt: authItem.updatedAt, checkedAt: authItem.updatedAt || now, evidence: authItem.label, source: 'readiness_record', latencyMs: null, unverifiedReason: null, nextAction: null }
     : authItem?.stage === 'connected' || authItem?.stage === 'configured'
-    ? { status: 'CONFIGURED', note: authItem.note || 'Đã cấu hình xác thực, chưa nghiệm thu end-to-end.' }
-    : { status: 'PENDING', note: 'Chưa có bằng chứng kiểm thử xác thực/RBAC độc lập.' };
+    ? { status: 'CONFIGURED', note: authItem.note || 'Đã cấu hình xác thực, chưa nghiệm thu end-to-end.', evidence: authItem.label, checkedAt: authItem.updatedAt || now, source: 'readiness_record', latencyMs: null, unverifiedReason: 'Chưa nghiệm thu E2E phân quyền RBAC.', nextAction: 'Chạy kiểm thử đăng nhập & RBAC 403.' }
+    : { status: 'PENDING', note: 'Chưa có bằng chứng kiểm thử xác thực/RBAC độc lập.', evidence: null, checkedAt: now, source: 'readiness_record', latencyMs: null, unverifiedReason: 'Thiếu bằng chứng kiểm thử Auth/RBAC.', nextAction: 'Thực hiện kiểm thử xác thực và phân quyền.' };
 
-  // 6. CI
+  // 6. CI/CD
   const ciStatus = gh?.ciStatus || 'unknown';
   const ci: ProjectVerificationMatrix['ci'] = isNonSoftware
-    ? { status: 'NOT_REQUIRED', note: 'Không áp dụng CI cho dự án phi phần mềm.' }
+    ? { status: 'NOT_APPLICABLE', note: 'Không áp dụng CI cho dự án phi phần mềm.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: null, nextAction: null }
     : ciStatus === 'success'
-    ? { status: 'VERIFIED', note: 'GitHub Actions / CI gần nhất PASS.', verifiedAt: gh?.lastSyncedAt || null }
+    ? { status: 'VERIFIED', note: 'GitHub Actions / CI gần nhất PASS.', verifiedAt: gh?.lastSyncedAt || null, checkedAt: gh?.lastSyncedAt || now, evidence: gh?.latestCommitSha ? `SHA ${gh.latestCommitSha.slice(0, 7)}: success` : 'actions: success', source: 'github_actions_api', latencyMs: null, unverifiedReason: null, nextAction: null }
     : ciStatus === 'failure'
-    ? { status: 'FAILED', note: 'GitHub Actions / CI gần nhất FAILED.' }
+    ? { status: 'FAILED', note: 'GitHub Actions / CI gần nhất FAILED.', evidence: gh?.latestCommitSha ? `SHA ${gh.latestCommitSha.slice(0, 7)}: failure` : 'actions: failure', checkedAt: gh?.lastSyncedAt || now, source: 'github_actions_api', latencyMs: null, unverifiedReason: 'Workflow CI thất bại.', nextAction: 'Mở log GitHub Actions và xử lý lỗi.' }
     : ciStatus === 'pending'
-    ? { status: 'PENDING', note: 'CI đang chạy hoặc chờ hoàn tất.' }
-    : { status: 'UNKNOWN', note: 'Chưa có dữ liệu CI live từ GitHub Actions.' };
+    ? { status: 'PENDING', note: 'CI đang chạy hoặc chờ hoàn tất.', evidence: gh?.latestCommitSha ? `SHA ${gh.latestCommitSha.slice(0, 7)}: pending` : 'actions: pending', checkedAt: gh?.lastSyncedAt || now, source: 'github_actions_api', latencyMs: null, unverifiedReason: 'Workflow chưa hoàn tất.', nextAction: 'Kiểm tra lại CI mới sau khi workflow kết thúc.' }
+    : { status: 'UNKNOWN', note: 'Chưa có dữ liệu CI live từ GitHub Actions.', evidence: null, checkedAt: now, source: 'github_actions_api', latencyMs: null, unverifiedReason: 'Chưa đọc được GitHub Actions theo commit SHA.', nextAction: 'Chạy Kiểm tra CI mới (bỏ cache).' };
 
   // 7. Commercial Readiness (PayOS/payments strictly guarded — never activated automatically)
   const paymentItem = project.readiness.find((i) => i.category === 'payment');
   const pay = res?.payments;
-  const commercialReadiness: ProjectVerificationMatrix['commercialReadiness'] =
-    pay?.provider === 'payos'
-      ? { status: 'DETECTED', note: 'Phát hiện PayOS trong mã nguồn (chỉ đọc metadata — KHÔNG kích hoạt thanh toán thật).' }
-      : paymentItem?.stage === 'accepted' || paymentItem?.stage === 'tested'
-      ? { status: 'VERIFIED', note: paymentItem.note || 'Đã kiểm thử sẵn sàng thương mại.', verifiedAt: paymentItem.updatedAt }
-      : paymentItem?.stage === 'configured' || paymentItem?.stage === 'connected'
-      ? { status: 'CONFIGURED', note: paymentItem.note || 'Đã cấu hình thương mại, chờ kiểm thử & phê duyệt Owner.' }
-      : { status: 'PENDING', note: 'Chưa xác minh thanh toán/pháp lý/vận hành thương mại.' };
+  const commercialReadiness: ProjectVerificationMatrix['commercialReadiness'] = isNonSoftware
+    ? { status: 'NOT_APPLICABLE', note: 'Không áp dụng sẵn sàng thương mại phần mềm.', evidence: null, checkedAt: now, source: 'canonical_registry', latencyMs: null, unverifiedReason: null, nextAction: null }
+    : pay?.provider === 'payos'
+    ? { status: 'DETECTED', note: 'Phát hiện PayOS trong mã nguồn (chỉ đọc metadata — KHÔNG kích hoạt thanh toán thật).', evidence: (pay.envKeysFound || []).join(', ') || 'payos_dependency', checkedAt: now, source: 'source_scan', latencyMs: null, unverifiedReason: 'Chưa bật thanh toán thật và chưa nghiệm thu thương mại.', nextAction: 'Owner rà soát pháp lý, sandbox và phê duyệt riêng khi Go Live.' }
+    : paymentItem?.stage === 'accepted' || paymentItem?.stage === 'tested'
+    ? { status: 'VERIFIED', note: paymentItem.note || 'Đã kiểm thử sẵn sàng thương mại.', verifiedAt: paymentItem.updatedAt, checkedAt: paymentItem.updatedAt || now, evidence: paymentItem.label, source: 'readiness_record', latencyMs: null, unverifiedReason: null, nextAction: null }
+    : paymentItem?.stage === 'configured' || paymentItem?.stage === 'connected'
+    ? { status: 'CONFIGURED', note: paymentItem.note || 'Đã cấu hình thương mại, chờ kiểm thử & phê duyệt Owner.', evidence: paymentItem.label, checkedAt: paymentItem.updatedAt || now, source: 'readiness_record', latencyMs: null, unverifiedReason: 'Chờ phê duyệt thương mại từ Owner.', nextAction: 'Kiểm thử sandbox & nghiệm thu Owner.' }
+    : { status: 'PENDING', note: 'Chưa xác minh thanh toán/pháp lý/vận hành thương mại.', evidence: null, checkedAt: now, source: 'readiness_record', latencyMs: null, unverifiedReason: 'Thiếu bằng chứng sẵn sàng thương mại.', nextAction: 'Hoàn thiện checklist thương mại khi chuẩn bị Go Live.' };
 
   const dims = [repository, deployment, runtime, database, authentication, ci, commercialReadiness];
   const verifiedDimensionCount = dims.filter((d) => d.status === 'VERIFIED').length;
@@ -1340,6 +1341,74 @@ export function maybeReclassifyFromLiveEvidence(
   }
   return { reclassified: false, from: current, to: current };
 }
+
+// --- V3.5.3: Batch Mode Normalization & Separated Processing vs Verification Metrics ---
+
+export const BATCH_EXECUTION_STAGES: ReadonlyArray<import('./src/types.ts').BatchStageId> = [
+  'DISCOVER',
+  'MATCH',
+  'LINK',
+  'VERIFY',
+  'SYNC',
+  'REPORT',
+];
+
+export function classifyBatchMode(rawMode: unknown): {
+  mode: 'apply_safe' | 'verify_sync' | 'auto_complete';
+  shouldLink: boolean;
+  shouldVerifyLive: boolean;
+  shouldSync: boolean;
+} {
+  const m = String(rawMode || '').trim().toLowerCase();
+  if (m === 'apply_safe' || m === 'link_safe') {
+    return { mode: 'apply_safe', shouldLink: true, shouldVerifyLive: false, shouldSync: true };
+  }
+  if (m === 'auto_complete') {
+    return { mode: 'auto_complete', shouldLink: true, shouldVerifyLive: true, shouldSync: true };
+  }
+  return { mode: 'verify_sync', shouldLink: true, shouldVerifyLive: true, shouldSync: true };
+}
+
+/**
+ * Strictly separates processing progress (processed / total, e.g. 44/44 = 100%)
+ * from live verification success rate (verified / eligible).
+ */
+export function computeBatchExecutionMetrics(params: {
+  totalCount: number;
+  processedCount: number;
+  verifiedCount: number;
+  unverifiedLinkedCount: number;
+  readyCount: number;
+  notRequiredCount: number;
+  checkpointCount: number;
+  failedCount: number;
+  elapsedMs: number;
+  currentProjectCode?: string | null;
+  currentService?: string | null;
+}): import('./src/types.ts').BatchExecutionMetrics {
+  const totalCount = Math.max(0, params.totalCount);
+  const processedCount = Math.max(0, Math.min(totalCount, params.processedCount));
+  const processingProgressPct = totalCount > 0 ? Math.round((processedCount / totalCount) * 100) : 0;
+  const eligibleCount = Math.max(0, totalCount - params.notRequiredCount);
+  const verificationRatePct = eligibleCount > 0 ? Math.round((params.verifiedCount / eligibleCount) * 100) : 0;
+  return {
+    totalCount,
+    processedCount,
+    processingProgressPct,
+    eligibleCount,
+    verificationRatePct,
+    verifiedCount: params.verifiedCount,
+    unverifiedLinkedCount: params.unverifiedLinkedCount,
+    readyCount: params.readyCount,
+    notRequiredCount: params.notRequiredCount,
+    checkpointCount: params.checkpointCount,
+    failedCount: params.failedCount,
+    elapsedMs: Math.max(0, params.elapsedMs),
+    currentProjectCode: params.currentProjectCode ?? null,
+    currentService: params.currentService ?? null,
+  };
+}
+
 
 
 

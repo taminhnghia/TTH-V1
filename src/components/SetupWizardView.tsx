@@ -28,6 +28,7 @@ import { formatDateTime, tr } from '../i18n.ts';
 import {
   analyzeBatchSetup,
   apiRequest,
+  cancelAutomationJob,
   confirmBatchCandidates,
   fetchAutomationCheckpoints,
   fetchAutomationJobs,
@@ -36,7 +37,9 @@ import {
   fetchProjectResources,
   investigateProjectVercel404,
   resolveAutomationCheckpoint,
+  resolveProjectCandidate,
   resumeAutomationJob,
+  retryFailedJob,
   reverseLookupVercelProject,
   rollbackMappingChange,
   runBatchSetup,
@@ -190,6 +193,28 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
   const [bulkPreview, setBulkPreview] = useState<Array<{ projectId: string; projectCode: string; repoFullName: string; action: string; reason: string }> | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [rowBusyId, setRowBusyId] = useState<string | null>(null);
+  // V3.5.3 One-Click Setup live progress & job control state
+  const [liveProgress, setLiveProgress] = useState<{
+    active: boolean;
+    processed: number;
+    total: number;
+    currentCode: string;
+    currentService: string;
+    startedAt: number;
+    elapsedSec: number;
+  } | null>(null);
+  const [retryingFailedId, setRetryingFailedId] = useState<string | null>(null);
+  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!liveProgress?.active) return;
+    const timer = setInterval(() => {
+      setLiveProgress((prev) =>
+        prev && prev.active ? { ...prev, elapsedSec: Math.max(0, Math.floor((Date.now() - prev.startedAt) / 1000)) } : prev
+      );
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [liveProgress?.active]);
 
   const project = activeProjects.find((p) => p.id === projectId) || activeProjects[0];
 
@@ -578,12 +603,73 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     }
   };
 
-  const handleBatchRun = async (modeOverride?: 'preview' | 'link_safe' | 'verify_and_sync') => {
-    const targetIds = batchIds.length > 0 ? batchIds : activeProjects.map((p) => p.id);
+  const handleRowResolveCandidate = async (item: BatchResolutionItem) => {
+    setRowBusyId(item.projectId);
+    try {
+      const res = await resolveProjectCandidate(item.projectId, true);
+      onNotify(
+        `[${res.status}] ${res.evidence}${res.checkpointInstruction ? ` ${res.checkpointInstruction}` : ''}`,
+        res.status === 'FOUND_SINGLE' ? 'info' : 'error'
+      );
+      await Promise.all([loadAutomationState(), onRefresh()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Rà soát ứng viên thất bại', 'error');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const handleRetryFailedJob = async (jobId: string) => {
+    setRetryingFailedId(jobId);
+    try {
+      const res = await retryFailedJob(jobId);
+      if (res.job?.type === 'batch_setup') setLastBatchJob(res.job);
+      await Promise.all([loadAutomationState(), onRefresh(), project?.id ? loadResources(project.id) : Promise.resolve()]);
+      onNotify(
+        res.message || `Đã thử lại ${res.retriedCount} dự án lỗi · khắc phục: ${res.resolvedCount}.`,
+        (res.stillFailed?.length || 0) > 0 ? 'error' : 'info'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể thử lại dự án lỗi', 'error');
+    } finally {
+      setRetryingFailedId(null);
+    }
+  };
+
+  const handleCancelJob = async (jobId: string) => {
+    setCancellingJobId(jobId);
+    try {
+      const res = await cancelAutomationJob(jobId);
+      if (res.job?.type === 'batch_setup') setLastBatchJob(res.job);
+      await loadAutomationState();
+      onNotify(`Đã hủy tác vụ ${jobId}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể hủy tác vụ', 'error');
+    } finally {
+      setCancellingJobId(null);
+    }
+  };
+
+  const handleBatchRun = async (modeOverride?: 'preview' | 'link_safe' | 'verify_and_sync' | 'auto_complete') => {
+    const defaultActiveIds =
+      batchItems.length > 0
+        ? batchItems.filter((i) => i.registryClass === 'active').map((i) => i.projectId)
+        : activeProjects.map((p) => p.id);
+    const targetIds = batchIds.length > 0 ? batchIds : modeOverride === 'auto_complete' ? defaultActiveIds : activeProjects.map((p) => p.id);
     if (targetIds.length === 0) return;
-    const effectiveMode = modeOverride ?? (dryRun ? 'preview' : 'verify_and_sync');
+    const effectiveMode = modeOverride ?? (dryRun ? 'preview' : 'auto_complete');
     const isDryRun = effectiveMode === 'preview';
+    const firstProj = activeProjects.find((p) => p.id === targetIds[0]);
     setRunningBatch(true);
+    setLiveProgress({
+      active: true,
+      processed: 0,
+      total: targetIds.length,
+      currentCode: firstProj?.code || 'BATCH',
+      currentService: effectiveMode === 'link_safe' ? 'GitHub/Vercel Safe Link' : 'GitHub · Vercel · Runtime · CI',
+      startedAt: Date.now(),
+      elapsedSec: 0,
+    });
     try {
       const targets = (['github', 'vercel', 'supabase', 'gemini'] as const).filter((t) =>
         serviceIds.includes(t)
@@ -593,12 +679,23 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
         services: targets.length > 0 ? targets : ['github', 'vercel', 'supabase', 'gemini'],
         dryRun: isDryRun,
         mode: effectiveMode,
-        verifyLive: effectiveMode === 'verify_and_sync',
+        verifyLive: effectiveMode === 'verify_and_sync' || effectiveMode === 'auto_complete',
         repoOverrides,
       });
       setBatchReport(res.report || []);
       setLastBatchJob(res.job);
       if (res.items) setBatchItems(res.items);
+      setLiveProgress((prev) =>
+        prev
+          ? {
+              ...prev,
+              active: false,
+              processed: res.job.executionMetrics?.processedCount ?? targetIds.length,
+              total: res.job.executionMetrics?.totalCount ?? targetIds.length,
+              currentService: 'REPORT',
+            }
+          : null
+      );
       await Promise.all([
         loadAutomationState(),
         onRefresh(),
@@ -606,6 +703,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
       ]);
       onNotify(res.job.summary, res.job.status === 'failed' ? 'error' : 'info');
     } catch (err) {
+      setLiveProgress(null);
       onNotify(err instanceof Error ? err.message : 'Chạy thiết lập hàng loạt thất bại', 'error');
     } finally {
       setRunningBatch(false);
@@ -626,9 +724,11 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
       }
     }
     const payload = {
-      schemaVersion: '3.5.2',
+      schemaVersion: '3.5.3',
       exportedAt: new Date().toISOString(),
       job: lastBatchJob,
+      executionMetrics: lastBatchJob?.executionMetrics || null,
+      stageResults: lastBatchJob?.stageResults || [],
       canonicalClassCounts: canonicalCounts,
       activeSummary: exportActiveSummary,
       totalItems: exportItems.length,
@@ -640,7 +740,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tth-v352-batch-report-${exportItems.length}-projects-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `tth-v353-batch-report-${exportItems.length}-projects-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1008,6 +1108,16 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="batch-auto-complete-btn"
+                onClick={() => handleBatchRun('auto_complete')}
+                disabled={runningBatch}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {runningBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                Tự động hoàn tất thiết lập
+              </button>
+              <button
+                type="button"
                 onClick={() => handleBatchRun('link_safe')}
                 disabled={runningBatch}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 font-medium cursor-pointer disabled:opacity-50"
@@ -1030,10 +1140,24 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                Xuất JSON ({activeProjects.length})
+                Xuất báo cáo toàn bộ ({activeProjects.length})
               </button>
             </div>
           </div>
+
+          {liveProgress?.active && (
+            <div className="rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 px-3.5 py-2.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>
+                  Đang xử lý dự án <strong>{liveProgress.processed}/{liveProgress.total}</strong> ({liveProgress.currentCode}) · Dịch vụ: <strong className="font-mono">{liveProgress.currentService}</strong>
+                </span>
+              </div>
+              <span className="font-mono text-blue-800 dark:text-blue-300">
+                Thời gian: {liveProgress.elapsedSec}s
+              </span>
+            </div>
+          )}
 
           {activeSummary && (
             <div className="rounded-lg border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/50 dark:bg-indigo-950/20 px-3.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
@@ -1154,36 +1278,95 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
           )}
 
           {lastBatchJob && (
-            <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-2">
+            <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="font-semibold text-slate-900 dark:text-white">{lastBatchJob.summary}</p>
                   <p className="text-[11px] font-mono text-slate-500">
-                    Job {lastBatchJob.id} · Trạng thái: {lastBatchJob.status.toUpperCase()} · Tiến độ trung thực: {lastBatchJob.progressPct}%
+                    Job {lastBatchJob.id} · Trạng thái: {lastBatchJob.status.toUpperCase()}
                     {lastBatchJob.dryRun ? ' · DRY-RUN' : ''}
                   </p>
                 </div>
-                {(lastBatchJob.status === 'waiting_checkpoint' ||
-                  lastBatchJob.status === 'partial_success' ||
-                  lastBatchJob.status === 'failed' ||
-                  Boolean(lastBatchJob.checkpointData?.remainingProjectIds?.length)) && (
-                  <button
-                    type="button"
-                    onClick={() => handleResumeJob(lastBatchJob.id)}
-                    disabled={resumingJobId === lastBatchJob.id}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium disabled:opacity-50 cursor-pointer shrink-0"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Tiếp tục tác vụ
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {(lastBatchJob.failedProjectIds?.length || lastBatchJob.failedCount || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRetryFailedJob(lastBatchJob.id)}
+                      disabled={retryingFailedId === lastBatchJob.id}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Chỉ thử lại dự án lỗi
+                    </button>
+                  )}
+                  {(lastBatchJob.status === 'waiting_checkpoint' ||
+                    lastBatchJob.status === 'partial_success' ||
+                    lastBatchJob.status === 'failed' ||
+                    Boolean(lastBatchJob.checkpointData?.remainingProjectIds?.length)) && (
+                    <button
+                      type="button"
+                      onClick={() => handleResumeJob(lastBatchJob.id)}
+                      disabled={resumingJobId === lastBatchJob.id}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Tiếp tục tác vụ chưa hoàn thành
+                    </button>
+                  )}
+                  {lastBatchJob.status !== 'cancelled' && lastBatchJob.status !== 'completed' && (
+                    <button
+                      type="button"
+                      onClick={() => handleCancelJob(lastBatchJob.id)}
+                      disabled={cancellingJobId === lastBatchJob.id}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                    >
+                      <XCircle className="w-3 h-3" />
+                      Hủy tác vụ
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="rounded border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3 py-1.5 flex items-center justify-between gap-2">
+                  <span className="text-slate-600 dark:text-slate-300">Tiến độ xử lý (Batch)</span>
+                  <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
+                    {lastBatchJob.executionMetrics?.processingProgressPct ?? lastBatchJob.progressPct}% ({lastBatchJob.executionMetrics?.processedCount ?? lastBatchJob.processedCount ?? 0}/{lastBatchJob.executionMetrics?.totalCount ?? lastBatchJob.checkpointData?.totalTargetCount ?? lastBatchJob.processedCount ?? 0})
+                  </span>
+                </div>
+                <div className="rounded border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3 py-1.5 flex items-center justify-between gap-2">
+                  <span className="text-slate-600 dark:text-slate-300">Tỷ lệ xác minh live</span>
+                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                    {lastBatchJob.executionMetrics?.verificationRatePct ?? 0}% ({lastBatchJob.executionMetrics?.verifiedCount ?? lastBatchJob.verifiedCount ?? 0}/{lastBatchJob.executionMetrics?.eligibleCount ?? 0} đủ điều kiện)
+                  </span>
+                </div>
               </div>
               <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
                 <span>Đã xác minh: <strong>{lastBatchJob.verifiedCount ?? 0}</strong></span>
+                <span>Liên kết an toàn: <strong>{lastBatchJob.executionMetrics?.unverifiedLinkedCount ?? 0}</strong></span>
                 <span>Sẵn sàng: <strong>{lastBatchJob.readyCount ?? 0}</strong></span>
+                <span>Không bắt buộc: <strong>{lastBatchJob.executionMetrics?.notRequiredCount ?? 0}</strong></span>
                 <span>Chờ Owner: <strong>{lastBatchJob.checkpointCount ?? 0}</strong></span>
                 <span>Lỗi: <strong>{lastBatchJob.failedCount ?? 0}</strong></span>
               </div>
+              {lastBatchJob.stageResults && lastBatchJob.stageResults.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1 text-[10px] font-mono">
+                  {lastBatchJob.stageResults.map((st) => {
+                    const stCls =
+                      st.status === 'completed'
+                        ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400'
+                        : st.status === 'failed'
+                        ? 'border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400'
+                        : st.status === 'skipped'
+                        ? 'border-slate-200 dark:border-slate-800 text-slate-400'
+                        : 'border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400';
+                    return (
+                      <span key={st.stage} title={st.evidence || st.stage} className={`px-2 py-0.5 rounded border ${stCls}`}>
+                        {st.stage}: {st.status.toUpperCase()} ({st.durationMs}ms)
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1418,6 +1601,16 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                             className="px-2 py-1 rounded border border-emerald-300 dark:border-emerald-800 text-[10px] font-medium text-emerald-800 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
                           >
                             CI mới
+                          </button>
+                        )}
+                        {item.status === 'UNKNOWN' && !item.candidateRepo && item.registryClass !== 'non_software' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRowResolveCandidate(item)}
+                            disabled={rowBusyId === item.projectId}
+                            className="px-2 py-1 rounded border border-amber-300 dark:border-amber-800 text-[10px] font-medium text-amber-800 dark:text-amber-300 cursor-pointer disabled:opacity-50"
+                          >
+                            Rà soát ứng viên
                           </button>
                         )}
                         {item.status !== 'NOT_REQUIRED' && (item.candidateRepos.length > 0 || item.status === 'UNKNOWN' || item.status === 'NEEDS_OWNER_RESOLUTION') && (

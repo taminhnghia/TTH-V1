@@ -1068,6 +1068,99 @@ export async function reverseLookupRepoFromVercelProject(params: {
   };
 }
 
+// --- V3.5.3: Exponential Backoff Fetch Helper (retries 429/5xx/timeout; NEVER retries 401/403/404) ---
+
+export async function fetchWithRetryBackoff(
+  fetcher: FetchLike,
+  url: string | URL,
+  init: RequestInit,
+  options?: { maxRetries?: number; baseDelayMs?: number }
+): Promise<Response> {
+  const maxRetries = Math.max(0, Math.min(3, options?.maxRetries ?? 2));
+  const baseDelayMs = Math.max(10, Math.min(2_000, options?.baseDelayMs ?? 150));
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetcher(url, init);
+      if (res.status === 401 || res.status === 403 || res.status === 404) return res;
+      if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
+        const retryAfterRaw = res.headers?.get?.('retry-after');
+        const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
+        const delayMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(2_000, Math.round(retryAfterSec * 1_000))
+          : Math.min(2_000, baseDelayMs * 2 ** attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxRetries) {
+        const delayMs = Math.min(2_000, baseDelayMs * 2 ** attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Request failed after retry/backoff.');
+}
+
+// --- V3.5.3: TIM011 (NEXA) Honest Inventory Candidate Resolver ---
+
+export function resolveCandidateFromInventory(params: {
+  projectCode: string;
+  projectName: string;
+  repositories: Array<{ id?: string; fullName: string; name?: string }>;
+  vercelInventory: UniversalVercelProjectEntry[];
+}): {
+  status: 'FOUND_SINGLE' | 'AMBIGUOUS' | 'UNKNOWN';
+  repoCandidates: string[];
+  vercelCandidates: UniversalVercelProjectEntry[];
+  evidence: string;
+  checkpointInstruction: string | null;
+} {
+  const token = params.projectName.toLowerCase().replace(/[^a-z0-9]+/g, '').trim();
+  const repoMatches = token.length >= 3
+    ? params.repositories
+        .filter((r) => r.fullName.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(token))
+        .map((r) => r.fullName)
+    : [];
+  const vcMatches = token.length >= 3
+    ? params.vercelInventory.filter(
+        (v) =>
+          v.name.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(token) ||
+          (v.repoFullName || '').toLowerCase().replace(/[^a-z0-9]+/g, '').includes(token)
+      )
+    : [];
+
+  if (repoMatches.length === 0 && vcMatches.length === 0) {
+    return {
+      status: 'UNKNOWN',
+      repoCandidates: [],
+      vercelCandidates: [],
+      evidence: `Không tìm thấy bằng chứng repository hay Vercel project khớp "${params.projectName}" (${params.projectCode}) trong inventory hiện hữu.`,
+      checkpointInstruction: `Owner cần chỉ định repository GitHub chính thức (hoặc đánh dấu tạm chưa có mã nguồn) cho ${params.projectCode} (${params.projectName}).`,
+    };
+  }
+  if (repoMatches.length === 1 && vcMatches.length <= 1) {
+    return {
+      status: 'FOUND_SINGLE',
+      repoCandidates: repoMatches,
+      vercelCandidates: vcMatches,
+      evidence: `Phát hiện 1 ứng viên inventory khớp ${params.projectCode}: ${repoMatches[0]}${vcMatches[0] ? ` (Vercel: ${vcMatches[0].name})` : ''}.`,
+      checkpointInstruction: `Cần Owner xác nhận liên kết ${repoMatches[0]} cho ${params.projectCode} trước khi xác minh live.`,
+    };
+  }
+  return {
+    status: 'AMBIGUOUS',
+    repoCandidates: repoMatches,
+    vercelCandidates: vcMatches,
+    evidence: `Tìm thấy ${repoMatches.length} repo và ${vcMatches.length} Vercel project khớp một phần "${params.projectName}".`,
+    checkpointInstruction: `Owner chọn đúng 1 repository chính thức cho ${params.projectCode} — hệ thống không tự đoán theo tên.`,
+  };
+}
+
 export async function investigateVercel404ForProject(params: {
   project: Project;
   vercelToken?: string;
@@ -1238,10 +1331,10 @@ export async function discoverProjectFromRepository(params: {
     }
   }
 
-  // Live GitHub discovery (reads metadata, repoId, default_branch, CI status, package.json, config filenames, .env.example names only!)
+  // Live GitHub discovery (reads metadata, repoId, default_branch, CI status by commit SHA, package.json, config filenames, .env.example names only!)
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.5.2',
+    'User-Agent': 'TIM-TECH-HUB/3.5.3',
     ...(params.forceFreshCi ? { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } : {}),
     ...(params.githubToken?.trim() ? { Authorization: `Bearer ${params.githubToken.trim()}` } : {}),
   };
@@ -1286,16 +1379,21 @@ export async function discoverProjectFromRepository(params: {
           if (typeof cJson.sha === 'string') latestCommitSha = cJson.sha;
         }
 
-        // CI status via GitHub Actions runs (metadata only, fail-soft; supports cache-bypass for TIM003 fresh check)
+        // CI status via GitHub Actions runs filtered by commit SHA when known (solves TIM003 stale cache!)
         try {
           const ciBust = params.forceFreshCi ? `&_ts=${Date.now()}` : '';
-          const ciRes = await fetcher(
-            `https://api.github.com/repos/${repoFullName}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=1${ciBust}`,
-            { headers: ghHeaders, redirect: 'error', signal: AbortSignal.timeout(5_000) }
+          const ciFilter = latestCommitSha
+            ? `head_sha=${encodeURIComponent(latestCommitSha)}`
+            : `branch=${encodeURIComponent(branch)}`;
+          const ciRes = await fetchWithRetryBackoff(
+            fetcher,
+            `https://api.github.com/repos/${repoFullName}/actions/runs?${ciFilter}&per_page=1${ciBust}`,
+            { headers: ghHeaders, redirect: 'error', signal: AbortSignal.timeout(5_000) },
+            { maxRetries: 1, baseDelayMs: 120 }
           );
           if (ciRes.ok) {
             const ciJson = (await ciRes.json()) as {
-              workflow_runs?: Array<{ status?: string; conclusion?: string | null }>;
+              workflow_runs?: Array<{ status?: string; conclusion?: string | null; head_sha?: string }>;
             };
             const latestRun = ciJson.workflow_runs?.[0];
             if (latestRun) {

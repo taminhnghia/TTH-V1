@@ -285,12 +285,20 @@ export type VerificationDimensionStatus =
   | 'PENDING'
   | 'FAILED'
   | 'NOT_REQUIRED'
+  | 'NOT_APPLICABLE'
   | 'UNKNOWN';
 
 export interface VerificationDimensionDetail {
   status: VerificationDimensionStatus;
   note: string;
   verifiedAt?: string | null;
+  // V3.5.3 structured evidence metadata
+  evidence?: string | null;
+  checkedAt?: string | null;
+  source?: string | null;
+  latencyMs?: number | null;
+  unverifiedReason?: string | null;
+  nextAction?: string | null;
 }
 
 export interface ProjectVerificationMatrix {
@@ -1599,6 +1607,34 @@ export interface AutomationJobServiceStep {
   latencyMs: number | null;
 }
 
+export type BatchStageId = 'DISCOVER' | 'MATCH' | 'LINK' | 'VERIFY' | 'SYNC' | 'REPORT';
+
+export interface BatchStageResult {
+  stage: BatchStageId;
+  status: 'completed' | 'partial' | 'skipped' | 'waiting_owner' | 'failed';
+  durationMs: number;
+  source: string | null;
+  evidence: string;
+  error?: string | null;
+}
+
+export interface BatchExecutionMetrics {
+  totalCount: number;
+  processedCount: number;
+  processingProgressPct: number; // Strictly processed / total (44/44 = 100%)
+  eligibleCount: number;
+  verificationRatePct: number; // Strictly verified / eligible
+  verifiedCount: number;
+  unverifiedLinkedCount: number;
+  readyCount: number;
+  notRequiredCount: number;
+  checkpointCount: number;
+  failedCount: number;
+  elapsedMs: number;
+  currentProjectCode?: string | null;
+  currentService?: string | null;
+}
+
 export interface AutomationJob {
   id: string;
   type: 'one_click_setup' | 'batch_setup' | 'metadata_sync';
@@ -1621,13 +1657,22 @@ export interface AutomationJob {
   readyCount?: number;
   checkpointCount?: number;
   failedCount?: number;
+  // V3.5.3 separated metrics, chunked cursor, retry-failed & lock heartbeat
+  executionMetrics?: BatchExecutionMetrics;
+  stageResults?: BatchStageResult[];
+  failedProjectIds?: string[];
+  cancelledBy?: string | null;
+  resumedCount?: number;
+  lastHeartbeatAt?: string | null;
   checkpointData?: {
     remainingProjectIds?: string[];
     completedProjectIds?: string[];
+    failedProjectIds?: string[];
     repoOverrides?: Record<string, string>;
     services?: string[];
-    mode?: 'apply_safe' | 'verify_sync';
+    mode?: 'apply_safe' | 'verify_sync' | 'link_safe' | 'verify_and_sync' | 'auto_complete';
     lastBatchCursor?: number;
+    totalTargetCount?: number;
   };
 }
 
@@ -1850,6 +1895,10 @@ export interface BatchResolutionItem {
   vercelReverseLookupHint?: string | null;
   independentGithubAllowed?: boolean;
   forceFreshCiSupported?: boolean;
+  // V3.5.3 6-Stage Execution Breakdown
+  stageResults?: BatchStageResult[];
+  activeService?: string | null;
+  unverifiedLinked?: boolean;
 }
 
 export interface ServiceAccessCheckItem {

@@ -560,13 +560,17 @@ export function runBatchSetup(payload: {
   projectIds: string[];
   services?: string[];
   dryRun?: boolean;
-  mode?: 'preview' | 'link_safe' | 'verify_and_sync';
+  mode?: 'preview' | 'link_safe' | 'verify_and_sync' | 'auto_complete';
   verifyLive?: boolean;
   concurrency?: number;
+  allowDuplicate?: boolean;
   repoOverrides?: Record<string, string>;
 }): Promise<{
+  schemaVersion?: string;
   job: import('./types.ts').AutomationJob;
   dryRun: boolean;
+  executionMetrics?: import('./types.ts').BatchExecutionMetrics;
+  stageResults?: import('./types.ts').BatchStageResult[];
   report: Array<{ projectId: string; projectCode?: string; status: string; resolutionStatus?: string; message: string; missingRequired?: string[]; proposedChanges?: string[] }>;
   items?: import('./types.ts').BatchResolutionItem[];
 }> {
@@ -802,6 +806,69 @@ export function updateProjectSharedPlatform(
   sharedPlatformConfirmed: boolean;
 }> {
   return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/shared-platform`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+// --- V3.5.3 Helpers ---
+export function retryFailedJob(jobId: string): Promise<{
+  ok: boolean;
+  job: import('./types.ts').AutomationJob;
+  retriedCount: number;
+  resolvedCount: number;
+  stillFailed?: string[];
+  message?: string;
+}> {
+  return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/retry-failed`, {
+    method: 'POST',
+  });
+}
+
+export function cancelAutomationJob(jobId: string): Promise<{
+  job: import('./types.ts').AutomationJob;
+}> {
+  return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+  });
+}
+
+export function resolveProjectCandidate(
+  projectId: string,
+  createCheckpoint = true
+): Promise<{
+  ok: boolean;
+  projectId: string;
+  projectCode: string;
+  checkpointId: string | null;
+  status: 'FOUND_SINGLE' | 'AMBIGUOUS' | 'UNKNOWN';
+  repoCandidates: string[];
+  vercelCandidates: import('./types.ts').UniversalVercelProjectEntry[];
+  evidence: string;
+  checkpointInstruction: string | null;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/resolve-candidate`, {
+    method: 'POST',
+    body: JSON.stringify({ createCheckpoint }),
+  });
+}
+
+export function fetchEcosystemContracts(): Promise<{
+  schemaVersion: string;
+  contracts: Array<Record<string, unknown>>;
+  total: number;
+  autoCrossProjectAccess: boolean;
+}> {
+  return apiRequest('/api/ecosystem/contracts');
+}
+
+export function validateEcosystemContract(payload: Record<string, unknown>): Promise<{
+  schemaVersion: string;
+  ok: boolean;
+  errors: string[];
+  contractId?: string;
+}> {
+  return apiRequest('/api/ecosystem/contracts/validate', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

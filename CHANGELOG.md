@@ -1,5 +1,28 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.5.3 (2026-12-29) — Automated Verification & One-Click Setup Completion
+
+### Added & Fixed
+- **P0 Batch Execution Engine Fix (`resourceEngine.ts`, `server.ts`, `src/types.ts`)**:
+  - Fixed root cause of Production `41%` / `verifiedCount: 0` bug: `server.ts` previously coerced `mode: 'link_safe'` into `'verify_sync'`. Added `classifyBatchMode()` preserving `'apply_safe'`/`'link_safe'`, `'verify_sync'`, and `'auto_complete'`.
+  - Strictly separated **Batch Processing Progress** (`processingProgressPct = processed / total`, e.g., `44/44 = 100%`) from **Live Verification Rate** (`verificationRatePct = verified / eligible`) via `computeBatchExecutionMetrics()`.
+  - Added explicit 6-stage pipeline breakdown (`DISCOVER`, `MATCH`, `LINK`, `VERIFY`, `SYNC`, `REPORT`) with status, duration, source, and evidence on `AutomationJob.stageResults`.
+  - Added duplicate active job protection (HTTP `409` with `activeJobId`) while keeping `dryRun` 100% read-only.
+  - Added `POST /api/jobs/:id/retry-failed` to retry failed projects in place without duplicating completed work.
+- **7-Dimension Honest Verification Matrix (`resourceEngine.ts`, `src/types.ts`, `src/components/ProjectModals.tsx`)**:
+  - Enriched all 7 dimensions with `evidence`, `checkedAt`, `source`, `latencyMs`, `unverifiedReason`, and `nextAction`.
+  - Marked `non_software` dimensions as `NOT_APPLICABLE`. Homepage HTTP 200 strictly stays `PARTIAL` (never full backend proof); env vars/dependencies stay `DETECTED`/`CONFIGURED` (never live DB proof).
+- **Resilient Discovery & Blocker Resolution (`discoveryEngine.ts`, `server.ts`)**:
+  - Added `fetchWithRetryBackoff()` retrying `429`/`5xx`/timeouts with exponential backoff and `Retry-After` cap, never retrying `401`/`403`/`404`.
+  - Filtered GitHub Actions `/actions/runs` by latest commit `head_sha` when known (preventing stale `TIM003` CI cache).
+  - Added `resolveCandidateFromInventory()` and `POST /api/projects/:id/resolve-candidate` for honest `TIM011` (`NEXA`) inventory lookup with deduplicated Owner checkpoint when unverified.
+  - Preserved `TIM016`/`TIM018` as isolated `pro_preserved` profiles and `TIM002`↔`TIM004` shared-platform guidance without auto-merging.
+- **Ecosystem Priority Contracts (`ecosystemEngine.ts`, `server.ts`, `src/api.ts`)**:
+  - Exposed 5 priority app contracts (`vinaoffice`/`vinasheet`, `socivi`, `nexo_erp`, `nexo_one`, `roar_coffee`) via `GET /api/ecosystem/contracts` (`autoCrossProjectAccess: false`), `GET /api/ecosystem/contracts/:id`, and `POST /api/ecosystem/contracts/validate`.
+  - Fixed Express route ordering so `/api/ecosystem/contracts/vinaoffice` and `/socivi` register before `/:id`.
+- **One-Click Setup UX (`src/components/SetupWizardView.tsx`, `src/api.ts`)**:
+  - Added primary button **Tự động hoàn tất thiết lập** (`auto_complete`, Active-first default), live progress banner with elapsed timer, separated `Tiến độ xử lý` vs `Tỷ lệ xác minh live`, 6-stage badges, **Chỉ thử lại dự án lỗi**, **Hủy tác vụ**, **Tiếp tục tác vụ chưa hoàn thành**, per-row **Rà soát ứng viên** (`TIM011`), and `schemaVersion: '3.5.3'` full JSON export.
+
 ## V3.5.2 (2026-12-29) — One-Click Setup Final
 
 ### Added & Fixed

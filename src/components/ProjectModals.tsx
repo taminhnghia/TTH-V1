@@ -841,7 +841,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
               )}
             </div>
             {resCfg?.verificationMatrix && (
-              <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/70">
+              <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/70 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-mono">
                   <span className="font-sans font-semibold text-slate-700 dark:text-slate-200 mr-1">
                     Xác minh tách biệt ({resCfg.verificationMatrix.verifiedDimensionCount}/7):
@@ -860,16 +860,50 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                         ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
                         : dim.status === 'FAILED'
                         ? 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40'
-                        : dim.status === 'PARTIAL' || dim.status === 'DETECTED' || dim.status === 'CONFIGURED'
+                        : dim.status === 'PARTIAL' || dim.status === 'DETECTED' || dim.status === 'CONFIGURED' || dim.status === 'PENDING'
                         ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40'
-                        : 'text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/70';
+                        : dim.status === 'NOT_APPLICABLE' || dim.status === 'NOT_REQUIRED'
+                        ? 'text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/50 italic'
+                        : 'text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/70';
+                    const tooltip = [
+                      dim.note,
+                      dim.source ? `Nguồn: ${dim.source}` : '',
+                      dim.evidence ? `Bằng chứng: ${dim.evidence}` : '',
+                      dim.unverifiedReason ? `Chưa xác minh: ${dim.unverifiedReason}` : '',
+                      dim.nextAction ? `Hành động tiếp: ${dim.nextAction}` : '',
+                      dim.checkedAt ? `Kiểm tra: ${dim.checkedAt}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
                     return (
-                      <span key={label} title={dim.note} className={`px-1.5 py-0.5 rounded ${cls}`}>
+                      <span key={label} title={tooltip} className={`px-1.5 py-0.5 rounded ${cls}`}>
                         {label}: {dim.status}
                       </span>
                     );
                   })}
                 </div>
+                {([
+                  resCfg.verificationMatrix.repository,
+                  resCfg.verificationMatrix.deployment,
+                  resCfg.verificationMatrix.runtime,
+                  resCfg.verificationMatrix.database,
+                  resCfg.verificationMatrix.authentication,
+                  resCfg.verificationMatrix.ci,
+                  resCfg.verificationMatrix.commercialReadiness,
+                ].some((d) => d.unverifiedReason || d.nextAction)) && (
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                    {([
+                      ['Runtime', resCfg.verificationMatrix.runtime],
+                      ['DB', resCfg.verificationMatrix.database],
+                      ['CI', resCfg.verificationMatrix.ci],
+                      ['Deploy', resCfg.verificationMatrix.deployment],
+                    ] as const)
+                      .filter(([, d]) => d.unverifiedReason && d.status !== 'NOT_APPLICABLE' && d.status !== 'NOT_REQUIRED')
+                      .slice(0, 2)
+                      .map(([label, d]) => `${label}: ${d.unverifiedReason}${d.nextAction ? ` → ${d.nextAction}` : ''}`)
+                      .join(' | ')}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -1299,7 +1333,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                   <input
                     value={editVersion}
                     onChange={(e) => setEditVersion(e.target.value)}
-                    placeholder="3.5.2"
+                    placeholder="3.5.3"
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
                   />
                 </label>

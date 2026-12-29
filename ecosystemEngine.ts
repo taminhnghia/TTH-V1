@@ -19,7 +19,7 @@ import type {
   VerificationLadderLevel,
 } from './src/types.ts';
 
-export const V340_SCHEMA_VERSION = '3.5.2';
+export const V340_SCHEMA_VERSION = '3.5.3';
 
 export const ONE_CLICK_PIPELINE_STAGES = [
   'DISCOVER',
@@ -856,18 +856,18 @@ export function syncProjectServicesFromResources(store: HubStore, project: Proje
 // --- TH70–TH73: TIM Ecosystem Apps & Contracts ---
 
 export const TIM_ECOSYSTEM_APPS = [
-  { id: 'vinaoffice', name: 'VinaOffice', status: 'CONTRACT_READY', category: 'productivity', ownsDatabase: true },
-  { id: 'vinasheet', name: 'VinaSheet', status: 'CONTRACT_READY', category: 'master_data', ownsDatabase: true },
-  { id: 'socivi', name: 'SOCIVI', status: 'CONTRACT_READY', category: 'media_content', ownsDatabase: true },
-  { id: 'nexo_erp', name: 'NEXO ERP', status: 'PLANNED', category: 'erp', ownsDatabase: true },
-  { id: 'nexo_one', name: 'NEXO ONE', status: 'PLANNED', category: 'operations', ownsDatabase: true },
-  { id: 'bizbox', name: 'BIZBOX', status: 'PLANNED', category: 'commerce', ownsDatabase: true },
-  { id: 'roar_coffee', name: 'ROAR Coffee', status: 'PLANNED', category: 'fnb', ownsDatabase: true },
-  { id: 'nestra', name: 'NESTRA', status: 'PLANNED', category: 'hospitality', ownsDatabase: true },
-  { id: 'ntrip', name: 'NTrip', status: 'PLANNED', category: 'travel', ownsDatabase: true },
-  { id: 'bakera', name: 'BAKERA', status: 'PLANNED', category: 'fnb', ownsDatabase: true },
-  { id: 'vivora', name: 'VIVORA', status: 'PLANNED', category: 'lifestyle', ownsDatabase: true },
-  { id: 'denhub', name: 'DENHUB', status: 'PLANNED', category: 'platform', ownsDatabase: true },
+  { id: 'vinaoffice', name: 'VinaOffice', status: 'CONTRACT_READY', category: 'productivity', ownsDatabase: true, contractId: 'tim-contract-vina-v1' },
+  { id: 'vinasheet', name: 'VinaSheet', status: 'CONTRACT_READY', category: 'master_data', ownsDatabase: true, contractId: 'tim-contract-vina-v1' },
+  { id: 'socivi', name: 'SOCIVI', status: 'CONTRACT_READY', category: 'media_content', ownsDatabase: true, contractId: 'tim-contract-socivi-v1' },
+  { id: 'nexo_erp', name: 'NEXO ERP / NEXO VinaOffice Suite', status: 'CONTRACT_READY', category: 'erp', ownsDatabase: true, contractId: 'tim-contract-nexo-suite-v1' },
+  { id: 'nexo_one', name: 'NEXO ONE', status: 'CONTRACT_READY', category: 'operations', ownsDatabase: true, contractId: 'tim-contract-nexo-one-v1' },
+  { id: 'bizbox', name: 'BIZBOX', status: 'PLANNED', category: 'commerce', ownsDatabase: true, contractId: null },
+  { id: 'roar_coffee', name: 'ROAR Coffee', status: 'CONTRACT_READY', category: 'fnb', ownsDatabase: true, contractId: 'tim-contract-roar-v1' },
+  { id: 'nestra', name: 'NESTRA', status: 'PLANNED', category: 'hospitality', ownsDatabase: true, contractId: null },
+  { id: 'ntrip', name: 'NTrip', status: 'PLANNED', category: 'travel', ownsDatabase: true, contractId: null },
+  { id: 'bakera', name: 'BAKERA', status: 'PLANNED', category: 'fnb', ownsDatabase: true, contractId: null },
+  { id: 'vivora', name: 'VIVORA', status: 'PLANNED', category: 'lifestyle', ownsDatabase: true, contractId: null },
+  { id: 'denhub', name: 'DENHUB', status: 'PLANNED', category: 'platform', ownsDatabase: true, contractId: null },
 ] as const;
 
 export const VINAOFFICE_VINASHEET_CONTRACT = {
@@ -912,6 +912,74 @@ export const SOCIVI_CONTRACT = {
   ],
   handoffNote: 'Giữ CONTRACT_READY/MANUAL_HANDOFF cho đến khi SOCIVI triển khai API tương thích ở bản nâng cấp riêng.',
 };
+
+export const NEXO_SUITE_CONTRACT = {
+  id: 'tim-contract-nexo-suite-v1',
+  version: '1.0.0',
+  status: 'CONTRACT_READY' as const,
+  apps: ['nexo_erp', 'nexo_vinaoffice_suite'],
+  authMode: 'scoped_service_token_hmac',
+  scopes: ['connect:nexo.health', 'connect:nexo.status.read'],
+  healthEndpoint: '/api/health/live',
+  readinessEndpoint: '/api/health/ready',
+  capabilities: ['Định danh nền tảng dùng chung (TIM002 ↔ TIM004)', 'Báo cáo health/readiness', 'Đăng ký dịch vụ'],
+  handoffNote: 'Không tự cấp quyền truy cập dữ liệu nghiệp vụ ERP và không tự chỉnh sửa repository NEXO-VinaOffice-Suite.',
+};
+
+export const NEXO_ONE_CONTRACT = {
+  id: 'tim-contract-nexo-one-v1',
+  version: '1.0.0',
+  status: 'CONTRACT_READY' as const,
+  apps: ['nexo_one'],
+  authMode: 'scoped_service_token_hmac',
+  scopes: ['connect:nexoone.health', 'connect:nexoone.status.read'],
+  healthEndpoint: '/api/health/live',
+  readinessEndpoint: '/api/health/ready',
+  capabilities: ['Định danh dự án NEXOONE-ASIA', 'Báo cáo health/readiness', 'Bảo toàn database riêng'],
+  handoffNote: 'Không ép chuyển Firebase/Firestore sang Supabase và không tự sửa repository NEXOONE-ASIA.',
+};
+
+export const ROAR_COFFEE_CONTRACT = {
+  id: 'tim-contract-roar-v1',
+  version: '1.0.0',
+  status: 'CONTRACT_READY' as const,
+  apps: ['roar_coffee'],
+  authMode: 'scoped_service_token_hmac',
+  scopes: ['connect:roar.health', 'connect:roar.status.read'],
+  healthEndpoint: '/api/health/live',
+  readinessEndpoint: '/api/health/ready',
+  capabilities: ['Định danh ROAR-Coffee-V3', 'Báo cáo health/readiness', 'Tách biệt thanh toán thật'],
+  handoffNote: 'Không kích hoạt thanh toán thật và không tự sửa repository ROAR-Coffee-V3.',
+};
+
+export const ECOSYSTEM_PRIORITY_CONTRACTS = {
+  vinaoffice: VINAOFFICE_VINASHEET_CONTRACT,
+  socivi: SOCIVI_CONTRACT,
+  nexo_suite: NEXO_SUITE_CONTRACT,
+  nexo_one: NEXO_ONE_CONTRACT,
+  roar_coffee: ROAR_COFFEE_CONTRACT,
+} as const;
+
+export function validateEcosystemContractPayload(payload: unknown): {
+  ok: boolean;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, errors: ['Payload hợp đồng phải là JSON object hợp lệ.'] };
+  }
+  const obj = payload as Record<string, unknown>;
+  if (typeof obj.projectCode !== 'string' || !/^TIM\d{3}$/i.test(obj.projectCode.trim())) {
+    errors.push('Thiếu hoặc sai định dạng projectCode (TIMxxx).');
+  }
+  if (typeof obj.eventType !== 'string' || !obj.eventType.trim()) {
+    errors.push('Thiếu eventType.');
+  }
+  if (typeof obj.contractVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(obj.contractVersion.trim())) {
+    errors.push('Thiếu hoặc sai định dạng contractVersion (semver x.y.z).');
+  }
+  return { ok: errors.length === 0, errors };
+}
 
 export function generateConnectOpenApiSpec() {
   return {

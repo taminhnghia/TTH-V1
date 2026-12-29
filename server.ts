@@ -59,13 +59,16 @@ import {
   findPotentialDuplicateProject,
 } from './contextEngine.ts';
 import {
+  BATCH_EXECUTION_STAGES,
   CANONICAL_PROJECT_REGISTRY,
   KNOWN_ECOSYSTEM_REPO_CANDIDATES,
   PRESERVED_VERIFIED_PROJECT_CODES,
   TIM001_CANONICAL_RESOURCES,
   TIM005_CANONICAL_RESOURCES,
   applyMappingRollback,
+  classifyBatchMode,
   computeActivePortfolioSummary,
+  computeBatchExecutionMetrics,
   computeProjectVerificationMatrix,
   computeSmartAutoMappings,
   computeVersionStatus,
@@ -98,9 +101,11 @@ import {
   discoverVercelAllTeamsAndProjects,
   investigateVercel404ForProject,
   matchVercelProjectForRepo,
+  resolveCandidateFromInventory,
   reverseLookupRepoFromVercelProject,
 } from './discoveryEngine.ts';
 import {
+  ECOSYSTEM_PRIORITY_CONTRACTS,
   ONE_CLICK_PIPELINE_STAGES,
   SOCIVI_CONTRACT,
   TIM_ECOSYSTEM_APPS,
@@ -118,6 +123,7 @@ import {
   parseConfiguredConnectClients,
   readWorkspacePackageEvidence,
   syncProjectServicesFromResources,
+  validateEcosystemContractPayload,
   verifyConnectWebhookSignature,
 } from './ecosystemEngine.ts';
 import {
@@ -200,7 +206,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.5.2';
+const SCHEMA_VERSION = '3.5.3';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1004,7 +1010,8 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       reqPath.endsWith('/discover-from-repo') ||
       reqPath.endsWith('/reverse-lookup-vercel') ||
       reqPath.endsWith('/vercel/investigate-404') ||
-      reqPath.endsWith('/shared-platform')
+      reqPath.endsWith('/shared-platform') ||
+      reqPath.endsWith('/resolve-candidate')
     )) ||
     reqPath === '/setup/one-click' ||
     reqPath === '/setup/batch' ||
@@ -2002,7 +2009,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.5.2',
+          'User-Agent': 'TIM-TECH-HUB/3.5.3',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2027,7 +2034,8 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           }
           let ciStatus: 'success' | 'failure' | 'pending' | 'unknown' = 'unknown';
           try {
-            const ciUrl = `https://api.github.com/repos/${checkRepo.normalized}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=1${forceFreshCi ? `&_ts=${Date.now()}` : ''}`;
+            const ciFilter = latestSha ? `head_sha=${encodeURIComponent(latestSha)}` : `branch=${encodeURIComponent(branch)}`;
+            const ciUrl = `https://api.github.com/repos/${checkRepo.normalized}/actions/runs?${ciFilter}&per_page=1${forceFreshCi ? `&_ts=${Date.now()}` : ''}`;
             const ciHeaders: Record<string, string> = forceFreshCi
               ? { ...ghHeaders, 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
               : ghHeaders;
@@ -2414,7 +2422,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.5.2',
+              'User-Agent': 'TIM-TECH-HUB/3.5.3',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -3359,12 +3367,88 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     });
   });
 
+  // --- V3.5.3: Honest Inventory Candidate Resolver (TIM011 NEXA & any UNKNOWN project) ---
+  app.post('/api/projects/:id/resolve-candidate', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền rà soát ứng viên repository.` });
+      return;
+    }
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const project = store.projects.find((p) => p.id === req.params.id && !p.isDeleted);
+    if (!project) {
+      res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      return;
+    }
+    const vcToken = (process.env.VERCEL_TOKEN || '').trim();
+    const vcReport = vcToken
+      ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null)
+      : null;
+    const resolution = resolveCandidateFromInventory({
+      projectCode: project.code,
+      projectName: project.name,
+      repositories: store.repositories,
+      vercelInventory: vcReport?.projects || [],
+    });
+    let checkpointId: string | null = null;
+    if (resolution.status !== 'FOUND_SINGLE' || req.body?.createCheckpoint !== false) {
+      await commitStorePatch(() => {
+        const chk = upsertUniqueCheckpoint(
+          store,
+          createHumanCheckpoint({
+            jobId: null,
+            projectId: project.id,
+            provider: 'github',
+            reason: 'oauth_consent',
+            title: `Xác nhận repository cho ${project.code} (${project.name})`,
+            instructions: resolution.checkpointInstruction || resolution.evidence,
+          })
+        );
+        checkpointId = chk.checkpoint.id;
+      });
+    }
+    res.json({
+      ok: true,
+      projectId: project.id,
+      projectCode: project.code,
+      checkpointId,
+      ...resolution,
+    });
+  });
+
+  // --- V3.5.3: Ecosystem Priority Contracts Registry & Validator ---
+  app.get('/api/ecosystem/contracts', (_req: Request, res: Response) => {
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      contracts: Object.values(ECOSYSTEM_PRIORITY_CONTRACTS),
+      total: Object.keys(ECOSYSTEM_PRIORITY_CONTRACTS).length,
+      autoCrossProjectAccess: false,
+    });
+  });
+
   app.get('/api/ecosystem/contracts/vinaoffice', (_req: Request, res: Response) => {
     res.json(VINAOFFICE_VINASHEET_CONTRACT);
   });
 
   app.get('/api/ecosystem/contracts/socivi', (_req: Request, res: Response) => {
     res.json(SOCIVI_CONTRACT);
+  });
+
+  app.post('/api/ecosystem/contracts/validate', (req: Request, res: Response) => {
+    const result = validateEcosystemContractPayload(req.body);
+    res.status(result.ok ? 200 : 400).json({ schemaVersion: SCHEMA_VERSION, ...result });
+  });
+
+  app.get('/api/ecosystem/contracts/:id', (req: Request, res: Response) => {
+    const key = String(req.params.id || '').trim().toLowerCase();
+    const contract = (ECOSYSTEM_PRIORITY_CONTRACTS as Record<string, unknown>)[key]
+      || Object.values(ECOSYSTEM_PRIORITY_CONTRACTS).find((c) => c.id.toLowerCase() === key);
+    if (!contract) {
+      res.status(404).json({ error: `Không tìm thấy hợp đồng ecosystem "${req.params.id}".` });
+      return;
+    }
+    res.json({ schemaVersion: SCHEMA_VERSION, contract });
   });
 
   app.get('/api/projects/:id/config-diff', async (req: Request, res: Response) => {
@@ -4193,11 +4277,14 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     const projectIds = Array.isArray(req.body?.projectIds)
       ? [...new Set((req.body.projectIds as string[]).map((id) => String(id || '').trim()).filter(Boolean))]
       : [];
+    const startedAtMs = Date.now();
     const services = Array.isArray(req.body?.services) ? (req.body.services as string[]) : ['github', 'vercel', 'supabase', 'gemini'];
     const dryRun = req.body?.dryRun !== false; // default Dry-run ON!
-    const verifyLive = req.body?.verifyLive !== false;
-    const mode: 'apply_safe' | 'verify_sync' = req.body?.mode === 'apply_safe' ? 'apply_safe' : 'verify_sync';
+    const modeInfo = classifyBatchMode(req.body?.mode);
+    const mode = modeInfo.mode;
+    const verifyLive = req.body?.verifyLive === false ? false : modeInfo.shouldVerifyLive;
     const concurrency = Math.min(5, Math.max(1, Number(req.body?.concurrency) || 3));
+    const allowDuplicate = req.body?.allowDuplicate === true;
     const repoOverrides = (req.body?.repoOverrides && typeof req.body.repoOverrides === 'object')
       ? (req.body.repoOverrides as Record<string, string>)
       : {};
@@ -4206,6 +4293,25 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       res.status(400).json({ error: 'Hãy chọn ít nhất 1 dự án để thiết lập hàng loạt.' });
       return;
     }
+
+    // V3.5.3 Duplicate active job prevention (protects serverless concurrency & idempotency)
+    if (!dryRun && !allowDuplicate) {
+      const tenMinAgo = Date.now() - 10 * 60 * 1000;
+      const running = (store.automationJobs || []).find((j) => {
+        if (j.type !== 'batch_setup' || j.status !== 'running') return false;
+        const hb = Date.parse(j.lastHeartbeatAt || j.updatedAt || j.createdAt);
+        return Number.isFinite(hb) && hb > tenMinAgo;
+      });
+      if (running) {
+        res.status(409).json({
+          error: `Đang có tác vụ Batch Setup chạy (${running.id}). Vui lòng chờ hoàn tất hoặc hủy/tiếp tục tác vụ đó.`,
+          activeJobId: running.id,
+          duplicatePrevented: true,
+        });
+        return;
+      }
+    }
+
     const now = new Date().toISOString();
     const ghToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
     const vcToken = (process.env.VERCEL_TOKEN || '').trim();
@@ -4566,14 +4672,99 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     }
 
     const totalProcessed = resultItems.length;
+    const notRequiredCount = resultItems.filter((i) => i.status === 'NOT_REQUIRED').length;
+    const unverifiedLinkedCount = resultItems.filter(
+      (i) => i.executionStatus === 'linked' || (i.status === 'READY_FOR_ONE_CLICK' && Boolean(i.currentRepo))
+    ).length;
+    const failedProjectIds = report
+      .filter((r) => r.resolutionStatus === 'FAILED')
+      .map((r) => r.projectId);
+    const elapsedMs = Date.now() - startedAtMs;
+
+    const executionMetrics = computeBatchExecutionMetrics({
+      totalCount: projectIds.length,
+      processedCount: totalProcessed,
+      verifiedCount,
+      unverifiedLinkedCount,
+      readyCount,
+      notRequiredCount,
+      checkpointCount,
+      failedCount,
+      elapsedMs,
+      currentProjectCode: null,
+      currentService: null,
+    });
+
+    // V3.5.3 Explicit 6-stage aggregate report (never placeholder success)
+    const stageResults: import('./src/types.ts').BatchStageResult[] = BATCH_EXECUTION_STAGES.map((st) => {
+      if (st === 'DISCOVER') {
+        return {
+          stage: st,
+          status: vcToken || ghToken ? 'completed' : 'partial',
+          durationMs: elapsedMs,
+          source: vcToken ? 'vercel_api' : ghToken ? 'github_api' : 'local_store',
+          evidence: `Đã rà soát ${totalProcessed} hồ sơ${vcInventory.length ? ` · Vercel inventory ${vcInventory.length}` : ' (chưa cấu hình live token)'}.`,
+        };
+      }
+      if (st === 'MATCH') {
+        return {
+          stage: st,
+          status: checkpointCount > 0 ? 'partial' : 'completed',
+          durationMs: 0,
+          source: 'canonical_registry',
+          evidence: `${verifiedCount + readyCount + unverifiedLinkedCount} hồ sơ đủ điều kiện · ${notRequiredCount} không bắt buộc · ${checkpointCount} chờ Owner.`,
+        };
+      }
+      if (st === 'LINK') {
+        return {
+          stage: st,
+          status: linkedCount > 0 || verifiedCount > 0 ? 'completed' : 'skipped',
+          durationMs: 0,
+          source: 'resource_engine',
+          evidence: `Đã liên kết an toàn ${linkedCount} hồ sơ (bảo toàn 5 liên kết đã xác minh).`,
+        };
+      }
+      if (st === 'VERIFY') {
+        return {
+          stage: st,
+          status: !verifyLive ? 'skipped' : verifiedCount > 0 ? (failedCount > 0 ? 'partial' : 'completed') : failedCount > 0 ? 'failed' : 'partial',
+          durationMs: elapsedMs,
+          source: verifyLive ? 'live_api' : 'skipped_by_mode',
+          evidence: verifyLive
+            ? `${verifiedCount}/${executionMetrics.eligibleCount} dự án đạt xác minh live (${executionMetrics.verificationRatePct}%).`
+            : 'Chế độ liên kết an toàn — bỏ qua xác minh live.',
+        };
+      }
+      if (st === 'SYNC') {
+        return {
+          stage: st,
+          status: failedCount > 0 && verifiedCount === 0 ? 'failed' : 'completed',
+          durationMs: 0,
+          source: 'storage_adapter',
+          evidence: `Đã đồng bộ ma trận 7 chiều & nhật ký thay đổi cho ${completedProjectIds.length + remainingProjectIds.length} hồ sơ.`,
+        };
+      }
+      return {
+        stage: st,
+        status: 'completed',
+        durationMs: elapsedMs,
+        source: 'batch_engine',
+        evidence: `Xử lý ${totalProcessed}/${projectIds.length} (${executionMetrics.processingProgressPct}%) · Xác minh live ${executionMetrics.verificationRatePct}%.`,
+      };
+    });
+
     job.stage = 'REPORT';
     job.processedCount = totalProcessed;
     job.verifiedCount = verifiedCount;
     job.readyCount = readyCount;
     job.checkpointCount = checkpointCount;
     job.failedCount = failedCount;
-    // Honest progress: NEVER show 100% completed when checkpoints or failures remain!
-    job.progressPct = totalProcessed > 0 ? Math.round(((verifiedCount + readyCount) / totalProcessed) * 100) : 0;
+    job.failedProjectIds = failedProjectIds;
+    job.executionMetrics = executionMetrics;
+    job.stageResults = stageResults;
+    job.lastHeartbeatAt = new Date().toISOString();
+    // V3.5.3: progressPct tracks PROCESSING progress (44/44 = 100%), while verificationRatePct stays strictly separate!
+    job.progressPct = executionMetrics.processingProgressPct;
     job.status =
       failedCount > 0 && verifiedCount === 0 && readyCount === 0
         ? 'failed'
@@ -4587,12 +4778,14 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     job.checkpointData = {
       remainingProjectIds,
       completedProjectIds,
+      failedProjectIds,
       repoOverrides,
       services: services.slice(0, 8),
       mode,
       lastBatchCursor: totalProcessed,
+      totalTargetCount: projectIds.length,
     };
-    job.summary = `Batch ${totalProcessed} dự án (${mode}): ${verifiedCount} đã xác minh live · ${linkedCount} đã liên kết an toàn · ${readyCount} sẵn sàng xác minh · ${checkpointCount} chờ Owner · ${failedCount} lỗi.`;
+    job.summary = `Đã xử lý ${totalProcessed}/${projectIds.length} (${executionMetrics.processingProgressPct}%) · Xác minh live: ${verifiedCount}/${executionMetrics.eligibleCount} (${executionMetrics.verificationRatePct}%) · Liên kết an toàn: ${linkedCount} · Không bắt buộc: ${notRequiredCount} · Chờ Owner: ${checkpointCount} · Lỗi: ${failedCount}.`;
     job.updatedAt = new Date().toISOString();
     job.completedAt = job.status === 'completed' ? job.updatedAt : null;
 
@@ -4611,7 +4804,96 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     });
 
     clearProjectContextCache();
-    res.status(201).json({ job, dryRun: false, report, items: resultItems });
+    res.status(201).json({ schemaVersion: SCHEMA_VERSION, job, dryRun: false, executionMetrics, stageResults, report, items: resultItems });
+  });
+
+  // --- V3.5.3: Retry Failed Projects Only (re-checks failedProjectIds in place without duplicating completed work) ---
+  app.post('/api/jobs/:id/retry-failed', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền thử lại dự án lỗi.` });
+      return;
+    }
+    await syncStoreForRead();
+    const existing = (store.automationJobs || []).find((j) => j.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Không tìm thấy tác vụ để thử lại dự án lỗi.' });
+      return;
+    }
+    const failedIds = existing.failedProjectIds || existing.checkpointData?.failedProjectIds || [];
+    if (!failedIds.length) {
+      res.json({ ok: true, job: existing, retriedCount: 0, resolvedCount: 0, message: 'Không có dự án lỗi nào cần thử lại.' });
+      return;
+    }
+    const ghToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+    const vcToken = (process.env.VERCEL_TOKEN || '').trim();
+    const vcReport = vcToken
+      ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null)
+      : null;
+    const now = new Date().toISOString();
+    const stillFailed: string[] = [];
+    const resolved: string[] = [];
+
+    for (const pid of failedIds) {
+      const project = store.projects.find((p) => p.id === pid && !p.isDeleted);
+      if (!project) continue;
+      const repo = existing.checkpointData?.repoOverrides?.[pid] || project.resources?.github.repoFullName || '';
+      if (!repo) {
+        stillFailed.push(pid);
+        continue;
+      }
+      try {
+        const disc = await discoverProjectFromRepository({
+          project,
+          repoFullName: repo,
+          branch: project.resources?.github.branch || 'main',
+          githubToken: ghToken || undefined,
+          vercelInventory: vcReport?.projects || [],
+          forceFreshCi: true,
+        });
+        if (disc.evidenceLevel === 'live_api') {
+          await commitStorePatch(() => {
+            const target = store.projects.find((p) => p.id === pid && !p.isDeleted);
+            if (target) applyDiscoveryReportToProject(target, disc, actor, now, { syncProfileVersion: true, onlySafeVercelAutoLink: true });
+          });
+          resolved.push(pid);
+        } else {
+          stillFailed.push(pid);
+        }
+      } catch {
+        stillFailed.push(pid);
+      }
+    }
+
+    await commitStorePatch(() => {
+      const target = (store.automationJobs || []).find((j) => j.id === existing.id);
+      if (!target) return;
+      target.failedProjectIds = stillFailed;
+      target.failedCount = stillFailed.length;
+      target.resumedCount = (target.resumedCount || 0) + 1;
+      target.lastHeartbeatAt = now;
+      target.updatedAt = now;
+      target.checkpointData = {
+        ...(target.checkpointData || {}),
+        failedProjectIds: stillFailed,
+        completedProjectIds: [...new Set([...(target.checkpointData?.completedProjectIds || []), ...resolved])],
+      };
+      target.summary = `[Thử lại dự án lỗi] Đã xử lý ${resolved.length}/${failedIds.length} · Còn lỗi: ${stillFailed.length}.`;
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'job.retried_failed',
+        resourceType: 'system',
+        resourceId: target.id,
+        resourceName: `Retry Failed (${failedIds.length})`,
+        detail: target.summary,
+        severity: stillFailed.length > 0 ? 'warning' : 'info',
+      });
+    });
+
+    const updated = (store.automationJobs || []).find((j) => j.id === existing.id);
+    clearProjectContextCache();
+    res.json({ ok: true, job: updated, retriedCount: failedIds.length, resolvedCount: resolved.length, stillFailed });
   });
 
   function overrideRepoValid(raw?: string): boolean {
@@ -9751,7 +10033,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.5.2',
+            'User-Agent': 'TIM-TECH-HUB/3.5.3',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),

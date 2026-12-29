@@ -43,6 +43,7 @@ import {
   getUniversalServiceAdapters,
   readWorkspacePackageEvidence,
   signConnectWebhookPayload,
+  validateEcosystemContractPayload,
   verifyConnectWebhookSignature,
 } from '../ecosystemEngine.ts';
 import {
@@ -51,9 +52,11 @@ import {
   discoverProjectFromRepository,
   discoverVercelAllTeamsAndProjects,
   extractEnvKeyNamesFromExample,
+  fetchWithRetryBackoff,
   investigateVercel404ForProject,
   matchVercelProjectForRepo,
   normalizeVercelProjectItem,
+  resolveCandidateFromInventory,
   reverseLookupRepoFromVercelProject,
 } from '../discoveryEngine.ts';
 import {
@@ -64,8 +67,12 @@ import {
   findPotentialDuplicateProject,
 } from '../contextEngine.ts';
 import {
+  BATCH_EXECUTION_STAGES,
   TIM001_CANONICAL_RESOURCES,
+  classifyBatchMode,
   computeActivePortfolioSummary,
+  computeBatchExecutionMetrics,
+  computeProjectVerificationMatrix,
   computeSmartAutoMappings,
   computeVersionStatus,
   ensureProjectResourceDefaults,
@@ -513,7 +520,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.5.2');
+    assert.equal(live.version, '3.5.3');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1016,7 +1023,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.5.2');
+      assert.equal(statusJson.schemaVersion, '3.5.3');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1579,7 +1586,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.5.2');
+  assert.equal(ev.sourceVersion, '3.5.3');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1678,7 +1685,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.5.2');
+  assert.equal(tim001.resources.github.sourceVersion, '3.5.3');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1792,7 +1799,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.5.2');
+      assert.equal(gwHealth.hubVersion, '3.5.3');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2511,7 +2518,8 @@ test('V3.5.0 Integration: TIM006 BIZBOX discovery sync, One-Click auto-match, Ba
       assert.equal(applyJson.job.verifiedCount, 1);
       assert.equal(applyJson.job.checkpointCount, 1);
       assert.equal(applyJson.job.status, 'waiting_checkpoint', 'Must NOT claim completed when checkpoints remain');
-      assert.equal(applyJson.job.progressPct, 50, 'Honest progress percentage');
+      assert.equal(applyJson.job.progressPct, 100, 'Batch processing progress (2/2 = 100%) is separated from verification rate');
+      assert.equal(applyJson.executionMetrics.verificationRatePct, 50, 'Live verification rate (1/2 = 50%) stays strictly honest');
 
       // Resume in place without duplicating job
       const jobsPreResume = (await (await fetch(`${baseUrl}/api/jobs`, { headers: ownerHeaders })).json()).jobs.length;
@@ -2733,7 +2741,7 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
       const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
       assert.equal(regRes.status, 200);
       const regJson = await regRes.json();
-      assert.equal(regJson.schemaVersion, '3.5.2');
+      assert.equal(regJson.schemaVersion, '3.5.3');
       assert.equal(regJson.total, 44);
       assert.equal(regJson.preservedVerifiedCodes.length, 5);
       assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
@@ -2810,8 +2818,8 @@ test('V3.5.2 Unit: Active Projects First, TIM001 version sync 3.4.0->3.5.2, TIM0
   const tim001 = seed.projects.find((p) => p.code === 'TIM001');
   tim001.version = '3.4.0';
   ensureProjectResourceDefaults(seed);
-  assert.equal(tim001.version, '3.5.2');
-  assert.equal(tim001.resources.github.sourceVersion, '3.5.2');
+  assert.equal(tim001.version, '3.5.3');
+  assert.equal(tim001.resources.github.sourceVersion, '3.5.3');
   assert.notEqual(tim001.resources.runtimeHealth?.status, 'healthy', 'Must not fake runtimeHealth on sync');
 
   // 2. TIM026 candidate taminhnghia/iMix- stays no_source without live proof, promotes only with live_api + verified
@@ -2975,7 +2983,7 @@ test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/ap
       });
       assert.equal(analyzeRes.status, 200);
       const analyzeJson = await analyzeRes.json();
-      assert.equal(analyzeJson.schemaVersion, '3.5.2');
+      assert.equal(analyzeJson.schemaVersion, '3.5.3');
       assert.equal(analyzeJson.total, 44);
       assert.equal(analyzeJson.items[0].registryClass, 'active');
       assert.equal(analyzeJson.activeSummary.activeTotal, 20);
@@ -3068,6 +3076,289 @@ test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/ap
       } finally {
         if (prevVc !== undefined) process.env.VERCEL_TOKEN = prevVc;
       }
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// --- V3.5.3: AUTOMATED VERIFICATION & ONE-CLICK SETUP COMPLETION ---
+
+test('V3.5.3 Unit: P0 batch mode coercion fix, separated metrics, 7-dim honesty, retry backoff & TIM011 resolver (mock)', async () => {
+  // 1. P0 root-cause fix: 'link_safe' stays apply_safe without forcing live verify
+  const linkMode = classifyBatchMode('link_safe');
+  assert.equal(linkMode.mode, 'apply_safe');
+  assert.equal(linkMode.shouldVerifyLive, false);
+  assert.equal(linkMode.shouldLink, true);
+
+  const autoMode = classifyBatchMode('auto_complete');
+  assert.equal(autoMode.mode, 'auto_complete');
+  assert.equal(autoMode.shouldVerifyLive, true);
+  assert.equal(autoMode.shouldLink, true);
+
+  const verifyMode = classifyBatchMode('verify_and_sync');
+  assert.equal(verifyMode.mode, 'verify_sync');
+  assert.equal(verifyMode.shouldVerifyLive, true);
+
+  assert.deepEqual(BATCH_EXECUTION_STAGES, ['DISCOVER', 'MATCH', 'LINK', 'VERIFY', 'SYNC', 'REPORT']);
+
+  // 2. Processing progress (44/44 = 100%) strictly separated from verification rate (0/30 = 0%)
+  const metrics = computeBatchExecutionMetrics({
+    totalCount: 44,
+    processedCount: 44,
+    verifiedCount: 0,
+    unverifiedLinkedCount: 18,
+    readyCount: 0,
+    checkpointCount: 12,
+    failedCount: 0,
+    notRequiredCount: 14,
+    elapsedMs: 1250,
+  });
+  assert.equal(metrics.processingProgressPct, 100);
+  assert.equal(metrics.eligibleCount, 30);
+  assert.equal(metrics.verificationRatePct, 0);
+
+  // 3. 7-dimension honesty: homepage HTTP 200 stays PARTIAL; env/deps stay DETECTED/CONFIGURED; non_software is NOT_APPLICABLE
+  const seed = createSeedStore();
+  const tim003 = seed.projects.find((p) => p.code === 'TIM003');
+  tim003.resources = {
+    github: { repoFullName: 'taminhnghia/VinaOffice', branch: 'main', status: 'verified', verifiedAt: '2026-12-29T00:00:00.000Z', source: 'github_api', ciStatus: 'success' },
+    vercel: { projectName: 'vinaoffice', productionUrl: 'https://vinaoffice.vercel.app', domain: 'vinaoffice.vercel.app', status: 'verified', verifiedAt: '2026-12-29T00:00:00.000Z', source: 'vercel_api', lastDeploymentStatus: 'ready' },
+    supabase: { projectRef: 'demo-ref', status: 'linked_unverified', verifiedAt: null, source: 'repo_discovery', databaseProvider: 'supabase' },
+    gemini: { provider: 'gemini', model: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+    runtimeHealth: { status: 'healthy', httpStatus: 200, url: 'https://vinaoffice.vercel.app', checkedAt: '2026-12-29T00:00:00.000Z' },
+    updatedAt: '2026-12-29T00:00:00.000Z',
+    updatedBy: 'owner',
+  };
+  const matrix = computeProjectVerificationMatrix(tim003);
+  assert.equal(matrix.runtime.status, 'PARTIAL', 'Homepage HTTP 200 alone must stay PARTIAL, never full backend VERIFIED');
+  assert.equal(matrix.database.status, 'UNKNOWN', 'Unscanned database must stay UNKNOWN');
+  tim003.resources.database = { provider: 'supabase_postgres', status: 'CONFIGURED', supabaseProjectRef: 'demo-ref', source: 'repo_discovery' };
+  const matrixWithDb = computeProjectVerificationMatrix(tim003);
+  assert.ok(['DETECTED', 'CONFIGURED'].includes(matrixWithDb.database.status), 'Linked/detected DB must not be VERIFIED without live ping');
+  assert.ok(matrix.runtime.unverifiedReason && matrix.runtime.nextAction);
+  assert.ok(matrix.repository.source && matrix.repository.evidence && matrix.repository.checkedAt !== undefined);
+
+  const nonSwProject = seed.projects.find((p) => p.resources?.registryClass === 'non_software');
+  if (nonSwProject) {
+    const nsMatrix = computeProjectVerificationMatrix(nonSwProject);
+    assert.equal(nsMatrix.repository.status, 'NOT_APPLICABLE');
+    assert.equal(nsMatrix.deployment.status, 'NOT_APPLICABLE');
+    assert.equal(nsMatrix.database.status, 'NOT_APPLICABLE');
+  }
+
+  // 4. TIM016 & TIM018 remain isolated pro_preserved
+  const tim016 = seed.projects.find((p) => p.code === 'TIM016');
+  const tim018 = seed.projects.find((p) => p.code === 'TIM018');
+  ensureProjectResourceDefaults(seed);
+  assert.equal(tim016.resources.platformPreference, 'pro_preserved');
+  assert.equal(tim018.resources.platformPreference, 'pro_preserved');
+
+  // 5. fetchWithRetryBackoff: retries 429 & 503, NEVER retries 401/403/404
+  let calls429 = 0;
+  const okAfter429 = await fetchWithRetryBackoff(
+    async () => {
+      calls429 += 1;
+      if (calls429 === 1) return new Response('rate limit', { status: 429, headers: { 'retry-after': '0' } });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+    'https://api.example.test/retry',
+    {},
+    { maxRetries: 2, baseDelayMs: 10 }
+  );
+  assert.equal(okAfter429.status, 200);
+  assert.equal(calls429, 2);
+
+  for (const noRetryStatus of [401, 403, 404]) {
+    let calls = 0;
+    const res = await fetchWithRetryBackoff(
+      async () => {
+        calls += 1;
+        return new Response('err', { status: noRetryStatus });
+      },
+      'https://api.example.test/no-retry',
+      {},
+      { maxRetries: 2, baseDelayMs: 10 }
+    );
+    assert.equal(res.status, noRetryStatus);
+    assert.equal(calls, 1, `HTTP ${noRetryStatus} must never be retried`);
+  }
+
+  // 6. TIM003 commit-SHA CI filter (mock fetch verifies head_sha query param)
+  const seenUrls = [];
+  const ciDisc = await discoverProjectFromRepository({
+    project: tim003,
+    repoFullName: 'taminhnghia/VinaOffice',
+    branch: 'main',
+    githubToken: 'ghp_mock_token_123456',
+    forceFreshCi: true,
+    fetcher: async (url) => {
+      const u = String(url);
+      seenUrls.push(u);
+      if (u.endsWith('/repos/taminhnghia/VinaOffice')) {
+        return new Response(JSON.stringify({ id: 99, full_name: 'taminhnghia/VinaOffice', default_branch: 'main', private: false }), { status: 200 });
+      }
+      if (u.includes('/commits/main')) {
+        return new Response(JSON.stringify({ sha: 'abcdef1234567890' }), { status: 200 });
+      }
+      if (u.includes('/actions/runs')) {
+        return new Response(JSON.stringify({ workflow_runs: [{ status: 'completed', conclusion: 'success', head_sha: 'abcdef1234567890' }] }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+  assert.ok(seenUrls.some((u) => u.includes('head_sha=abcdef1234567890')), 'TIM003 CI must filter workflow runs by latest commit head_sha');
+  assert.equal(ciDisc.ciStatus, 'success');
+  assert.ok(!JSON.stringify(ciDisc).includes('ghp_mock_token_123456'));
+
+  // 7. TIM011 (NEXA) honest resolver stays UNKNOWN with checkpoint when no matching repo/vercel exists
+  const nexaRes = resolveCandidateFromInventory({
+    projectCode: 'TIM011',
+    projectName: 'NEXA',
+    repositories: [{ id: 'r1', fullName: 'taminhnghia/unrelated-app' }],
+    vercelInventory: [],
+  });
+  assert.equal(nexaRes.status, 'UNKNOWN');
+  assert.ok(nexaRes.checkpointInstruction);
+
+  // 8. Ecosystem contract payload validator
+  const validPayload = validateEcosystemContractPayload({
+    projectCode: 'TIM009',
+    eventType: 'health.ping',
+    contractVersion: '1.0.0',
+  });
+  assert.equal(validPayload.ok, true);
+  const badPayload = validateEcosystemContractPayload({
+    projectCode: 'INVALID',
+    eventType: '',
+    contractVersion: 'bad',
+  });
+  assert.equal(badPayload.ok, false);
+  assert.ok(badPayload.errors.length >= 2);
+});
+
+test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints do not block, TIM011 resolve, retry-failed & ecosystem contracts', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v353-'));
+  const prevAppMode = process.env.APP_MODE;
+  process.env.APP_MODE = 'experience_demo';
+  try {
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    const tim011 = seed.projects.find((p) => p.code === 'TIM011');
+    const activeIds = seed.projects.slice(0, 5).map((p) => p.id);
+    // Inject a fresh active job to verify HTTP 409 duplicate protection
+    const activeJobId = 'job-active-lock-test';
+    seed.automationJobs = [
+      {
+        id: activeJobId,
+        type: 'batch_setup',
+        status: 'running',
+        stage: 'VERIFY',
+        progressPct: 25,
+        totalCount: 5,
+        processedCount: 1,
+        verifiedCount: 0,
+        readyCount: 0,
+        checkpointCount: 0,
+        failedCount: 0,
+        summary: 'Running lock test',
+        dryRun: false,
+        steps: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        lastHeartbeatAt: new Date().toISOString(),
+      },
+    ];
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+
+      // 1. Duplicate active batch job returns HTTP 409
+      const dupRes = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectIds: activeIds, mode: 'auto_complete', dryRun: false }),
+      });
+      assert.equal(dupRes.status, 409);
+      const dupJson = await dupRes.json();
+      assert.equal(dupJson.activeJobId, activeJobId);
+
+      // 2. Dry-run stays 100% read-only even while another job is running
+      const dryRes = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectIds: activeIds, mode: 'preview', dryRun: true }),
+      });
+      assert.equal(dryRes.status, 200);
+      const dryJson = await dryRes.json();
+      assert.equal(dryJson.dryRun, true);
+      assert.equal(dryJson.schemaVersion, '3.5.3');
+
+      // 3. Cancel active job then run batch -> returns 6-stage results & separated metrics
+      const cancelRes = await fetch(`${baseUrl}/api/jobs/${activeJobId}/cancel`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      });
+      assert.equal(cancelRes.status, 200);
+
+      const batchRes = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectIds: seed.projects.map((p) => p.id), mode: 'link_safe', dryRun: false }),
+      });
+      assert.equal(batchRes.status, 201);
+      const batchJson = await batchRes.json();
+      assert.equal(batchJson.schemaVersion, '3.5.3');
+      assert.equal(batchJson.executionMetrics.processingProgressPct, 100);
+      assert.equal(batchJson.stageResults.length, 6);
+      assert.equal(batchJson.job.progressPct, 100);
+
+      // 4. Retry-failed endpoint works cleanly without deadlock
+      const retryRes = await fetch(`${baseUrl}/api/jobs/${batchJson.job.id}/retry-failed`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      });
+      assert.equal(retryRes.status, 200);
+
+      // 5. TIM011 resolve-candidate returns honest UNKNOWN and deduplicates checkpoint
+      const r1 = await fetch(`${baseUrl}/api/projects/${tim011.id}/resolve-candidate`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ createCheckpoint: true }),
+      });
+      assert.equal(r1.status, 200);
+      const r1Json = await r1.json();
+      assert.equal(r1Json.status, 'UNKNOWN');
+      assert.ok(r1Json.checkpointId);
+
+      // 6. Ecosystem Priority Contracts (5 apps, autoCrossProjectAccess: false) + validator
+      const ecRes = await fetch(`${baseUrl}/api/ecosystem/contracts`, { headers: ownerHeaders });
+      assert.equal(ecRes.status, 200);
+      const ecJson = await ecRes.json();
+      assert.equal(ecJson.schemaVersion, '3.5.3');
+      assert.equal(ecJson.total, 5);
+      assert.equal(ecJson.autoCrossProjectAccess, false);
+
+      const valOk = await fetch(`${baseUrl}/api/ecosystem/contracts/validate`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          projectCode: 'TIM024',
+          eventType: 'connect.health.check',
+          contractVersion: '1.0.0',
+        }),
+      });
+      assert.equal(valOk.status, 200);
+
+      const valBad = await fetch(`${baseUrl}/api/ecosystem/contracts/validate`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectCode: '', eventType: '', contractVersion: 'invalid' }),
+      });
+      assert.equal(valBad.status, 400);
     });
   } finally {
     if (prevAppMode === undefined) delete process.env.APP_MODE;
