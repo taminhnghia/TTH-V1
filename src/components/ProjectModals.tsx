@@ -758,7 +758,67 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                   Gợi ý vòng đời: <strong>{LIFECYCLE_LABELS[resCfg.suggestedLifecycle]?.[lang] || resCfg.suggestedLifecycle}</strong>
                 </span>
               )}
+              {resCfg?.registryClass && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  Phân loại: {resCfg.registryClass === 'active'
+                    ? 'Đang hoạt động'
+                    : resCfg.registryClass === 'consolidated'
+                    ? 'Hợp nhất (Pro bảo toàn)'
+                    : resCfg.registryClass === 'historical'
+                    ? 'Lịch sử'
+                    : resCfg.registryClass === 'no_source'
+                    ? 'Chưa có mã nguồn'
+                    : 'Phi phần mềm'}
+                </span>
+              )}
+              {resCfg?.platformPreference === 'unified' && (
+                <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-medium">
+                  Ưu tiên nền tảng Unified
+                </span>
+              )}
+              {resCfg?.platformPreference === 'pro_preserved' && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
+                  Hồ sơ Pro được bảo toàn
+                </span>
+              )}
+              {resCfg?.payments?.provider === 'payos' && (
+                <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 font-medium">
+                  PayOS phát hiện trong mã nguồn (chỉ đọc · chưa bật thanh toán thật)
+                </span>
+              )}
             </div>
+            {resCfg?.verificationMatrix && (
+              <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/70">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-mono">
+                  <span className="font-sans font-semibold text-slate-700 dark:text-slate-200 mr-1">
+                    Xác minh tách biệt ({resCfg.verificationMatrix.verifiedDimensionCount}/7):
+                  </span>
+                  {([
+                    ['Repo', resCfg.verificationMatrix.repository],
+                    ['Deploy', resCfg.verificationMatrix.deployment],
+                    ['Runtime', resCfg.verificationMatrix.runtime],
+                    ['DB', resCfg.verificationMatrix.database],
+                    ['Auth', resCfg.verificationMatrix.authentication],
+                    ['CI', resCfg.verificationMatrix.ci],
+                    ['Thương mại', resCfg.verificationMatrix.commercialReadiness],
+                  ] as const).map(([label, dim]) => {
+                    const cls =
+                      dim.status === 'VERIFIED'
+                        ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
+                        : dim.status === 'FAILED'
+                        ? 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40'
+                        : dim.status === 'PARTIAL' || dim.status === 'DETECTED' || dim.status === 'CONFIGURED'
+                        ? 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40'
+                        : 'text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/70';
+                    return (
+                      <span key={label} title={dim.note} className={`px-1.5 py-0.5 rounded ${cls}`}>
+                        {label}: {dim.status}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -1148,7 +1208,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                   <input
                     value={editVersion}
                     onChange={(e) => setEditVersion(e.target.value)}
-                    placeholder="3.5.0"
+                    placeholder="3.5.1"
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
                   />
                 </label>

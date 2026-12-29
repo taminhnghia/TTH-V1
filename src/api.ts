@@ -648,3 +648,51 @@ export function resumeAutomationJob(jobId: string): Promise<{
     method: 'POST',
   });
 }
+
+export function fetchCanonicalRegistry(): Promise<{
+  schemaVersion: string;
+  total: number;
+  preservedVerifiedCodes: string[];
+  classCounts: Record<string, number>;
+  candidateCount: number;
+  items: Array<
+    import('./types.ts').CanonicalProjectEntry & {
+      projectId: string | null;
+      lifecycleStatus: string | null;
+      version: string | null;
+      currentRepo: string;
+      githubStatus: string;
+      vercelProjectName: string;
+      vercelStatus: string;
+      databaseProvider: string;
+      paymentProvider: string;
+      verificationMatrix: import('./types.ts').ProjectVerificationMatrix | null;
+    }
+  >;
+  generatedAt: string;
+}> {
+  return apiRequest('/api/portfolio/canonical-registry');
+}
+
+export function fetchMappingChangeLog(projectId?: string): Promise<{
+  schemaVersion: string;
+  total: number;
+  entries: import('./types.ts').MappingChangeLogEntry[];
+}> {
+  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  return apiRequest(`/api/mapping/changelog${qs}`);
+}
+
+export function rollbackMappingChange(logId: string): Promise<{
+  ok: boolean;
+  persisted: boolean;
+  externalResourcesUntouched: boolean;
+  project: Project;
+  rollbackEntry: import('./types.ts').MappingChangeLogEntry;
+  originalEntry: import('./types.ts').MappingChangeLogEntry;
+}> {
+  return apiRequest(`/api/mapping/changelog/${encodeURIComponent(logId)}/rollback`, {
+    method: 'POST',
+  });
+}
+

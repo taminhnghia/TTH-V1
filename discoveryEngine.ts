@@ -6,6 +6,7 @@ import type {
   DatabaseResourceStatus,
   GlobalInventoryReport,
   HubStore,
+  PaymentProviderDetection,
   Project,
   ProjectAiMode,
   ProjectDatabaseResource,
@@ -863,6 +864,98 @@ export function detectAiProvidersFromEvidence(params: {
   return out;
 }
 
+// --- V3.5.1: PayOS Detection (read-only metadata & env key names only — NEVER activates real payments!) ---
+
+const PAYOS_ENV_KEYS = ['PAYOS_CLIENT_ID', 'PAYOS_API_KEY', 'PAYOS_CHECKSUM_KEY', 'PAYOS_WEBHOOK_URL'] as const;
+
+export function detectPaymentProvidersFromEvidence(params: {
+  deps?: Record<string, unknown> | string[] | null;
+  envKeyNames?: string[];
+}): PaymentProviderDetection[] {
+  const keys = Array.isArray(params.deps)
+    ? params.deps.map((k) => String(k).toLowerCase())
+    : params.deps && typeof params.deps === 'object'
+    ? Object.keys(params.deps).map((k) => k.toLowerCase())
+    : [];
+  const envKeys = (params.envKeyNames || []).map((k) => k.toUpperCase());
+
+  const hasPayosDep = keys.some((k) => k === '@payos/node' || k === 'payos' || k.startsWith('@payos/'));
+  const matchedEnvKeys = envKeys.filter((k) => PAYOS_ENV_KEYS.some((pk) => k === pk || k.includes('PAYOS_')));
+
+  if (hasPayosDep || matchedEnvKeys.length > 0) {
+    const detectedFrom = [
+      hasPayosDep ? 'dependencies (@payos/node / payos)' : null,
+      matchedEnvKeys.length > 0 ? `.env.example keys (${matchedEnvKeys.join(', ')})` : null,
+    ].filter(Boolean) as string[];
+    return [
+      {
+        provider: 'payos',
+        status: 'DETECTED_IN_SOURCE',
+        detectedFrom,
+        envKeysFound: matchedEnvKeys,
+        livePaymentsEnabled: false,
+        note: `Phát hiện PayOS từ ${detectedFrom.join(' + ')}. Chỉ ghi nhận tên biến/dependency — KHÔNG đọc giá trị secret, KHÔNG kích hoạt thanh toán thật.`,
+      },
+    ];
+  }
+
+  return [
+    {
+      provider: 'none',
+      status: 'NOT_REQUIRED',
+      detectedFrom: [],
+      envKeysFound: [],
+      livePaymentsEnabled: false,
+      note: 'Chưa phát hiện cấu hình PayOS trong dependencies hoặc .env.example.',
+    },
+  ];
+}
+
+// --- V3.5.1: Vercel HTTP 404 Root-Cause & Remediation Diagnosis ---
+
+export function diagnoseVercelHttp404(params: {
+  projectName?: string | null;
+  projectId?: string | null;
+  teamId?: string | null;
+  teamSlug?: string | null;
+  configuredTeamId?: string | null;
+  configuredTeamSlug?: string | null;
+}): { code: 'MISSING_TEAM_SCOPE' | 'TEAM_MISMATCH' | 'WRONG_IDENTIFIER' | 'UNKNOWN_404'; message: string; remediation: string } {
+  const target = params.projectId || params.projectName || '(không rõ)';
+  const hasProjectTeam = Boolean(params.teamId?.trim() || params.teamSlug?.trim());
+  const hasEnvTeam = Boolean(params.configuredTeamId?.trim() || params.configuredTeamSlug?.trim());
+
+  if (!hasProjectTeam && !hasEnvTeam) {
+    return {
+      code: 'MISSING_TEAM_SCOPE',
+      message: `Vercel trả HTTP 404 cho "${target}" do thiếu Team ID / Team Slug khi truy vấn API.`,
+      remediation: 'Bổ sung VERCEL_TEAM_ID hoặc VERCEL_TEAM_SLUG (hoặc chọn đúng team trong Project 360) rồi xác minh lại.',
+    };
+  }
+
+  if (params.teamId && params.configuredTeamId && params.teamId.trim() !== params.configuredTeamId.trim()) {
+    return {
+      code: 'TEAM_MISMATCH',
+      message: `Vercel trả HTTP 404 cho "${target}": Team ID của dự án (${params.teamId}) khác VERCEL_TEAM_ID cấu hình (${params.configuredTeamId}).`,
+      remediation: 'Truy vấn đúng teamId gắn trên dự án (hoặc mở rộng quyền VERCEL_TOKEN cho cả hai team).',
+    };
+  }
+
+  if (params.projectName && /\s|[A-Z]/.test(params.projectName)) {
+    return {
+      code: 'WRONG_IDENTIFIER',
+      message: `Vercel trả HTTP 404 cho "${target}": tên project chứa chữ hoa hoặc khoảng trắng (Vercel API yêu cầu slug chữ thường hoặc prj_...).`,
+      remediation: 'Dùng Vercel Project ID (prj_...) hoặc slug chữ thường chính xác lấy từ Universal Discovery.',
+    };
+  }
+
+  return {
+    code: 'WRONG_IDENTIFIER',
+    message: `Vercel trả HTTP 404 cho "${target}" trong phạm vi ${params.teamId || params.teamSlug || params.configuredTeamId || params.configuredTeamSlug || 'personal'}. Có thể sai tên/Project ID hoặc dự án nằm ở team khác.`,
+    remediation: 'Chạy Universal Vercel Discovery để lấy đúng Project ID, Team ID và liên kết lại trước khi xác minh.',
+  };
+}
+
 // --- TH77: Repository-First Auto Discovery ---
 
 export function extractEnvKeyNamesFromExample(rawContent: string): string[] {
@@ -914,7 +1007,7 @@ export async function discoverProjectFromRepository(params: {
   // Live GitHub discovery (reads metadata, repoId, default_branch, CI status, package.json, config filenames, .env.example names only!)
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.5.0',
+    'User-Agent': 'TIM-TECH-HUB/3.5.1',
     ...(params.githubToken?.trim() ? { Authorization: `Bearer ${params.githubToken.trim()}` } : {}),
   };
 
@@ -1058,6 +1151,20 @@ export async function discoverProjectFromRepository(params: {
           evidence: 'Chưa quét được dependencies AI từ repository.',
         }];
 
+  const paymentProviders =
+    Object.keys(deps).length > 0 || envKeyNames.length > 0
+      ? detectPaymentProvidersFromEvidence({ deps, envKeyNames })
+      : project.resources?.payments
+      ? [project.resources.payments]
+      : [{
+          provider: 'unknown' as const,
+          status: 'UNKNOWN' as const,
+          detectedFrom: [],
+          envKeysFound: [],
+          livePaymentsEnabled: false as const,
+          note: 'Chưa đọc được package.json / .env.example để phát hiện PayOS.',
+        }];
+
   const vercelInventory = params.vercelInventory || [];
   const vercelMatch =
     vercelInventory.length > 0
@@ -1124,6 +1231,7 @@ export async function discoverProjectFromRepository(params: {
     detectedStack: stackCheck.stack,
     databaseProviders: dbProviders,
     aiProviders,
+    paymentProviders,
     envKeyNames,
     configFilesDetected,
     vercelMatch,

@@ -255,15 +255,107 @@ export interface ProjectRuntimeHealth {
   note?: string | null;
 }
 
+export type ProjectRegistryClass =
+  | 'active'
+  | 'consolidated'
+  | 'historical'
+  | 'no_source'
+  | 'non_software';
+
+export type PlatformPreference = 'unified' | 'pro_preserved' | 'standard';
+
+export interface CanonicalProjectEntry {
+  code: string;
+  name: string;
+  registryClass: ProjectRegistryClass;
+  platformPreference: PlatformPreference;
+  preservedVerified: boolean;
+  candidateRepo: string | null;
+  domainHint?: string | null;
+  consolidatedInto?: string | null;
+  note: string;
+}
+
+export type VerificationDimensionStatus =
+  | 'VERIFIED'
+  | 'PARTIAL'
+  | 'DETECTED'
+  | 'CONFIGURED'
+  | 'PENDING'
+  | 'FAILED'
+  | 'NOT_REQUIRED'
+  | 'UNKNOWN';
+
+export interface VerificationDimensionDetail {
+  status: VerificationDimensionStatus;
+  note: string;
+  verifiedAt?: string | null;
+}
+
+export interface ProjectVerificationMatrix {
+  repository: VerificationDimensionDetail;
+  deployment: VerificationDimensionDetail;
+  runtime: VerificationDimensionDetail;
+  database: VerificationDimensionDetail;
+  authentication: VerificationDimensionDetail;
+  ci: VerificationDimensionDetail;
+  commercialReadiness: VerificationDimensionDetail;
+  overallHonestSummary: string;
+  verifiedDimensionCount: number;
+  totalDimensions: 7;
+  evaluatedAt: string;
+}
+
+export interface PaymentProviderDetection {
+  provider: 'payos' | 'none' | 'unknown';
+  status: 'DETECTED_IN_SOURCE' | 'CONFIGURED' | 'NOT_REQUIRED' | 'UNKNOWN';
+  detectedFrom: string[];
+  envKeysFound: string[];
+  livePaymentsEnabled: false;
+  note: string;
+}
+
+export interface MappingResourceSnapshot {
+  repository: string;
+  branch: string;
+  vercelProjectName: string;
+  vercelProjectId: string | null;
+  vercelTeamId: string | null;
+  productionUrl: string;
+  domain: string;
+  githubStatus: ProjectResourceLinkState;
+  vercelStatus: ProjectResourceLinkState;
+}
+
+export interface MappingChangeLogEntry {
+  id: string;
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  action: 'batch_apply' | 'discover_apply' | 'manual_link' | 'rollback';
+  actor: string;
+  reason: string;
+  before: MappingResourceSnapshot;
+  after: MappingResourceSnapshot;
+  at: string;
+  rolledBackAt?: string | null;
+  rolledBackBy?: string | null;
+  rollbackOfId?: string | null;
+}
+
 export interface ProjectResourceConfig {
   github: ProjectGithubResource;
   vercel: ProjectVercelResource;
   supabase: ProjectSupabaseResource;
   gemini: ProjectGeminiResource;
   database?: ProjectDatabaseResource;
+  payments?: PaymentProviderDetection;
   aiMode?: ProjectAiMode;
   versionStatus?: ProjectVersionStatus;
   runtimeHealth?: ProjectRuntimeHealth;
+  verificationMatrix?: ProjectVerificationMatrix;
+  registryClass?: ProjectRegistryClass;
+  platformPreference?: PlatformPreference;
   suggestedLifecycle?: LifecycleStatus | null;
   updatedAt: string;
   updatedBy: string;
@@ -1270,6 +1362,8 @@ export interface HubStore {
   automationCheckpoints?: AutomationCheckpoint[];
   verificationEvidence?: VerificationEvidenceRecord[];
   connectEvents?: ConnectEventRecord[];
+  // V3.5.1 Mapping Change Log & Undo/Rollback
+  mappingChangeLog?: MappingChangeLogEntry[];
 }
 
 export interface PersistedAdapterVerification {
@@ -1679,6 +1773,7 @@ export interface RepositoryDiscoveryReport {
     mode: ProjectAiMode;
     evidence: string;
   }>;
+  paymentProviders?: PaymentProviderDetection[];
   envKeyNames: string[];
   configFilesDetected: string[];
   vercelMatch: {
@@ -1736,6 +1831,16 @@ export interface BatchResolutionItem {
   evidenceNote: string;
   missingRequired: string[];
   proposedChanges: string[];
+  // V3.5.1 Canonical Registry & 7-Dimension Verification
+  registryClass?: ProjectRegistryClass;
+  platformPreference?: PlatformPreference;
+  preservedVerified?: boolean;
+  candidateRepo?: string | null;
+  candidateNote?: string | null;
+  paymentProvider?: PaymentProviderDetection['provider'];
+  paymentStatus?: PaymentProviderDetection['status'];
+  verificationMatrix?: ProjectVerificationMatrix;
+  incompleteReason?: string | null;
 }
 
 export interface ServiceAccessCheckItem {

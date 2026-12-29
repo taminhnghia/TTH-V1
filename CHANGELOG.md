@@ -1,5 +1,18 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.5.1 (2026-12-29) — Smart Auto Mapping & Bulk Resolution
+
+### Added & Fixed
+- **Canonical Project Registry (`resourceEngine.ts`, `src/types.ts`, `server.ts`)**: Classified all 44 projects (`TIM001–TIM044`) into `active` (20), `consolidated` (2), `historical` (5), `no_source` (8), and `non_software` (9), exposed via `GET /api/portfolio/canonical-registry`.
+- **Preserved 5 Verified Links & 12 Priority Candidates (`resourceEngine.ts`, `server.ts`)**: Explicitly protected `TIM001`, `TIM003`, `TIM005`, `TIM006`, `TIM009` from batch/auto-mapping overwrite; registered 12 priority GitHub candidates (`TIM004`, `TIM010`, `TIM012`, `TIM015`, `TIM017`, `TIM019`, `TIM020`, `TIM021`, `TIM022`, `TIM023`, `TIM024`, `TIM025`) strictly as unverified candidates (alias scores capped below auto-link threshold).
+- **Unified Platform Preference (`TIM015`/`TIM017`)**: Prioritized Unified platforms for `NESTRA` (`TIM015`) and `NTRIP` (`TIM017`) while preserving Pro profiles (`TIM016`, `TIM018`) without deleting legacy records.
+- **PayOS Read-Only Detection & 7-Dimension Verification Matrix (`discoveryEngine.ts`, `resourceEngine.ts`)**:
+  - Added `detectPaymentProvidersFromEvidence()` reading `@payos/node`, `payos`, and `PAYOS_*` env key names only (`livePaymentsEnabled: false`, zero secret values exposed).
+  - Added `computeProjectVerificationMatrix()` separating `repository`, `deployment`, `runtime`, `database`, `authentication`, `ci`, and `commercialReadiness` so matching GitHub + Vercel alone never marks an entire project `VERIFIED`.
+- **Vercel HTTP 404 Vietnamese Diagnosis (`discoveryEngine.ts`, `server.ts`)**: Added `diagnoseVercelHttp404()` reporting explicit cause (`MISSING_TEAM_SCOPE`, `TEAM_MISMATCH`, `WRONG_IDENTIFIER`) and remediation steps.
+- **Mapping Change Log & Undo/Rollback (`resourceEngine.ts`, `server.ts`, `src/api.ts`)**: Added `mappingChangeLog` snapshots (`before`/`after`), `GET /api/mapping/changelog`, and RBAC-guarded `POST /api/mapping/changelog/:id/rollback` (never deletes external resources). Added `/mapping/changelog/` to `isExternalNonStoreMutation` to prevent `mutationMutex` re-entrant deadlock.
+- **Batch Setup & Project 360 Vietnamese UI (`src/components/SetupWizardView.tsx`, `src/components/ProjectModals.tsx`)**: Added Canonical Registry summary bar, filter chips (**Ứng viên ưu tiên**, **Bảo toàn**), full 44-project JSON export, **Nhật ký thay đổi & Hoàn tác liên kết** panel, Unified/Pro & PayOS badges, and compact 7-dimension verification grid in Project 360.
+
 ## V3.5.0 (2026-12-29) — Intelligent Auto Connect & Project Sync
 
 ### Added & Fixed

@@ -508,7 +508,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.5.0');
+    assert.equal(live.version, '3.5.1');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1011,7 +1011,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.5.0');
+      assert.equal(statusJson.schemaVersion, '3.5.1');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1574,7 +1574,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.5.0');
+  assert.equal(ev.sourceVersion, '3.5.1');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1673,7 +1673,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.5.0');
+  assert.equal(tim001.resources.github.sourceVersion, '3.5.1');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1787,7 +1787,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.5.0');
+      assert.equal(gwHealth.hubVersion, '3.5.1');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2531,5 +2531,271 @@ test('V3.5.0 Integration: TIM006 BIZBOX discovery sync, One-Click auto-match, Ba
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// --- V3.5.1: SMART AUTO MAPPING, CANONICAL REGISTRY & ROLLBACK ---
+
+test('V3.5.1 Unit: Canonical Registry TIM001-TIM044, 12 priority candidates, Unified/Pro preservation, PayOS read-only detection, 7-dimension matrix & Vercel 404 diagnosis', async () => {
+  const {
+    CANONICAL_PROJECT_REGISTRY,
+    PRESERVED_VERIFIED_PROJECT_CODES,
+    applyMappingRollback,
+    computeProjectVerificationMatrix,
+    computeSmartAutoMappings,
+    getCanonicalRegistryEntry,
+    recordMappingChangeLog,
+    snapshotMappingResources,
+  } = await import('../resourceEngine.ts');
+  const { detectPaymentProvidersFromEvidence, diagnoseVercelHttp404 } = await import('../discoveryEngine.ts');
+
+  // 1. Registry covers exact TIM001-TIM044 (44 entries) across all 5 classes
+  assert.equal(CANONICAL_PROJECT_REGISTRY.length, 44);
+  const codes = new Set(CANONICAL_PROJECT_REGISTRY.map((e) => e.code));
+  for (let i = 1; i <= 44; i++) {
+    const expected = `TIM${String(i).padStart(3, '0')}`;
+    assert.ok(codes.has(expected), `Missing canonical entry ${expected}`);
+  }
+  const classes = new Set(CANONICAL_PROJECT_REGISTRY.map((e) => e.registryClass));
+  for (const cls of ['active', 'consolidated', 'historical', 'no_source', 'non_software']) {
+    assert.ok(classes.has(cls), `Missing registryClass ${cls}`);
+  }
+
+  // 2. Preserved 5 verified codes
+  assert.deepEqual([...PRESERVED_VERIFIED_PROJECT_CODES], ['TIM001', 'TIM003', 'TIM005', 'TIM006', 'TIM009']);
+  for (const code of PRESERVED_VERIFIED_PROJECT_CODES) {
+    assert.equal(getCanonicalRegistryEntry(code)?.preservedVerified, true);
+  }
+
+  // 3. All 12 priority candidate repos present strictly as candidates (NEVER assumed verified)
+  const expectedCandidates = {
+    TIM004: 'taminhnghia/NEXO-VinaOffice-Suite',
+    TIM010: 'taminhnghia/BAKERA',
+    TIM012: 'taminhnghia/VietSource',
+    TIM015: 'taminhnghia/NESTRA',
+    TIM017: 'taminhnghia/NTrip',
+    TIM019: 'taminhnghia/Malay-House',
+    TIM020: 'taminhnghia/VIVORA',
+    TIM021: 'taminhnghia/DENHUB',
+    TIM022: 'taminhnghia/thongtinhochanh',
+    TIM023: 'taminhnghia/ViecAI',
+    TIM024: 'taminhnghia/SOCIVI',
+    TIM025: 'taminhnghia/Tin-Moi-24h',
+  };
+  for (const [code, repo] of Object.entries(expectedCandidates)) {
+    const entry = getCanonicalRegistryEntry(code);
+    assert.ok(entry, `Missing entry ${code}`);
+    assert.equal(entry.candidateRepo, repo);
+    assert.equal(entry.preservedVerified, false, `Candidate ${code} must NOT be marked verified by default`);
+  }
+
+  // 4. Unified platform preference for NESTRA/NTRIP while preserving Pro profiles TIM016/TIM018
+  assert.equal(getCanonicalRegistryEntry('TIM015')?.platformPreference, 'unified');
+  assert.equal(getCanonicalRegistryEntry('TIM017')?.platformPreference, 'unified');
+  assert.equal(getCanonicalRegistryEntry('TIM016')?.platformPreference, 'pro_preserved');
+  assert.equal(getCanonicalRegistryEntry('TIM016')?.consolidatedInto, 'TIM015');
+  assert.equal(getCanonicalRegistryEntry('TIM018')?.platformPreference, 'pro_preserved');
+  assert.equal(getCanonicalRegistryEntry('TIM018')?.consolidatedInto, 'TIM017');
+
+  // 5. Smart Auto Mapping keeps candidate repos as suggestions (<90 score) and never overwrites verified links
+  const seed = createSeedStore();
+  const tim003 = seed.projects.find((p) => p.code === 'TIM003');
+  tim003.resources = {
+    ...tim003.resources,
+    github: {
+      repoFullName: 'taminhnghia/VinaOffice',
+      branch: 'main',
+      status: 'verified',
+      verifiedAt: '2026-12-29T00:00:00.000Z',
+      source: 'github_api',
+    },
+    vercel: { projectName: 'vinaoffice', productionUrl: 'https://vinaoffice.vercel.app', domain: 'vinaoffice.vercel.app', status: 'verified', verifiedAt: '2026-12-29T00:00:00.000Z', source: 'vercel_api', lastDeploymentStatus: 'ready' },
+    supabase: { projectRef: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+    gemini: { provider: 'none', model: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+    updatedAt: '2026-12-29T00:00:00.000Z',
+    updatedBy: 'test',
+  };
+  seed.repositories.push({
+    id: 'repo-cand-bakera',
+    githubRepoId: 555010,
+    owner: 'taminhnghia',
+    name: 'BAKERA',
+    fullName: 'taminhnghia/BAKERA',
+    defaultBranch: 'main',
+    url: 'https://github.com/taminhnghia/BAKERA',
+    isPrivate: true,
+    language: 'TypeScript',
+    description: '',
+    readmeSnippet: '',
+    latestCommitSha: null,
+    buildStatus: 'unknown',
+    syncedAt: '2026-12-29T00:00:00.000Z',
+  });
+  const smart = computeSmartAutoMappings(seed);
+  const tim003Cand = smart.candidates.find((c) => c.projectCode === 'TIM003');
+  assert.equal(tim003Cand?.bucket, 'verified');
+  const tim010Cand = smart.candidates.find((c) => c.projectCode === 'TIM010');
+  assert.equal(tim010Cand?.bucket, 'suggested');
+  assert.ok(tim010Cand.options[0].confidence < 90, 'Candidate repo alias must not claim auto-link >=90 without metadata evidence');
+
+  // 6. PayOS read-only detection (key names only, zero secret values, livePaymentsEnabled === false)
+  const payDetected = detectPaymentProvidersFromEvidence({
+    deps: { '@payos/node': '^1.0.0' },
+    envKeyNames: ['PAYOS_CLIENT_ID', 'PAYOS_API_KEY', 'PAYOS_CHECKSUM_KEY'],
+  });
+  assert.equal(payDetected[0].provider, 'payos');
+  assert.equal(payDetected[0].status, 'DETECTED_IN_SOURCE');
+  assert.equal(payDetected[0].livePaymentsEnabled, false);
+  assert.deepEqual(payDetected[0].envKeysFound, ['PAYOS_CLIENT_ID', 'PAYOS_API_KEY', 'PAYOS_CHECKSUM_KEY']);
+
+  const payNone = detectPaymentProvidersFromEvidence({ deps: { react: '^19.0.0' }, envKeyNames: [] });
+  assert.equal(payNone[0].provider, 'none');
+  assert.equal(payNone[0].livePaymentsEnabled, false);
+
+  // 7. 7-dimension matrix NEVER claims overall 7/7 VERIFIED purely from GH+VC match
+  const mat = computeProjectVerificationMatrix(tim003);
+  assert.equal(mat.totalDimensions, 7);
+  assert.equal(mat.repository.status, 'VERIFIED');
+  assert.equal(mat.deployment.status, 'VERIFIED');
+  assert.ok(mat.verifiedDimensionCount < 7, 'GH+VC match alone must not verify all 7 dimensions');
+  assert.match(mat.overallHonestSummary, /không tự đánh dấu VERIFIED toàn dự án/i);
+
+  // 8. Vercel HTTP 404 Vietnamese diagnosis helper
+  const dMissing = diagnoseVercelHttp404({ projectName: 'nexoone-asia' });
+  assert.equal(dMissing.code, 'MISSING_TEAM_SCOPE');
+  assert.match(dMissing.message, /thiếu Team ID/i);
+  const dMismatch = diagnoseVercelHttp404({ projectName: 'tth-v1', teamId: 'team_A', configuredTeamId: 'team_B' });
+  assert.equal(dMismatch.code, 'TEAM_MISMATCH');
+  const dBadName = diagnoseVercelHttp404({ projectName: 'My Bad Name', teamId: 'team_A', configuredTeamId: 'team_A' });
+  assert.equal(dBadName.code, 'WRONG_IDENTIFIER');
+
+  // 9. Mapping change log & rollback unit test
+  const tim010 = seed.projects.find((p) => p.code === 'TIM010');
+  tim010.resources = {
+    github: { repoFullName: '', branch: 'main', status: 'unlinked', verifiedAt: null, source: 'manual' },
+    vercel: { projectName: '', productionUrl: '', domain: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+    supabase: { projectRef: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+    gemini: { provider: 'none', model: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+    updatedAt: '2026-12-29T00:00:00.000Z',
+    updatedBy: 'test',
+  };
+  const before = snapshotMappingResources(tim010);
+  tim010.resources.github.repoFullName = 'taminhnghia/BAKERA';
+  tim010.resources.github.status = 'linked_unverified';
+  const entry = recordMappingChangeLog(seed, {
+    projectId: tim010.id,
+    projectCode: tim010.code,
+    projectName: tim010.name,
+    action: 'batch_apply',
+    actor: 'owner',
+    reason: 'Test candidate link',
+    before,
+    after: snapshotMappingResources(tim010),
+  });
+  assert.ok(entry);
+  const rb = applyMappingRollback(seed, entry.id, 'owner');
+  assert.equal(rb.ok, true);
+  assert.equal(tim010.resources.github.repoFullName, '');
+  assert.equal(tim010.resources.github.status, 'unlinked');
+  assert.ok(entry.rolledBackAt);
+  const rbTwice = applyMappingRollback(seed, entry.id, 'owner');
+  assert.equal(rbTwice.ok, false);
+  assert.equal(rbTwice.status, 409);
+});
+
+test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 403, preserved 5 verified links & Batch Dry-run', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v351-'));
+  const prevAppMode = process.env.APP_MODE;
+  process.env.APP_MODE = 'experience_demo';
+  try {
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    const tim003 = seed.projects.find((p) => p.code === 'TIM003');
+    tim003.resources = {
+      github: { repoFullName: 'taminhnghia/VinaOffice', branch: 'main', status: 'verified', verifiedAt: '2026-12-29T00:00:00.000Z', source: 'github_api' },
+      vercel: { projectName: 'vinaoffice', productionUrl: 'https://vinaoffice.vercel.app', domain: 'vinaoffice.vercel.app', status: 'verified', verifiedAt: '2026-12-29T00:00:00.000Z', source: 'vercel_api', lastDeploymentStatus: 'ready' },
+      supabase: { projectRef: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+      gemini: { provider: 'none', model: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+      updatedAt: '2026-12-29T00:00:00.000Z',
+      updatedBy: 'owner',
+    };
+    const tim010 = seed.projects.find((p) => p.code === 'TIM010');
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+      const viewerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'viewer' };
+
+      // 1. Canonical Registry API returns exact 44 entries & schemaVersion 3.5.1
+      const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
+      assert.equal(regRes.status, 200);
+      const regJson = await regRes.json();
+      assert.equal(regJson.schemaVersion, '3.5.1');
+      assert.equal(regJson.total, 44);
+      assert.equal(regJson.preservedVerifiedCodes.length, 5);
+      assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
+      assert.equal(regJson.items.find((i) => i.code === 'TIM016').platformPreference, 'pro_preserved');
+
+      // 2. Batch analyze includes all 44 projects with V3.5.1 fields and preserves TIM003 verified link against override
+      const analyzeRes = await fetch(`${baseUrl}/api/batch/analyze`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          includeLiveInventory: false,
+          repoOverrides: { [tim003.id]: 'taminhnghia/WRONG-OVERRIDE-REPO' },
+        }),
+      });
+      assert.equal(analyzeRes.status, 200);
+      const analyzeJson = await analyzeRes.json();
+      assert.equal(analyzeJson.total, 44);
+      const row003 = analyzeJson.items.find((i) => i.projectCode === 'TIM003');
+      assert.equal(row003.preservedVerified, true);
+      assert.equal(row003.status, 'VERIFIED', 'Preserved verified link must NOT be replaced by batch override');
+      assert.equal(row003.verificationMatrix.totalDimensions, 7);
+      const row010 = analyzeJson.items.find((i) => i.projectCode === 'TIM010');
+      assert.equal(row010.candidateRepo, 'taminhnghia/BAKERA');
+      assert.equal(row010.preservedVerified, false);
+
+      // 3. Batch Apply on TIM010 records mapping change log; viewer cannot rollback (403); owner rolls back cleanly
+      const applyRes = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          projectIds: [tim010.id],
+          dryRun: false,
+          verifyLive: false,
+          mode: 'apply_safe',
+          repoOverrides: { [tim010.id]: 'taminhnghia/BAKERA' },
+        }),
+      });
+      assert.equal(applyRes.status, 201);
+
+      const logRes = await fetch(`${baseUrl}/api/mapping/changelog?projectId=${tim010.id}`, { headers: ownerHeaders });
+      assert.equal(logRes.status, 200);
+      const logJson = await logRes.json();
+      assert.ok(logJson.entries.length >= 1, 'Batch apply must record mapping change log entry');
+      const targetLog = logJson.entries[0];
+
+      const rbViewer = await fetch(`${baseUrl}/api/mapping/changelog/${targetLog.id}/rollback`, {
+        method: 'POST',
+        headers: viewerHeaders,
+      });
+      assert.equal(rbViewer.status, 403);
+
+      const rbOwner = await fetch(`${baseUrl}/api/mapping/changelog/${targetLog.id}/rollback`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      });
+      assert.equal(rbOwner.status, 200);
+      const rbJson = await rbOwner.json();
+      assert.equal(rbJson.ok, true);
+      assert.equal(rbJson.externalResourcesUntouched, true);
+      assert.equal(rbJson.project.resources.github.repoFullName, '');
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
