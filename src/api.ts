@@ -752,14 +752,17 @@ export function confirmBatchCandidates(payload: {
 
 export function reverseLookupVercelProject(
   projectId: string,
-  payload?: { vercelProjectNameOrId?: string; apply?: boolean }
+  payload?: { vercelProjectNameOrId?: string; apply?: boolean; dryRun?: boolean }
 ): Promise<{
   ok: boolean;
+  dryRun?: boolean;
   projectId: string;
   projectCode: string;
   query: string;
   found: boolean;
   applied: boolean;
+  cachedRepoAdded?: boolean;
+  discoveredCandidate?: import('./types.ts').DiscoveredRepoCandidate | null;
   vercelProject: import('./types.ts').UniversalVercelProjectEntry | null;
   repoFullName: string | null;
   githubRepoId: number | null;
@@ -797,13 +800,16 @@ export function investigateProjectVercel404(projectId: string): Promise<{
 
 export function updateProjectSharedPlatform(
   projectId: string,
-  payload: { sharedPlatformWith: string | null; confirmed?: boolean }
+  payload: { sharedPlatformWith: string | null; confirmed?: boolean; note?: string; dryRun?: boolean }
 ): Promise<{
   ok: boolean;
+  dryRun?: boolean;
   persisted: boolean;
   project: Project;
   sharedPlatformWith: string | null;
   sharedPlatformConfirmed: boolean;
+  partnerRepo?: string | null;
+  changelogEntry?: import('./types.ts').MappingChangeLogEntry | null;
 }> {
   return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/shared-platform`, {
     method: 'POST',
@@ -835,21 +841,26 @@ export function cancelAutomationJob(jobId: string): Promise<{
 
 export function resolveProjectCandidate(
   projectId: string,
-  createCheckpoint = true
+  createCheckpoint = true,
+  dryRun = false
 ): Promise<{
   ok: boolean;
+  dryRun?: boolean;
   projectId: string;
   projectCode: string;
   checkpointId: string | null;
+  discoveredCandidate?: import('./types.ts').DiscoveredRepoCandidate | null;
   status: 'FOUND_SINGLE' | 'AMBIGUOUS' | 'UNKNOWN';
   repoCandidates: string[];
   vercelCandidates: import('./types.ts').UniversalVercelProjectEntry[];
+  matchedGithubRepoId?: number | null;
+  source?: string;
   evidence: string;
   checkpointInstruction: string | null;
 }> {
   return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/resolve-candidate`, {
     method: 'POST',
-    body: JSON.stringify({ createCheckpoint }),
+    body: JSON.stringify({ createCheckpoint, dryRun }),
   });
 }
 
@@ -873,3 +884,101 @@ export function validateEcosystemContract(payload: Record<string, unknown>): Pro
     body: JSON.stringify(payload),
   });
 }
+
+// --- V3.5.4 Helpers: Paginated Inventory, Lookup by GitHub ID, Owner Resolution Center ---
+export function fetchGithubRepositories(params?: {
+  q?: string;
+  page?: number;
+  pageSize?: number;
+}): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  q: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  hasMore: boolean;
+  totalInventory: number;
+  items: import('./types.ts').RepositoryRecord[];
+}> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set('q', params.q);
+  if (params?.page) qs.set('page', String(params.page));
+  if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest(`/api/inventory/github/repositories${suffix}`);
+}
+
+export function lookupGithubRepositoryById(
+  githubRepoId: number,
+  options?: { addToCache?: boolean; dryRun?: boolean }
+): Promise<{
+  ok: boolean;
+  dryRun?: boolean;
+  githubRepoId: number;
+  found: boolean;
+  accessStatus: 'accessible' | 'not_found' | 'forbidden' | 'token_missing';
+  cached: import('./types.ts').RepositoryRecord | null;
+  addedToCache: boolean;
+  repository: {
+    githubRepoId: number;
+    owner: string;
+    name: string;
+    fullName: string;
+    url: string;
+    defaultBranch: string;
+    visibility: 'public' | 'private';
+    language: string;
+    description: string;
+    pushedAt: string | null;
+    updatedAt: string;
+  } | null;
+  httpStatus: number | null;
+  evidence: string;
+}> {
+  return apiRequest('/api/inventory/github/lookup-by-id', {
+    method: 'POST',
+    body: JSON.stringify({ githubRepoId, ...(options || {}) }),
+  });
+}
+
+export function submitOwnerDecision(
+  projectId: string,
+  payload: {
+    decision: import('./types.ts').OwnerDecisionKind;
+    note?: string;
+    repoFullName?: string;
+    githubRepoId?: number | null;
+    sharedPlatformWith?: string | null;
+    dryRun?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted: boolean;
+  project: Project;
+  decision: import('./types.ts').OwnerDecisionKind;
+  resolvedCheckpoints?: number;
+  externalResourcesUntouched?: boolean;
+  changelogEntry?: import('./types.ts').MappingChangeLogEntry | null;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/owner-decision`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchOwnerResolutionQueue(includeResolved = false): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  includeResolved: boolean;
+  waitingCount: number;
+  total: number;
+  items: import('./types.ts').OwnerResolutionQueueItem[];
+  generatedAt: string;
+}> {
+  const qs = includeResolved ? '?includeResolved=1' : '';
+  return apiRequest(`/api/owner/resolution-queue${qs}`);
+}
+

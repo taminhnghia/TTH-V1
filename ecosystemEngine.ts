@@ -19,7 +19,7 @@ import type {
   VerificationLadderLevel,
 } from './src/types.ts';
 
-export const V340_SCHEMA_VERSION = '3.5.3';
+export const V340_SCHEMA_VERSION = '3.5.4';
 
 export const ONE_CLICK_PIPELINE_STAGES = [
   'DISCOVER',

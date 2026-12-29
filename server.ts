@@ -102,6 +102,7 @@ import {
   investigateVercel404ForProject,
   matchVercelProjectForRepo,
   resolveCandidateFromInventory,
+  fetchGithubRepositoryById,
   reverseLookupRepoFromVercelProject,
 } from './discoveryEngine.ts';
 import {
@@ -206,7 +207,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.5.3';
+const SCHEMA_VERSION = '3.5.4';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1011,7 +1012,8 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       reqPath.endsWith('/reverse-lookup-vercel') ||
       reqPath.endsWith('/vercel/investigate-404') ||
       reqPath.endsWith('/shared-platform') ||
-      reqPath.endsWith('/resolve-candidate')
+      reqPath.endsWith('/resolve-candidate') ||
+      reqPath.endsWith('/owner-decision')
     )) ||
     reqPath === '/setup/one-click' ||
     reqPath === '/setup/batch' ||
@@ -1019,6 +1021,8 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     reqPath === '/batch/confirm-candidates' ||
     reqPath.startsWith('/mapping/changelog/') ||
     reqPath === '/inventory/vercel/discover' ||
+    reqPath === '/inventory/github/lookup-by-id' ||
+    reqPath === '/owner/resolution-queue' ||
     reqPath.startsWith('/jobs/') ||
     reqPath === '/smp05/deployments/probe' ||
     reqPath === '/factory/one-command' ||
@@ -2009,7 +2013,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.5.3',
+          'User-Agent': 'TIM-TECH-HUB/3.5.4',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2422,7 +2426,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.5.3',
+              'User-Agent': 'TIM-TECH-HUB/3.5.4',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -3187,8 +3191,10 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       project.resources?.vercel.projectName ||
       defaultHint
     ).trim();
-    const apply = req.body?.apply === true;
+    const dryRun = req.body?.dryRun === true;
+    const apply = !dryRun && req.body?.apply === true;
     const vcToken = (process.env.VERCEL_TOKEN || '').trim();
+    const ghToken = (process.env.GITHUB_TOKEN || '').trim();
     const vcReport = vcToken
       ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null)
       : null;
@@ -3201,9 +3207,109 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       teamSlug: project.resources?.vercel.teamSlug || process.env.VERCEL_TEAM_SLUG || null,
     });
 
+    const cachedByName = lookup.repoFullName
+      ? store.repositories.find((r) => r.fullName.toLowerCase() === lookup.repoFullName!.toLowerCase())
+      : undefined;
+    const cachedById = lookup.githubRepoId
+      ? store.repositories.find((r) => r.githubRepoId === lookup.githubRepoId)
+      : undefined;
+    let idLookup: Awaited<ReturnType<typeof fetchGithubRepositoryById>> | null = null;
+    if (lookup.githubRepoId && !cachedById && !cachedByName) {
+      idLookup = await fetchGithubRepositoryById({
+        githubRepoId: lookup.githubRepoId,
+        githubToken: ghToken || undefined,
+      });
+    }
+
+    const effectiveRepoFullName = idLookup?.repository?.fullName || cachedById?.fullName || cachedByName?.fullName || lookup.repoFullName;
+    const effectiveGithubRepoId = idLookup?.repository?.githubRepoId ?? cachedById?.githubRepoId ?? cachedByName?.githubRepoId ?? lookup.githubRepoId ?? null;
+    const discoveredCandidate: import('./src/types.ts').DiscoveredRepoCandidate | null = effectiveRepoFullName
+      ? {
+          repoFullName: effectiveRepoFullName,
+          githubRepoId: effectiveGithubRepoId,
+          defaultBranch: idLookup?.repository?.defaultBranch || cachedById?.defaultBranch || cachedByName?.defaultBranch || 'main',
+          url: idLookup?.repository?.url || cachedById?.url || cachedByName?.url || `https://github.com/${effectiveRepoFullName}`,
+          visibility: idLookup?.repository?.visibility || (cachedById?.visibility || cachedByName?.visibility) || 'unknown',
+          vercelProjectId: lookup.vercelProject?.id || null,
+          vercelProjectName: lookup.vercelProject?.name || (query || null),
+          teamId: lookup.vercelProject?.teamId || null,
+          teamSlug: lookup.vercelProject?.teamSlug || null,
+          productionUrl: lookup.vercelProject?.productionUrl || null,
+          source: idLookup?.found ? 'github_id_lookup' : lookup.source === 'prod_deploy_source' ? 'prod_deploy_source' : 'vercel_git_link',
+          accessStatus: idLookup
+            ? idLookup.accessStatus
+            : cachedById || cachedByName
+            ? 'cached'
+            : 'unverified',
+          evidence: idLookup?.evidence || lookup.evidence,
+          discoveredAt: new Date().toISOString(),
+        }
+      : null;
+
+    let cachedRepoAdded = false;
     let applied = false;
     let changelogEntry: import('./src/types.ts').MappingChangeLogEntry | null = null;
-    if (apply && lookup.repoFullName) {
+
+    const upsertRepoIntoCache = (now: string) => {
+      if (!effectiveRepoFullName) return;
+      const exists = store.repositories.some(
+        (r) =>
+          (effectiveGithubRepoId && r.githubRepoId === effectiveGithubRepoId) ||
+          r.fullName.toLowerCase() === effectiveRepoFullName.toLowerCase()
+      );
+      if (exists) return;
+      const meta = idLookup?.repository;
+      const parts = effectiveRepoFullName.split('/');
+      store.repositories.unshift({
+        id: effectiveGithubRepoId ? `gh-${effectiveGithubRepoId}` : `gh-rev-${Date.now()}`,
+        githubRepoId: effectiveGithubRepoId,
+        name: meta?.name || parts[1] || effectiveRepoFullName,
+        owner: meta?.owner || parts[0] || '',
+        fullName: effectiveRepoFullName,
+        url: meta?.url || `https://github.com/${effectiveRepoFullName}`,
+        defaultBranch: meta?.defaultBranch || 'main',
+        visibility: meta?.visibility || 'private',
+        language: meta?.language || 'Unknown',
+        description: meta?.description || `Phát hiện từ Vercel reverse lookup (${query}).`,
+        latestCommitSha: '',
+        pushedAt: meta?.pushedAt || null,
+        updatedAt: meta?.updatedAt || now,
+        readmeSnippet: '',
+        workflowsCount: 0,
+        buildStatus: 'unknown',
+        source: idLookup?.found ? 'github_api' : 'manual_inventory',
+        syncedAt: now,
+      });
+      cachedRepoAdded = true;
+    };
+
+    const resolveProjectWaitingCheckpoints = (targetId: string, note: string, now: string) => {
+      for (const chk of store.automationCheckpoints || []) {
+        if (chk.projectId === targetId && chk.status === 'waiting_owner') {
+          chk.status = 'approved';
+          chk.resolvedBy = actor;
+          chk.resolvedAt = now;
+          chk.resolutionNote = redactSecrets(note);
+        }
+      }
+    };
+
+    if (!dryRun && discoveredCandidate && !apply) {
+      const now = new Date().toISOString();
+      await commitStorePatch(() => {
+        const target = store.projects.find((p) => p.id === project.id && !p.isDeleted);
+        if (!target) return;
+        if (!target.resources) target.resources = createEmptyResourceConfig(actor);
+        target.resources.discoveredCandidate = discoveredCandidate;
+        target.resources.updatedAt = now;
+        target.resources.updatedBy = actor;
+        if (idLookup?.found && idLookup.repository) {
+          upsertRepoIntoCache(now);
+        }
+      });
+    }
+
+    if (apply && effectiveRepoFullName) {
       const verifiedProtected =
         (isPreservedVerifiedProject(project.code) || project.resources?.github.status === 'verified') &&
         project.resources?.github.status === 'verified' &&
@@ -3216,11 +3322,12 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           if (!target) return;
           if (!target.resources) target.resources = createEmptyResourceConfig(actor);
           const before = snapshotMappingResources(target);
+          upsertRepoIntoCache(now);
           target.resources.github = {
             ...target.resources.github,
-            repoFullName: lookup.repoFullName!,
-            githubRepoId: lookup.githubRepoId ?? target.resources.github.githubRepoId ?? null,
-            branch: target.resources.github.branch || 'main',
+            repoFullName: effectiveRepoFullName,
+            githubRepoId: effectiveGithubRepoId ?? target.resources.github.githubRepoId ?? null,
+            branch: idLookup?.repository?.defaultBranch || target.resources.github.branch || 'main',
             status: 'linked_unverified',
             verifiedAt: null,
             lastError: null,
@@ -3238,6 +3345,13 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
               status: target.resources.vercel.status === 'verified' ? 'verified' : 'linked_unverified',
             };
           }
+          target.resources.discoveredCandidate = discoveredCandidate
+            ? { ...discoveredCandidate, source: 'owner_confirmed' }
+            : null;
+          target.resources.ownerDecision = 'confirmed';
+          target.resources.ownerDecisionAt = now;
+          target.resources.ownerDecisionBy = actor;
+          target.resources.ownerDecisionNote = `Owner xác nhận repository tìm được từ Vercel (${query}) → ${effectiveRepoFullName}.`;
           target.resources.updatedAt = now;
           target.resources.updatedBy = actor;
           target.updatedAt = now;
@@ -3252,9 +3366,14 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             action: 'vercel_reverse_lookup',
             before,
             after,
-            reason: lookup.evidence,
+            reason: idLookup?.evidence || lookup.evidence,
             at: now,
           });
+          resolveProjectWaitingCheckpoints(
+            target.id,
+            `Owner đã xác nhận repository ${effectiveRepoFullName} từ Vercel reverse lookup (${query}).`,
+            now
+          );
           appendAudit(store, {
             actor,
             role,
@@ -3262,7 +3381,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             resourceType: 'project',
             resourceId: target.id,
             resourceName: `${target.code} ${target.name}`,
-            detail: `Truy ngược ${query} → ${lookup.repoFullName} (${lookup.source}).`,
+            detail: `Truy ngược ${query} → ${effectiveRepoFullName} (${discoveredCandidate?.source || lookup.source}).`,
             severity: 'info',
           });
         });
@@ -3274,12 +3393,18 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
 
     res.json({
       ok: true,
+      dryRun,
       projectId: project.id,
       projectCode: project.code,
       query,
       applied,
+      cachedRepoAdded,
+      discoveredCandidate,
+      idLookup,
       changelogEntry,
       ...lookup,
+      repoFullName: effectiveRepoFullName || lookup.repoFullName,
+      githubRepoId: effectiveGithubRepoId ?? lookup.githubRepoId,
     });
   });
 
@@ -3309,7 +3434,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     });
   });
 
-  // --- V3.5.2: Owner Confirm/Clear Shared Platform Relation (e.g. TIM002 NEXO ERP <-> TIM004 NEXO VinaOffice Suite) ---
+  // --- V3.5.2 / V3.5.4: Owner Confirm/Clear Shared Platform Relation (e.g. TIM002 NEXO ERP <-> TIM004 NEXO VinaOffice Suite) ---
   app.post('/api/projects/:id/shared-platform', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
@@ -3323,26 +3448,82 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       res.status(404).json({ error: 'Không tìm thấy dự án.' });
       return;
     }
+    const dryRun = req.body?.dryRun === true;
     const partnerCodeRaw = req.body?.sharedPlatformWith;
     const confirmed = req.body?.confirmed !== false;
+    const rawNote = String(req.body?.note || '').trim().slice(0, 300);
+    if (containsPlaintextSecret(rawNote)) {
+      res.status(400).json({ error: 'Bị chặn: Không nhập token hoặc bí mật vào ghi chú.' });
+      return;
+    }
+    const note = redactSecrets(rawNote);
     const partnerCode = typeof partnerCodeRaw === 'string' && partnerCodeRaw.trim()
       ? partnerCodeRaw.trim().toUpperCase()
       : null;
 
-    if (partnerCode && !store.projects.some((p) => p.code.toUpperCase() === partnerCode && !p.isDeleted)) {
+    const partnerProject = partnerCode
+      ? store.projects.find((p) => p.code.toUpperCase() === partnerCode && !p.isDeleted)
+      : null;
+    if (partnerCode && !partnerProject) {
       res.status(400).json({ error: `Không tìm thấy dự án đối tác "${partnerCode}".` });
       return;
     }
+    if (dryRun) {
+      res.json({
+        ok: true,
+        dryRun: true,
+        persisted: false,
+        project,
+        sharedPlatformWith: partnerCode,
+        sharedPlatformConfirmed: Boolean(partnerCode && confirmed),
+        partnerRepo: partnerProject?.resources?.github.repoFullName || null,
+        changelogEntry: null,
+      });
+      return;
+    }
+
     const now = new Date().toISOString();
+    const box: { entry: import('./src/types.ts').MappingChangeLogEntry | null } = { entry: null };
     const persisted = await commitStorePatch(() => {
       const target = store.projects.find((p) => p.id === project.id && !p.isDeleted);
       if (!target) return;
       if (!target.resources) target.resources = createEmptyResourceConfig(actor);
+      const before = snapshotMappingResources(target);
       target.resources.sharedPlatformWith = partnerCode;
       target.resources.sharedPlatformConfirmed = Boolean(partnerCode && confirmed);
+      target.resources.ownerDecision = partnerCode && confirmed ? 'shared_platform' : 'pending';
+      target.resources.ownerDecisionAt = now;
+      target.resources.ownerDecisionBy = actor;
+      target.resources.ownerDecisionNote =
+        note ||
+        (partnerCode && confirmed
+          ? `Owner xác nhận dùng chung nền tảng kỹ thuật với ${partnerCode} — không nhân bản deployment/database, không tự chọn repo lịch sử.`
+          : 'Đã gỡ xác nhận nền tảng dùng chung.');
       target.resources.updatedAt = now;
       target.resources.updatedBy = actor;
       target.updatedAt = now;
+      const after = snapshotMappingResources(target);
+      box.entry = recordMappingChangeLog(store, {
+        projectId: target.id,
+        projectCode: target.code,
+        projectName: target.name,
+        actor,
+        action: 'shared_platform_confirm',
+        before,
+        after,
+        reason: target.resources.ownerDecisionNote,
+        at: now,
+      });
+      if (partnerCode && confirmed) {
+        for (const chk of store.automationCheckpoints || []) {
+          if (chk.projectId === target.id && chk.status === 'waiting_owner') {
+            chk.status = 'approved';
+            chk.resolvedBy = actor;
+            chk.resolvedAt = now;
+            chk.resolutionNote = target.resources.ownerDecisionNote;
+          }
+        }
+      }
       appendAudit(store, {
         actor,
         role,
@@ -3351,7 +3532,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         resourceId: target.id,
         resourceName: `${target.code} ${target.name}`,
         detail: partnerCode
-          ? `Xác nhận dùng chung nền tảng với ${partnerCode} (confirmed=${confirmed}). Không tự chọn repository lịch sử.`
+          ? `Xác nhận dùng chung nền tảng với ${partnerCode} (confirmed=${confirmed}). Không xóa/gộp hồ sơ, không tự chọn repository lịch sử.`
           : 'Đã gỡ quan hệ nền tảng dùng chung.',
         severity: 'info',
       });
@@ -3360,14 +3541,17 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     const updated = store.projects.find((p) => p.id === project.id);
     res.json({
       ok: true,
+      dryRun: false,
       persisted,
       project: updated,
       sharedPlatformWith: updated?.resources?.sharedPlatformWith ?? null,
       sharedPlatformConfirmed: Boolean(updated?.resources?.sharedPlatformConfirmed),
+      partnerRepo: partnerProject?.resources?.github.repoFullName || null,
+      changelogEntry: box.entry,
     });
   });
 
-  // --- V3.5.3: Honest Inventory Candidate Resolver (TIM011 NEXA & any UNKNOWN project) ---
+  // --- V3.5.3 / V3.5.4: Unified Inventory Candidate Resolver (supports Vercel reverse lookup & GitHub ID!) ---
   app.post('/api/projects/:id/resolve-candidate', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
@@ -3381,39 +3565,481 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       res.status(404).json({ error: 'Không tìm thấy dự án.' });
       return;
     }
+    const dryRun = req.body?.dryRun === true;
+    const code = project.code.toUpperCase();
+    const canonicalEntry = getCanonicalRegistryEntry(code);
+    const vcProjectHint =
+      (code === 'TIM014' ? 'pure-global-360' : '') ||
+      project.resources?.vercel.projectName ||
+      project.resources?.vercel.vercelProjectId ||
+      null;
     const vcToken = (process.env.VERCEL_TOKEN || '').trim();
+    const ghToken = (process.env.GITHUB_TOKEN || '').trim();
     const vcReport = vcToken
       ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null)
       : null;
+
+    let discoveredCandidate = project.resources?.discoveredCandidate || null;
+    if (!discoveredCandidate && vcProjectHint && (vcReport?.projects.length || vcToken)) {
+      const lookup = await reverseLookupRepoFromVercelProject({
+        vercelProjectNameOrId: vcProjectHint,
+        vercelInventory: vcReport?.projects || [],
+        vercelToken: vcToken || undefined,
+        teamId: project.resources?.vercel.teamId || process.env.VERCEL_TEAM_ID || null,
+        teamSlug: project.resources?.vercel.teamSlug || process.env.VERCEL_TEAM_SLUG || null,
+      });
+      if (lookup.repoFullName) {
+        const cached = store.repositories.find(
+          (r) =>
+            (lookup.githubRepoId && r.githubRepoId === lookup.githubRepoId) ||
+            r.fullName.toLowerCase() === lookup.repoFullName!.toLowerCase()
+        );
+        let idLookup: Awaited<ReturnType<typeof fetchGithubRepositoryById>> | null = null;
+        if (lookup.githubRepoId && !cached) {
+          idLookup = await fetchGithubRepositoryById({
+            githubRepoId: lookup.githubRepoId,
+            githubToken: ghToken || undefined,
+          });
+        }
+        discoveredCandidate = {
+          repoFullName: idLookup?.repository?.fullName || cached?.fullName || lookup.repoFullName,
+          githubRepoId: idLookup?.repository?.githubRepoId ?? cached?.githubRepoId ?? lookup.githubRepoId ?? null,
+          defaultBranch: idLookup?.repository?.defaultBranch || cached?.defaultBranch || 'main',
+          url: idLookup?.repository?.url || cached?.url || `https://github.com/${lookup.repoFullName}`,
+          visibility: idLookup?.repository?.visibility || cached?.visibility || 'unknown',
+          vercelProjectId: lookup.vercelProject?.id || null,
+          vercelProjectName: lookup.vercelProject?.name || vcProjectHint,
+          teamId: lookup.vercelProject?.teamId || null,
+          teamSlug: lookup.vercelProject?.teamSlug || null,
+          productionUrl: lookup.vercelProject?.productionUrl || null,
+          source: idLookup?.found ? 'github_id_lookup' : lookup.source === 'prod_deploy_source' ? 'prod_deploy_source' : 'vercel_git_link',
+          accessStatus: idLookup ? idLookup.accessStatus : cached ? 'cached' : 'unverified',
+          evidence: idLookup?.evidence || lookup.evidence,
+          discoveredAt: new Date().toISOString(),
+        };
+      }
+    }
+
     const resolution = resolveCandidateFromInventory({
       projectCode: project.code,
       projectName: project.name,
       repositories: store.repositories,
       vercelInventory: vcReport?.projects || [],
+      vercelProjectHint: vcProjectHint,
+      preferredCandidateRepo: canonicalEntry?.candidateRepo || KNOWN_ECOSYSTEM_REPO_CANDIDATES[code]?.repoCandidate || null,
+      discoveredRepoFullName: discoveredCandidate?.repoFullName || null,
+      discoveredGithubRepoId: discoveredCandidate?.githubRepoId ?? null,
     });
+
     let checkpointId: string | null = null;
-    if (resolution.status !== 'FOUND_SINGLE' || req.body?.createCheckpoint !== false) {
+    if (!dryRun && (discoveredCandidate || resolution.status !== 'FOUND_SINGLE' || req.body?.createCheckpoint !== false)) {
       await commitStorePatch(() => {
-        const chk = upsertUniqueCheckpoint(
-          store,
-          createHumanCheckpoint({
-            jobId: null,
-            projectId: project.id,
-            provider: 'github',
-            reason: 'oauth_consent',
-            title: `Xác nhận repository cho ${project.code} (${project.name})`,
-            instructions: resolution.checkpointInstruction || resolution.evidence,
-          })
-        );
-        checkpointId = chk.checkpoint.id;
+        const target = store.projects.find((p) => p.id === project.id && !p.isDeleted);
+        if (target && discoveredCandidate && !target.resources?.discoveredCandidate) {
+          if (!target.resources) target.resources = createEmptyResourceConfig(actor);
+          target.resources.discoveredCandidate = discoveredCandidate;
+          target.resources.updatedAt = new Date().toISOString();
+          target.resources.updatedBy = actor;
+        }
+        if (resolution.status !== 'FOUND_SINGLE' || req.body?.createCheckpoint !== false) {
+          const chk = upsertUniqueCheckpoint(
+            store,
+            createHumanCheckpoint({
+              jobId: null,
+              projectId: project.id,
+              provider: 'github',
+              reason: 'oauth_consent',
+              title: `Xác nhận repository cho ${project.code} (${project.name})`,
+              instructions: resolution.checkpointInstruction || resolution.evidence,
+            })
+          );
+          checkpointId = chk.checkpoint.id;
+        }
       });
     }
     res.json({
       ok: true,
+      dryRun,
       projectId: project.id,
       projectCode: project.code,
       checkpointId,
+      discoveredCandidate,
       ...resolution,
+    });
+  });
+
+  // --- V3.5.4: Searchable & Paginated GitHub Repository Inventory ---
+  app.get('/api/inventory/github/repositories', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const rawQ = String(req.query.q || '').trim().toLowerCase();
+    const numericIdMatch = rawQ.replace(/^#/, '');
+    const numericQuery = /^\d+$/.test(numericIdMatch) ? Number(numericIdMatch) : null;
+    const pageSize = Math.max(1, Math.min(200, Number(req.query.pageSize) || 50));
+    const page = Math.max(1, Number(req.query.page) || 1);
+
+    const filtered = store.repositories.filter((r) => {
+      if (!rawQ) return true;
+      if (numericQuery !== null && r.githubRepoId === numericQuery) return true;
+      return (
+        r.fullName.toLowerCase().includes(rawQ) ||
+        r.name.toLowerCase().includes(rawQ) ||
+        r.url.toLowerCase().includes(rawQ) ||
+        (r.description || '').toLowerCase().includes(rawQ) ||
+        String(r.githubRepoId || '').includes(rawQ)
+      );
+    });
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+    const items = filtered.slice(start, start + pageSize);
+
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      q: String(req.query.q || '').trim(),
+      page: safePage,
+      pageSize,
+      total,
+      totalPages,
+      hasMore: safePage < totalPages,
+      totalInventory: store.repositories.length,
+      items,
+    });
+  });
+
+  // --- V3.5.4: Direct GitHub Lookup by Numeric ID (handles repos missing from inventory cache) ---
+  app.post('/api/inventory/github/lookup-by-id', async (req: Request, res: Response) => {
+    const { role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền truy vấn repository theo GitHub ID.` });
+      return;
+    }
+    await syncStoreForRead();
+    const githubRepoId = Number(String(req.body?.githubRepoId || '').replace(/^#/, '').trim());
+    const dryRun = req.body?.dryRun === true;
+    const addToCache = !dryRun && req.body?.addToCache === true;
+    if (!Number.isInteger(githubRepoId) || githubRepoId <= 0) {
+      res.status(400).json({ error: 'GitHub repository ID phải là số nguyên dương.' });
+      return;
+    }
+
+    const cached = store.repositories.find((r) => r.githubRepoId === githubRepoId) || null;
+    const ghToken = (process.env.GITHUB_TOKEN || '').trim();
+    const lookup = await fetchGithubRepositoryById({
+      githubRepoId,
+      githubToken: ghToken || undefined,
+    });
+
+    let addedToCache = false;
+    if (addToCache && lookup.found && lookup.repository && !cached) {
+      const repo = lookup.repository;
+      await commitStorePatch(() => {
+        if (store.repositories.some((r) => r.githubRepoId === repo.githubRepoId || r.fullName.toLowerCase() === repo.fullName.toLowerCase())) {
+          return;
+        }
+        store.repositories.unshift({
+          id: `gh-${repo.githubRepoId}`,
+          githubRepoId: repo.githubRepoId,
+          name: repo.name,
+          owner: repo.owner,
+          fullName: repo.fullName,
+          url: repo.url,
+          defaultBranch: repo.defaultBranch,
+          visibility: repo.visibility,
+          language: repo.language,
+          description: repo.description,
+          latestCommitSha: '',
+          pushedAt: repo.pushedAt,
+          updatedAt: repo.updatedAt,
+          readmeSnippet: '',
+          workflowsCount: 0,
+          buildStatus: 'unknown',
+          source: 'github_api',
+          syncedAt: new Date().toISOString(),
+        });
+        addedToCache = true;
+      });
+    }
+
+    res.json({
+      ok: true,
+      dryRun,
+      githubRepoId,
+      cached,
+      addedToCache,
+      ...lookup,
+    });
+  });
+
+  // --- V3.5.4: Unified Owner Decision Endpoint (confirm / defer / no_source / pending / shared_platform) ---
+  app.post('/api/projects/:id/owner-decision', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền ghi nhận quyết định của Owner.` });
+      return;
+    }
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const project = store.projects.find((p) => p.id === req.params.id && !p.isDeleted);
+    if (!project) {
+      res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      return;
+    }
+    const decision = String(req.body?.decision || '').trim() as import('./src/types.ts').OwnerDecisionKind;
+    const allowed: import('./src/types.ts').OwnerDecisionKind[] = ['confirmed', 'deferred', 'no_source', 'pending', 'shared_platform'];
+    if (!allowed.includes(decision)) {
+      res.status(400).json({ error: `Quyết định không hợp lệ. Chỉ chấp nhận: ${allowed.join(', ')}.` });
+      return;
+    }
+    const dryRun = req.body?.dryRun === true;
+    const rawNote = String(req.body?.note || '').trim().slice(0, 400);
+    if (containsPlaintextSecret(rawNote)) {
+      res.status(400).json({ error: 'Bị chặn: Không nhập token, OTP hoặc mật khẩu vào ghi chú quyết định.' });
+      return;
+    }
+    const note = redactSecrets(rawNote);
+    const repoFullName = String(req.body?.repoFullName || '').trim();
+    const githubRepoIdRaw = req.body?.githubRepoId;
+    const githubRepoId = Number.isInteger(Number(githubRepoIdRaw)) && Number(githubRepoIdRaw) > 0 ? Number(githubRepoIdRaw) : null;
+    const sharedWithRaw = String(req.body?.sharedPlatformWith || '').trim().toUpperCase();
+
+    if (decision === 'shared_platform' && sharedWithRaw) {
+      if (!store.projects.some((p) => p.code.toUpperCase() === sharedWithRaw && !p.isDeleted)) {
+        res.status(400).json({ error: `Không tìm thấy dự án đối tác "${sharedWithRaw}".` });
+        return;
+      }
+    }
+
+    if (dryRun) {
+      res.json({
+        ok: true,
+        dryRun: true,
+        persisted: false,
+        projectId: project.id,
+        projectCode: project.code,
+        decision,
+        note,
+        repoFullName: repoFullName || null,
+        sharedPlatformWith: sharedWithRaw || null,
+        externalResourcesUntouched: true,
+      });
+      return;
+    }
+
+    const verifiedProtected =
+      (isPreservedVerifiedProject(project.code) || project.resources?.github.status === 'verified') &&
+      project.resources?.github.status === 'verified' &&
+      Boolean(project.resources?.github.repoFullName);
+
+    const now = new Date().toISOString();
+    const box: { entry: import('./src/types.ts').MappingChangeLogEntry | null; resolvedCheckpoints: number } = {
+      entry: null,
+      resolvedCheckpoints: 0,
+    };
+
+    const persisted = await commitStorePatch(() => {
+      const target = store.projects.find((p) => p.id === project.id && !p.isDeleted);
+      if (!target) return;
+      if (!target.resources) target.resources = createEmptyResourceConfig(actor);
+      const before = snapshotMappingResources(target);
+
+      target.resources.ownerDecision = decision;
+      target.resources.ownerDecisionAt = now;
+      target.resources.ownerDecisionBy = actor;
+      target.resources.ownerDecisionNote =
+        note ||
+        (decision === 'deferred'
+          ? 'Owner tạm hoãn thiết lập — giữ nguyên toàn bộ tài nguyên hiện hữu.'
+          : decision === 'no_source'
+          ? 'Owner đánh dấu tạm chưa có mã nguồn.'
+          : decision === 'shared_platform'
+          ? `Owner xác nhận dùng chung nền tảng với ${sharedWithRaw || target.resources.sharedPlatformWith || 'dự án khác'}.`
+          : decision === 'pending'
+          ? 'Owner mở lại yêu cầu xử lý.'
+          : 'Owner đã xác nhận liên kết.');
+
+      if (decision === 'confirmed' && repoFullName && !verifiedProtected) {
+        target.resources.github = {
+          ...target.resources.github,
+          repoFullName,
+          githubRepoId: githubRepoId ?? target.resources.github.githubRepoId ?? null,
+          branch: target.resources.github.branch || 'main',
+          status: 'linked_unverified',
+          verifiedAt: null,
+          lastError: null,
+          source: 'manual',
+        };
+        if (target.resources.discoveredCandidate?.repoFullName.toLowerCase() === repoFullName.toLowerCase()) {
+          target.resources.discoveredCandidate = {
+            ...target.resources.discoveredCandidate,
+            source: 'owner_confirmed',
+          };
+        }
+        syncLegacyFieldsFromResources(target);
+      } else if (decision === 'shared_platform' && sharedWithRaw) {
+        target.resources.sharedPlatformWith = sharedWithRaw;
+        target.resources.sharedPlatformConfirmed = true;
+      } else if (decision === 'no_source') {
+        target.resources.registryClass = 'no_source';
+      }
+      // NOTE: decision === 'deferred' NEVER touches existing github/vercel/database/supabase resources (preserves TIM016/TIM018!).
+
+      target.resources.updatedAt = now;
+      target.resources.updatedBy = actor;
+      target.updatedAt = now;
+      target.resources.verificationMatrix = computeProjectVerificationMatrix(target);
+      const after = snapshotMappingResources(target);
+
+      const actionMap: Record<import('./src/types.ts').OwnerDecisionKind, import('./src/types.ts').MappingChangeLogEntry['action']> = {
+        confirmed: 'owner_decision_confirm',
+        deferred: 'owner_decision_defer',
+        no_source: 'owner_decision_no_source',
+        pending: 'owner_decision_reopen',
+        shared_platform: 'shared_platform_confirm',
+      };
+      box.entry = recordMappingChangeLog(store, {
+        projectId: target.id,
+        projectCode: target.code,
+        projectName: target.name,
+        actor,
+        action: actionMap[decision],
+        before,
+        after,
+        reason: target.resources.ownerDecisionNote,
+        at: now,
+      });
+
+      if (decision !== 'pending') {
+        for (const chk of store.automationCheckpoints || []) {
+          if (chk.projectId === target.id && chk.status === 'waiting_owner') {
+            chk.status = decision === 'deferred' ? 'rejected' : 'approved';
+            chk.resolvedBy = actor;
+            chk.resolvedAt = now;
+            chk.resolutionNote = target.resources.ownerDecisionNote;
+            box.resolvedCheckpoints += 1;
+          }
+        }
+      }
+
+      appendAudit(store, {
+        actor,
+        role,
+        action: `project.owner_decision_${decision}`,
+        resourceType: 'project',
+        resourceId: target.id,
+        resourceName: `${target.code} ${target.name}`,
+        detail: target.resources.ownerDecisionNote,
+        severity: 'info',
+      });
+    });
+
+    clearProjectContextCache();
+    const updated = store.projects.find((p) => p.id === project.id);
+    res.json({
+      ok: true,
+      dryRun: false,
+      persisted,
+      project: updated,
+      decision,
+      resolvedCheckpoints: box.resolvedCheckpoints,
+      externalResourcesUntouched: decision === 'deferred',
+      changelogEntry: box.entry,
+    });
+  });
+
+  // --- V3.5.4: Unified Owner Resolution Center Queue ---
+  app.get('/api/owner/resolution-queue', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const includeResolved = req.query.includeResolved === '1' || req.query.includeResolved === 'true';
+    const items = buildBatchResolutionItems({ projectIds: [], vercelInventory: [] });
+
+    const queue: import('./src/types.ts').OwnerResolutionQueueItem[] = [];
+    for (const item of items) {
+      const decision: import('./src/types.ts').OwnerDecisionKind = item.ownerDecision || 'pending';
+      const isAlreadyResolved =
+        item.status === 'VERIFIED' ||
+        item.preservedVerified ||
+        Boolean(item.sharedPlatformConfirmed) ||
+        decision === 'deferred' ||
+        decision === 'no_source' ||
+        decision === 'confirmed' ||
+        decision === 'shared_platform';
+      const isNotRequiredCanonical =
+        item.status === 'NOT_REQUIRED' && decision === 'pending';
+
+      if (!includeResolved && (isAlreadyResolved || isNotRequiredCanonical)) {
+        continue;
+      }
+
+      const needsOwner =
+        item.status === 'NEEDS_OWNER_RESOLUTION' ||
+        item.status === 'NEEDS_AUTHORIZATION' ||
+        item.status === 'UNKNOWN' ||
+        Boolean(item.discoveredCandidate && !item.currentRepo) ||
+        Boolean(item.sharedPlatformWith && !item.sharedPlatformConfirmed);
+
+      if (!includeResolved && !needsOwner) {
+        continue;
+      }
+
+      const allowedActions: import('./src/types.ts').OwnerResolutionQueueItem['allowedActions'] = [];
+      if (item.discoveredCandidate && !item.currentRepo) allowedActions.push('confirm_discovered');
+      if (item.sharedPlatformWith && !item.sharedPlatformConfirmed) allowedActions.push('confirm_shared_platform');
+      if (!item.preservedVerified) allowedActions.push('assign_repo');
+      if (decision !== 'deferred') allowedActions.push('defer');
+      if (decision !== 'no_source' && !item.preservedVerified) allowedActions.push('mark_no_source');
+      if (decision === 'deferred' || decision === 'no_source' || decision === 'shared_platform') allowedActions.push('reopen');
+
+      queue.push({
+        projectId: item.projectId,
+        projectCode: item.projectCode,
+        projectName: item.projectName,
+        registryClass: item.registryClass || 'no_source',
+        platformPreference: item.platformPreference || 'standard',
+        status: item.status,
+        ownerDecision: decision,
+        ownerDecisionNote: item.ownerDecisionNote || null,
+        ownerDecisionAt: item.ownerDecisionAt || null,
+        blockerReason: item.blockerReason || item.incompleteReason || 'Chờ Owner xác nhận.',
+        evidence: item.discoveredCandidate?.evidence || item.evidenceNote,
+        proposedAction: item.proposedAction || 'Chỉ định repository chính thức, tạm hoãn hoặc đánh dấu chưa có mã nguồn.',
+        currentRepo: item.currentRepo,
+        vercelProjectName: item.vercelProjectName || null,
+        vercelReverseLookupHint: item.vercelReverseLookupHint || null,
+        sharedPlatformWith: item.sharedPlatformWith || null,
+        sharedPlatformConfirmed: Boolean(item.sharedPlatformConfirmed),
+        discoveredCandidate: item.discoveredCandidate || null,
+        candidateRepo: item.candidateRepo || null,
+        candidateRepos: item.candidateRepos,
+        verificationMatrix: item.verificationMatrix,
+        checkpointId: item.ownerCheckpointId || null,
+        allowedActions,
+      });
+    }
+
+    // Prioritize items with direct discovered candidates & shared platform suggestions first
+    queue.sort((a, b) => {
+      const score = (x: import('./src/types.ts').OwnerResolutionQueueItem) =>
+        x.discoveredCandidate && !x.currentRepo
+          ? 0
+          : x.sharedPlatformWith && !x.sharedPlatformConfirmed
+          ? 1
+          : x.platformPreference === 'pro_preserved'
+          ? 3
+          : 2;
+      return score(a) - score(b) || a.projectCode.localeCompare(b.projectCode);
+    });
+
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      includeResolved,
+      waitingCount: queue.filter((x) => x.ownerDecision === 'pending').length,
+      total: queue.length,
+      items: queue,
+      generatedAt: new Date().toISOString(),
     });
   });
 
@@ -4118,12 +4744,26 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         p.resources?.github.status === 'verified' &&
         (p.resources?.vercel.status === 'verified' || (!p.resources?.vercel.projectName && vcMatch?.status !== 'matched'));
 
-      if (notRequired && !effectiveOverride) {
+      const ownerDecision: import('./src/types.ts').OwnerDecisionKind = p.resources?.ownerDecision || 'pending';
+      const discoveredCandidate = p.resources?.discoveredCandidate || null;
+      const sharedWith = p.resources?.sharedPlatformWith ?? canonicalEntry?.sharedPlatformWith ?? null;
+      const sharedConfirmed = Boolean(p.resources?.sharedPlatformConfirmed);
+
+      if ((notRequired || ownerDecision === 'deferred' || ownerDecision === 'no_source') && !effectiveOverride) {
         status = 'NOT_REQUIRED';
         confidence = 100;
-        evidenceNote = isNonSoftware
-          ? 'Dự án phi phần mềm — không yêu cầu GitHub, Vercel hay cơ sở dữ liệu.'
-          : 'Hồ sơ lịch sử — không yêu cầu GitHub/Vercel/DB trừ khi Owner kích hoạt lại.';
+        evidenceNote =
+          ownerDecision === 'deferred'
+            ? p.resources?.ownerDecisionNote || 'Owner đã tạm hoãn thiết lập — giữ nguyên tài nguyên hiện hữu.'
+            : ownerDecision === 'no_source'
+            ? p.resources?.ownerDecisionNote || 'Owner đã đánh dấu tạm chưa có mã nguồn.'
+            : isNonSoftware
+            ? 'Dự án phi phần mềm — không yêu cầu GitHub, Vercel hay cơ sở dữ liệu.'
+            : 'Hồ sơ lịch sử — không yêu cầu GitHub/Vercel/DB trừ khi Owner kích hoạt lại.';
+      } else if (sharedConfirmed && sharedWith) {
+        status = 'READY_FOR_ONE_CLICK';
+        confidence = 100;
+        evidenceNote = `Đã xác nhận dùng chung nền tảng kỹ thuật với ${sharedWith} — không nhân bản deployment/database.`;
       } else if (effectiveOverride) {
         status = 'READY_FOR_ONE_CLICK';
         confidence = Math.max(confidence, 90);
@@ -4132,6 +4772,10 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         status = 'VERIFIED';
         confidence = 100;
         evidenceNote = `Đã xác minh GitHub (${currentRepo})${p.resources?.vercel.projectName ? ` & Vercel (${p.resources.vercel.projectName})` : ''}.`;
+      } else if (discoveredCandidate?.repoFullName && !currentRepo) {
+        status = 'NEEDS_OWNER_RESOLUTION';
+        confidence = Math.max(confidence, 95);
+        evidenceNote = discoveredCandidate.evidence;
       } else if (accessError && /401|403|token|quyền/i.test(accessError)) {
         status = 'NEEDS_AUTHORIZATION';
         evidenceNote = `Lỗi quyền truy cập: ${accessError}`;
@@ -4170,6 +4814,22 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           : !currentRepo && p.resources?.vercel.projectName
           ? p.resources.vercel.projectName
           : null;
+
+      // V3.5.4: Unify discoveredCandidate directly inside candidateRepos so it NEVER disappears from dropdowns!
+      const mergedCandidateRepos: import('./src/types.ts').SmartMappingOption[] = [...(cand?.options || [])];
+      if (
+        discoveredCandidate?.repoFullName &&
+        !mergedCandidateRepos.some((o) => o.fullName.toLowerCase() === discoveredCandidate.repoFullName.toLowerCase())
+      ) {
+        mergedCandidateRepos.unshift({
+          repositoryId: discoveredCandidate.githubRepoId ? `gh-${discoveredCandidate.githubRepoId}` : `disc-${code}`,
+          fullName: discoveredCandidate.repoFullName,
+          defaultBranch: discoveredCandidate.defaultBranch || 'main',
+          confidence: 98,
+          reason: `Tìm thấy từ Vercel reverse lookup${discoveredCandidate.githubRepoId ? ` (GitHub ID #${discoveredCandidate.githubRepoId})` : ''}.`,
+        });
+      }
+
       const incompleteReason =
         status === 'NOT_REQUIRED'
           ? null
@@ -4177,15 +4837,43 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           ? matrix.verifiedDimensionCount < 7
             ? `Đã khớp repo/deploy (${matrix.verifiedDimensionCount}/7 chiều); chưa đủ bằng chứng cho runtime/CI/DB/Auth/thương mại.`
             : null
+          : discoveredCandidate?.repoFullName && !currentRepo
+          ? `Đã tìm thấy ${discoveredCandidate.repoFullName}${discoveredCandidate.githubRepoId ? ` (#${discoveredCandidate.githubRepoId})` : ''} từ Vercel — chờ Owner xác nhận.`
+          : sharedWith && !sharedConfirmed
+          ? `Gợi ý dùng chung nền tảng kỹ thuật với ${sharedWith} — chờ Owner xác nhận.`
           : canonicalEntry?.registryClass === 'non_software'
           ? 'Dự án phi phần mềm — không mặc định yêu cầu repository/deployment.'
           : canonicalEntry?.registryClass === 'historical'
           ? 'Hồ sơ lịch sử — chờ Owner quyết định lưu trữ hoặc kích hoạt lại.'
           : canonicalEntry?.registryClass === 'consolidated'
-          ? `Hồ sơ Pro được bảo toàn — ưu tiên hợp nhất vận hành về ${canonicalEntry.consolidatedInto}.`
+          ? `Hồ sơ Pro được bảo toàn — bảo toàn repo/deploy/DB riêng biệt hoặc tạm hoãn xác minh.`
           : !currentRepo && canonicalEntry?.candidateRepo
           ? `Có ứng viên ưu tiên ${canonicalEntry.candidateRepo} (chưa xác minh — cần kiểm tra inventory hoặc Owner xác nhận).`
           : evidenceNote;
+
+      const blockerReason =
+        status === 'NOT_REQUIRED' || status === 'VERIFIED'
+          ? null
+          : discoveredCandidate?.repoFullName && !currentRepo
+          ? `Đã tìm thấy repository ${discoveredCandidate.repoFullName} từ Vercel reverse lookup — chỉ chờ Owner duyệt.`
+          : sharedWith && !sharedConfirmed
+          ? `Cần Owner xác nhận dùng chung nền tảng kỹ thuật ${sharedWith} (không tự chọn repo lịch sử).`
+          : canonicalEntry?.platformPreference === 'pro_preserved'
+          ? 'Hồ sơ Pro được giữ riêng biệt với bản consumer — chờ Owner quyết định giữ riêng hoặc tạm hoãn.'
+          : !currentRepo
+          ? 'Chưa có repository GitHub chính thức được xác nhận.'
+          : incompleteReason;
+
+      const proposedAction =
+        discoveredCandidate?.repoFullName && !currentRepo
+          ? `Nhấn “Xác nhận repository tìm được” (${discoveredCandidate.repoFullName}).`
+          : sharedWith && !sharedConfirmed
+          ? `Nhấn “Xác nhận dùng chung nền tảng ${sharedWith}”.`
+          : canonicalEntry?.platformPreference === 'pro_preserved'
+          ? 'Nhấn “Tạm hoãn” để bảo toàn hồ sơ Pro riêng biệt, hoặc chỉ định repository riêng.'
+          : canonicalEntry?.candidateRepo && !currentRepo
+          ? `Xác nhận ứng viên ưu tiên ${canonicalEntry.candidateRepo} hoặc tìm repo khác.`
+          : 'Chỉ định repository chính thức, đánh dấu chưa có mã nguồn, hoặc tạm hoãn.';
 
       return {
         projectId: p.id,
@@ -4194,9 +4882,9 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         status,
         confidence,
         currentRepo,
-        candidateRepos: cand?.options || [],
+        candidateRepos: mergedCandidateRepos,
         candidateVercel,
-        vercelProjectName: vcMatch?.project?.name || p.resources?.vercel.projectName || null,
+        vercelProjectName: vcMatch?.project?.name || p.resources?.vercel.projectName || discoveredCandidate?.vercelProjectName || null,
         vercelMatchStatus: vcMatch?.status || (p.resources?.vercel.projectName ? 'configured' : 'unknown'),
         vercelMatchRule: vcMatch?.matchRule || null,
         databaseProvider: dbProvider,
@@ -4217,20 +4905,26 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         evidenceNote,
         missingRequired,
         proposedChanges,
-        registryClass: canonicalEntry?.registryClass || 'no_source',
+        registryClass: p.resources?.registryClass || canonicalEntry?.registryClass || 'no_source',
         platformPreference: canonicalEntry?.platformPreference || 'standard',
         preservedVerified,
-        candidateRepo: canonicalEntry?.candidateRepo || candidateMeta?.repoCandidate || null,
+        candidateRepo: discoveredCandidate?.repoFullName || canonicalEntry?.candidateRepo || candidateMeta?.repoCandidate || null,
         candidateNote: canonicalEntry?.note || candidateMeta?.note || null,
         paymentProvider: p.resources?.payments?.provider || 'unknown',
         paymentStatus: p.resources?.payments?.status || 'UNKNOWN',
         verificationMatrix: matrix,
         incompleteReason,
-        sharedPlatformWith: p.resources?.sharedPlatformWith ?? canonicalEntry?.sharedPlatformWith ?? null,
-        sharedPlatformConfirmed: Boolean(p.resources?.sharedPlatformConfirmed),
+        sharedPlatformWith: sharedWith,
+        sharedPlatformConfirmed: sharedConfirmed,
         vercelReverseLookupHint,
         independentGithubAllowed: true,
         forceFreshCiSupported: true,
+        ownerDecision,
+        ownerDecisionNote: p.resources?.ownerDecisionNote || null,
+        ownerDecisionAt: p.resources?.ownerDecisionAt || null,
+        discoveredCandidate,
+        proposedAction,
+        blockerReason,
       };
     });
   };
@@ -10033,7 +10727,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.5.3',
+            'User-Agent': 'TIM-TECH-HUB/3.5.4',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),

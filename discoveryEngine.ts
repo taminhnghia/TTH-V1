@@ -1106,21 +1106,223 @@ export async function fetchWithRetryBackoff(
   throw lastError instanceof Error ? lastError : new Error('Request failed after retry/backoff.');
 }
 
-// --- V3.5.3: TIM011 (NEXA) Honest Inventory Candidate Resolver ---
+// --- V3.5.4: Direct GitHub Repository Lookup by Numeric ID (handles repos missing from inventory cache) ---
+
+export async function fetchGithubRepositoryById(params: {
+  githubRepoId: number;
+  githubToken?: string;
+  fetcher?: FetchLike;
+}): Promise<{
+  found: boolean;
+  accessStatus: 'accessible' | 'not_found' | 'forbidden' | 'token_missing';
+  repository: {
+    githubRepoId: number;
+    owner: string;
+    name: string;
+    fullName: string;
+    url: string;
+    defaultBranch: string;
+    visibility: 'public' | 'private';
+    language: string;
+    description: string;
+    pushedAt: string | null;
+    updatedAt: string;
+  } | null;
+  httpStatus: number | null;
+  evidence: string;
+}> {
+  const repoId = Number(params.githubRepoId);
+  if (!Number.isInteger(repoId) || repoId <= 0) {
+    return {
+      found: false,
+      accessStatus: 'not_found',
+      repository: null,
+      httpStatus: null,
+      evidence: `GitHub repository ID không hợp lệ: ${String(params.githubRepoId)}.`,
+    };
+  }
+  const token = (params.githubToken || '').trim();
+  const fetcher = params.fetcher || fetch;
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'TIM-TECH-HUB/3.5.4',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  try {
+    const res = await fetchWithRetryBackoff(
+      fetcher,
+      `https://api.github.com/repositories/${repoId}`,
+      { headers, redirect: 'error', signal: AbortSignal.timeout(8_000) },
+      { maxRetries: 1, baseDelayMs: 120 }
+    );
+    if (res.status === 404) {
+      return {
+        found: false,
+        accessStatus: token ? 'not_found' : 'token_missing',
+        repository: null,
+        httpStatus: 404,
+        evidence: token
+          ? `GitHub trả HTTP 404 cho repository ID #${repoId} (không tồn tại hoặc token không có quyền truy cập private repo).`
+          : `Chưa có GITHUB_TOKEN — không thể kiểm tra private repository ID #${repoId}.`,
+      };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return {
+        found: false,
+        accessStatus: 'forbidden',
+        repository: null,
+        httpStatus: res.status,
+        evidence: `GitHub trả HTTP ${res.status} khi truy vấn repository ID #${repoId} — kiểm tra quyền truy cập của token.`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        found: false,
+        accessStatus: 'not_found',
+        repository: null,
+        httpStatus: res.status,
+        evidence: `GitHub trả HTTP ${res.status} khi truy vấn repository ID #${repoId}.`,
+      };
+    }
+    const r = (await res.json()) as Record<string, unknown>;
+    const fullName = String(r.full_name || '').trim();
+    if (!fullName) {
+      return {
+        found: false,
+        accessStatus: 'not_found',
+        repository: null,
+        httpStatus: res.status,
+        evidence: `GitHub API không trả về full_name cho repository ID #${repoId}.`,
+      };
+    }
+    return {
+      found: true,
+      accessStatus: 'accessible',
+      httpStatus: res.status,
+      repository: {
+        githubRepoId: Number(r.id || repoId),
+        owner: String((r.owner as { login?: string } | undefined)?.login || fullName.split('/')[0] || ''),
+        name: String(r.name || fullName.split('/')[1] || ''),
+        fullName,
+        url: String(r.html_url || `https://github.com/${fullName}`),
+        defaultBranch: String(r.default_branch || 'main'),
+        visibility: r.private ? 'private' : 'public',
+        language: String(r.language || 'Unknown'),
+        description: String(r.description || ''),
+        pushedAt: r.pushed_at ? String(r.pushed_at) : null,
+        updatedAt: String(r.updated_at || new Date().toISOString()),
+      },
+      evidence: `Đã xác minh quyền truy cập GitHub repository ID #${repoId}: ${fullName} (${r.private ? 'private' : 'public'}).`,
+    };
+  } catch (err) {
+    return {
+      found: false,
+      accessStatus: token ? 'not_found' : 'token_missing',
+      repository: null,
+      httpStatus: null,
+      evidence: redactSecrets(err instanceof Error ? err.message : String(err)),
+    };
+  }
+}
+
+// --- V3.5.3 / V3.5.4: Unified Inventory Candidate Resolver (supports Vercel reverse lookup & GitHub ID!) ---
 
 export function resolveCandidateFromInventory(params: {
   projectCode: string;
   projectName: string;
-  repositories: Array<{ id?: string; fullName: string; name?: string }>;
+  repositories: Array<{ id?: string; githubRepoId?: number | null; fullName: string; name?: string }>;
   vercelInventory: UniversalVercelProjectEntry[];
+  vercelProjectHint?: string | null;
+  preferredCandidateRepo?: string | null;
+  discoveredRepoFullName?: string | null;
+  discoveredGithubRepoId?: number | null;
 }): {
   status: 'FOUND_SINGLE' | 'AMBIGUOUS' | 'UNKNOWN';
   repoCandidates: string[];
   vercelCandidates: UniversalVercelProjectEntry[];
+  matchedGithubRepoId: number | null;
+  source: 'vercel_git_link' | 'prod_deploy_source' | 'github_id_cache' | 'preferred_candidate' | 'inventory_name' | 'none';
   evidence: string;
   checkpointInstruction: string | null;
 } {
   const token = params.projectName.toLowerCase().replace(/[^a-z0-9]+/g, '').trim();
+  const vcHint = String(params.vercelProjectHint || '').trim().toLowerCase();
+
+  // Priority 1: Already-discovered repository from Vercel reverse lookup / GitHub ID lookup
+  if (params.discoveredRepoFullName?.trim()) {
+    const discRepo = params.discoveredRepoFullName.trim();
+    const matchedVc = vcHint
+      ? params.vercelInventory.filter((v) => v.name.toLowerCase() === vcHint || v.id.toLowerCase() === vcHint)
+      : params.vercelInventory.filter((v) => (v.repoFullName || '').toLowerCase() === discRepo.toLowerCase());
+    return {
+      status: 'FOUND_SINGLE',
+      repoCandidates: [discRepo],
+      vercelCandidates: matchedVc,
+      matchedGithubRepoId: params.discoveredGithubRepoId ?? null,
+      source: 'vercel_git_link',
+      evidence: `Đối chiếu thống nhất từ Vercel reverse lookup: ${discRepo}${params.discoveredGithubRepoId ? ` (GitHub ID #${params.discoveredGithubRepoId})` : ''}.`,
+      checkpointInstruction: `Owner nhấn “Xác nhận repository tìm được” (${discRepo}) cho ${params.projectCode} — không cần tìm lại trong dropdown.`,
+    };
+  }
+
+  // Priority 2: Numeric GitHub repo ID match in inventory cache
+  if (params.discoveredGithubRepoId) {
+    const byId = params.repositories.find((r) => r.githubRepoId === params.discoveredGithubRepoId);
+    if (byId) {
+      return {
+        status: 'FOUND_SINGLE',
+        repoCandidates: [byId.fullName],
+        vercelCandidates: vcHint
+          ? params.vercelInventory.filter((v) => v.name.toLowerCase() === vcHint || v.id.toLowerCase() === vcHint)
+          : [],
+        matchedGithubRepoId: params.discoveredGithubRepoId,
+        source: 'github_id_cache',
+        evidence: `Khớp trực tiếp GitHub ID #${params.discoveredGithubRepoId}: ${byId.fullName}.`,
+        checkpointInstruction: `Owner xác nhận liên kết ${byId.fullName} cho ${params.projectCode}.`,
+      };
+    }
+  }
+
+  // Priority 3: Vercel project hint reverse lookup inside live Vercel inventory (solves PureOils TIM014!)
+  if (vcHint) {
+    const hintMatches = params.vercelInventory.filter(
+      (v) => v.id.toLowerCase() === vcHint || v.name.toLowerCase() === vcHint
+    );
+    if (hintMatches.length === 1) {
+      const vc = hintMatches[0];
+      const linkedRepo = vc.repoFullName || vc.sourceRepoFullName || null;
+      if (linkedRepo) {
+        return {
+          status: 'FOUND_SINGLE',
+          repoCandidates: [linkedRepo],
+          vercelCandidates: [vc],
+          matchedGithubRepoId: vc.githubRepoId ?? null,
+          source: vc.repoFullName ? 'vercel_git_link' : 'prod_deploy_source',
+          evidence: `Truy ngược từ Vercel project "${vc.name}" (${vc.repoFullName ? 'Git Link' : 'Production deploy'}): ${linkedRepo}${vc.githubRepoId ? ` (GitHub ID #${vc.githubRepoId})` : ''}.`,
+          checkpointInstruction: `Owner nhấn “Xác nhận repository tìm được” (${linkedRepo}) cho ${params.projectCode}.`,
+        };
+      }
+    }
+  }
+
+  // Priority 4: Preferred canonical candidate repo (never auto-verified)
+  if (params.preferredCandidateRepo?.trim()) {
+    const pref = params.preferredCandidateRepo.trim();
+    return {
+      status: 'FOUND_SINGLE',
+      repoCandidates: [pref],
+      vercelCandidates: vcHint
+        ? params.vercelInventory.filter((v) => v.name.toLowerCase() === vcHint || v.id.toLowerCase() === vcHint)
+        : [],
+      matchedGithubRepoId: params.repositories.find((r) => r.fullName.toLowerCase() === pref.toLowerCase())?.githubRepoId ?? null,
+      source: 'preferred_candidate',
+      evidence: `Có ứng viên ưu tiên cho ${params.projectCode}: ${pref} (chưa mặc định xác minh).`,
+      checkpointInstruction: `Owner xác nhận liên kết ${pref} cho ${params.projectCode} hoặc chọn repository khác.`,
+    };
+  }
+
+  // Priority 5: Name-token inventory search (never auto-links when ambiguous or unknown)
   const repoMatches = token.length >= 3
     ? params.repositories
         .filter((r) => r.fullName.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(token))
@@ -1139,15 +1341,20 @@ export function resolveCandidateFromInventory(params: {
       status: 'UNKNOWN',
       repoCandidates: [],
       vercelCandidates: [],
+      matchedGithubRepoId: null,
+      source: 'none',
       evidence: `Không tìm thấy bằng chứng repository hay Vercel project khớp "${params.projectName}" (${params.projectCode}) trong inventory hiện hữu.`,
-      checkpointInstruction: `Owner cần chỉ định repository GitHub chính thức (hoặc đánh dấu tạm chưa có mã nguồn) cho ${params.projectCode} (${params.projectName}).`,
+      checkpointInstruction: `Owner có thể: (1) Chỉ định repository chính thức, (2) Đánh dấu tạm chưa có mã nguồn, hoặc (3) Tạm hoãn thiết lập cho ${params.projectCode}.`,
     };
   }
   if (repoMatches.length === 1 && vcMatches.length <= 1) {
+    const matched = params.repositories.find((r) => r.fullName === repoMatches[0]);
     return {
       status: 'FOUND_SINGLE',
       repoCandidates: repoMatches,
       vercelCandidates: vcMatches,
+      matchedGithubRepoId: matched?.githubRepoId ?? vcMatches[0]?.githubRepoId ?? null,
+      source: 'inventory_name',
       evidence: `Phát hiện 1 ứng viên inventory khớp ${params.projectCode}: ${repoMatches[0]}${vcMatches[0] ? ` (Vercel: ${vcMatches[0].name})` : ''}.`,
       checkpointInstruction: `Cần Owner xác nhận liên kết ${repoMatches[0]} cho ${params.projectCode} trước khi xác minh live.`,
     };
@@ -1156,6 +1363,8 @@ export function resolveCandidateFromInventory(params: {
     status: 'AMBIGUOUS',
     repoCandidates: repoMatches,
     vercelCandidates: vcMatches,
+    matchedGithubRepoId: null,
+    source: 'inventory_name',
     evidence: `Tìm thấy ${repoMatches.length} repo và ${vcMatches.length} Vercel project khớp một phần "${params.projectName}".`,
     checkpointInstruction: `Owner chọn đúng 1 repository chính thức cho ${params.projectCode} — hệ thống không tự đoán theo tên.`,
   };
@@ -1334,7 +1543,7 @@ export async function discoverProjectFromRepository(params: {
   // Live GitHub discovery (reads metadata, repoId, default_branch, CI status by commit SHA, package.json, config filenames, .env.example names only!)
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.5.3',
+    'User-Agent': 'TIM-TECH-HUB/3.5.4',
     ...(params.forceFreshCi ? { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } : {}),
     ...(params.githubToken?.trim() ? { Authorization: `Bearer ${params.githubToken.trim()}` } : {}),
   };

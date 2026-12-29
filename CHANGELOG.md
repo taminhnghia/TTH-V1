@@ -1,5 +1,26 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.5.4 (2026-12-29) — Smart Resolution & Owner Checkpoint Final
+
+### Added & Fixed
+- **P0 PureOils (`TIM014`) Root-Cause Fix (`discoveryEngine.ts`, `server.ts`, `src/components/SetupWizardView.tsx`)**:
+  - Removed the `store.repositories.slice(0, 60)` dropdown truncation that hid repositories beyond index 60 (e.g., `taminhnghia/PURE-GLOBAL`).
+  - Added `fetchGithubRepositoryById()` hitting `GET https://api.github.com/repositories/:id` with `fetchWithRetryBackoff()` to resolve and verify access honestly (`accessible`, `not_found`, `forbidden`, `token_missing`) when a repo discovered from Vercel Git Link is missing from inventory cache.
+  - Unified `resolveCandidateFromInventory()` with 5-tier lookup: `discoveredRepoFullName` → numeric `discoveredGithubRepoId` cache → `vercelProjectHint` in `vercelInventory` (fixes `TIM014` `pure-global-360` no longer returning `UNKNOWN`) → `preferredCandidateRepo` → name-token search.
+  - Persisted `discoveredCandidate` onto project resources and merged it directly into `candidateRepos` so reverse lookup, candidate resolver, dropdown, and batch analysis always agree.
+  - Upgraded `POST /api/projects/:id/reverse-lookup-vercel` to respect strict read-only `dryRun`, auto-fetch missing GitHub IDs, upsert cache on real lookup, and resolve waiting checkpoints + write reversible `mappingChangeLog` on Owner confirmation.
+  - Added inline **Xác nhận repository tìm được** button on Batch Setup rows and in Owner Resolution Center.
+- **P0 `TIM002` (`NEXO ERP`) ↔ `TIM004` (`NEXO VinaOffice Suite`) Shared Platform Confirmation**:
+  - Upgraded `POST /api/projects/:id/shared-platform` with strict `dryRun`, `ownerDecision: 'shared_platform'`, secret check on notes, checkpoint resolution, and reversible `mappingChangeLog` (`shared_platform_confirm`) without deleting/merging profiles or auto-selecting legacy repos (`NEXO-ERP-Suite` / `NEXO-ERP-V1.0`).
+  - Added inline **Xác nhận dùng chung nền tảng TIM004** button on Batch Setup and Owner Center.
+- **Owner Resolution Center & Searchable Paginated Repository Picker (`server.ts`, `src/api.ts`, `src/components/SetupWizardView.tsx`, `src/types.ts`)**:
+  - Added `GET /api/owner/resolution-queue` consolidating unresolved Owner-waiting profiles with `blockerReason`, `evidence`, `proposedAction`, and `allowedActions` (excluding already-verified, approved, `NOT_REQUIRED`, `deferred`, `no_source`, and `sharedPlatformConfirmed` items by default).
+  - Added `POST /api/projects/:id/owner-decision` (`confirmed` | `deferred` | `no_source` | `pending` | `shared_platform`) with RBAC, strict `dryRun`, secret redaction/blocking, checkpoint auto-resolution, and preserving `TIM016`/`TIM018` resources untouched on `deferred`.
+  - Added `GET /api/inventory/github/repositories` (full pagination and search by name, URL, or numeric GitHub ID) and `POST /api/inventory/github/lookup-by-id` (live GitHub API lookup by numeric ID).
+  - Always logged `shared_platform_confirm` and `owner_decision_*` entries inside `recordMappingChangeLog()` (`resourceEngine.ts`) even when repo/Vercel fields remain unchanged.
+  - Added **Owner Center** tab with waiting count badge, **Tạm hoãn** / **Chưa có mã nguồn** / **Mở lại** controls, and searchable/paginated **Tìm repo** modal with **Tra ID live**.
+  - Bumped exported batch report JSON `schemaVersion` to `3.5.4` (`tth-v354-batch-report-...`).
+
 ## V3.5.3 (2026-12-29) — Automated Verification & One-Click Setup Completion
 
 ### Added & Fixed

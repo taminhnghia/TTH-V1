@@ -520,7 +520,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.5.3');
+    assert.equal(live.version, '3.5.4');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1023,7 +1023,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.5.3');
+      assert.equal(statusJson.schemaVersion, '3.5.4');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1586,7 +1586,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.5.3');
+  assert.equal(ev.sourceVersion, '3.5.4');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1685,7 +1685,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.5.3');
+  assert.equal(tim001.resources.github.sourceVersion, '3.5.4');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1799,7 +1799,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.5.3');
+      assert.equal(gwHealth.hubVersion, '3.5.4');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2741,7 +2741,7 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
       const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
       assert.equal(regRes.status, 200);
       const regJson = await regRes.json();
-      assert.equal(regJson.schemaVersion, '3.5.3');
+      assert.equal(regJson.schemaVersion, '3.5.4');
       assert.equal(regJson.total, 44);
       assert.equal(regJson.preservedVerifiedCodes.length, 5);
       assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
@@ -2818,8 +2818,8 @@ test('V3.5.2 Unit: Active Projects First, TIM001 version sync 3.4.0->3.5.2, TIM0
   const tim001 = seed.projects.find((p) => p.code === 'TIM001');
   tim001.version = '3.4.0';
   ensureProjectResourceDefaults(seed);
-  assert.equal(tim001.version, '3.5.3');
-  assert.equal(tim001.resources.github.sourceVersion, '3.5.3');
+  assert.equal(tim001.version, '3.5.4');
+  assert.equal(tim001.resources.github.sourceVersion, '3.5.4');
   assert.notEqual(tim001.resources.runtimeHealth?.status, 'healthy', 'Must not fake runtimeHealth on sync');
 
   // 2. TIM026 candidate taminhnghia/iMix- stays no_source without live proof, promotes only with live_api + verified
@@ -2983,7 +2983,7 @@ test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/ap
       });
       assert.equal(analyzeRes.status, 200);
       const analyzeJson = await analyzeRes.json();
-      assert.equal(analyzeJson.schemaVersion, '3.5.3');
+      assert.equal(analyzeJson.schemaVersion, '3.5.4');
       assert.equal(analyzeJson.total, 44);
       assert.equal(analyzeJson.items[0].registryClass, 'active');
       assert.equal(analyzeJson.activeSummary.activeTotal, 20);
@@ -3295,7 +3295,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       assert.equal(dryRes.status, 200);
       const dryJson = await dryRes.json();
       assert.equal(dryJson.dryRun, true);
-      assert.equal(dryJson.schemaVersion, '3.5.3');
+      assert.equal(dryJson.schemaVersion, '3.5.4');
 
       // 3. Cancel active job then run batch -> returns 6-stage results & separated metrics
       const cancelRes = await fetch(`${baseUrl}/api/jobs/${activeJobId}/cancel`, {
@@ -3311,7 +3311,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       });
       assert.equal(batchRes.status, 201);
       const batchJson = await batchRes.json();
-      assert.equal(batchJson.schemaVersion, '3.5.3');
+      assert.equal(batchJson.schemaVersion, '3.5.4');
       assert.equal(batchJson.executionMetrics.processingProgressPct, 100);
       assert.equal(batchJson.stageResults.length, 6);
       assert.equal(batchJson.job.progressPct, 100);
@@ -3338,7 +3338,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       const ecRes = await fetch(`${baseUrl}/api/ecosystem/contracts`, { headers: ownerHeaders });
       assert.equal(ecRes.status, 200);
       const ecJson = await ecRes.json();
-      assert.equal(ecJson.schemaVersion, '3.5.3');
+      assert.equal(ecJson.schemaVersion, '3.5.4');
       assert.equal(ecJson.total, 5);
       assert.equal(ecJson.autoCrossProjectAccess, false);
 
@@ -3367,6 +3367,303 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
   }
 });
 
+// --- V3.5.4: SMART RESOLUTION & OWNER CHECKPOINT FINAL ---
 
+test('V3.5.4 Unit: fetchGithubRepositoryById & unified PureOils TIM014 candidate resolver (mock)', async () => {
+  const { fetchGithubRepositoryById, resolveCandidateFromInventory } = await import('../discoveryEngine.ts');
 
+  // 1. Accessible repo #1514710143 (taminhnghia/PURE-GLOBAL)
+  const okLookup = await fetchGithubRepositoryById({
+    githubRepoId: 1514710143,
+    githubToken: 'ghp_FAKE_TOKEN_FOR_TEST_ONLY',
+    fetcher: async (url) => {
+      assert.equal(String(url), 'https://api.github.com/repositories/1514710143');
+      return new Response(
+        JSON.stringify({
+          id: 1514710143,
+          name: 'PURE-GLOBAL',
+          full_name: 'taminhnghia/PURE-GLOBAL',
+          owner: { login: 'taminhnghia' },
+          html_url: 'https://github.com/taminhnghia/PURE-GLOBAL',
+          default_branch: 'main',
+          private: true,
+          language: 'TypeScript',
+          description: 'Pure Global 360 platform',
+          updated_at: '2026-12-29T00:00:00.000Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    },
+  });
+  assert.equal(okLookup.found, true);
+  assert.equal(okLookup.accessStatus, 'accessible');
+  assert.equal(okLookup.repository?.fullName, 'taminhnghia/PURE-GLOBAL');
+  assert.equal(okLookup.repository?.githubRepoId, 1514710143);
 
+  // 2. Honest 404 & 403 status with zero secret leak
+  const notFoundLookup = await fetchGithubRepositoryById({
+    githubRepoId: 999999999,
+    githubToken: 'ghp_SUPER_SECRET_NEVER_LEAK',
+    fetcher: async () => new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 }),
+  });
+  assert.equal(notFoundLookup.found, false);
+  assert.equal(notFoundLookup.accessStatus, 'not_found');
+  assert.equal(notFoundLookup.evidence.includes('ghp_SUPER_SECRET_NEVER_LEAK'), false);
+
+  const forbiddenLookup = await fetchGithubRepositoryById({
+    githubRepoId: 1514710143,
+    githubToken: 'ghp_FORBIDDEN_TOKEN',
+    fetcher: async () => new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 }),
+  });
+  assert.equal(forbiddenLookup.found, false);
+  assert.equal(forbiddenLookup.accessStatus, 'forbidden');
+
+  // 3. TIM014 PureOils candidate resolution using Vercel reverse lookup hint (NO longer UNKNOWN!)
+  const pureRes = resolveCandidateFromInventory({
+    projectCode: 'TIM014',
+    projectName: 'PureOils',
+    repositories: [],
+    vercelProjectHint: 'pure-global-360',
+    vercelInventory: [
+      {
+        id: 'prj_pure_global_360',
+        name: 'pure-global-360',
+        teamId: 'team_tim',
+        teamSlug: 'tim-org',
+        scopeType: 'team',
+        repoFullName: 'taminhnghia/PURE-GLOBAL',
+        githubRepoId: 1514710143,
+        productionBranch: 'main',
+        productionUrl: 'https://pure-global-360.vercel.app',
+        domains: ['pure-global-360.vercel.app'],
+        latestDeploymentId: 'dpl_pure',
+        latestCommitSha: 'abc1234',
+        readyState: 'READY',
+      },
+    ],
+  });
+  assert.equal(pureRes.status, 'FOUND_SINGLE');
+  assert.equal(pureRes.repoCandidates[0], 'taminhnghia/PURE-GLOBAL');
+  assert.equal(pureRes.matchedGithubRepoId, 1514710143);
+  assert.equal(pureRes.source, 'vercel_git_link');
+});
+
+test('V3.5.4 Integration: PureOils unified flow, paginated search (>60 repos), TIM002/TIM004 shared platform, TIM011/TIM016/TIM018 Owner decisions & Owner Resolution Queue', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v354-'));
+  const prevAppMode = process.env.APP_MODE;
+  process.env.APP_MODE = 'experience_demo';
+  try {
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    const tim002 = seed.projects.find((p) => p.code === 'TIM002');
+    const tim004 = seed.projects.find((p) => p.code === 'TIM004');
+    const tim011 = seed.projects.find((p) => p.code === 'TIM011');
+    const tim014 = seed.projects.find((p) => p.code === 'TIM014');
+    const tim016 = seed.projects.find((p) => p.code === 'TIM016');
+    const tim018 = seed.projects.find((p) => p.code === 'TIM018');
+    assert.ok(tim002 && tim004 && tim011 && tim014 && tim016 && tim018);
+
+    // Seed 75 repositories so pagination beyond the old 60-item UI truncation is tested
+    seed.repositories = Array.from({ length: 74 }, (_, idx) => ({
+      id: `gh-repo-${idx + 1}`,
+      githubRepoId: 2000000 + idx,
+      name: `repo-${idx + 1}`,
+      owner: 'taminhnghia',
+      fullName: `taminhnghia/repo-${idx + 1}`,
+      url: `https://github.com/taminhnghia/repo-${idx + 1}`,
+      defaultBranch: 'main',
+      visibility: 'private',
+      language: 'TypeScript',
+      description: `Seeded repo ${idx + 1}`,
+      latestCommitSha: '',
+      pushedAt: null,
+      updatedAt: '2026-12-29T00:00:00.000Z',
+      readmeSnippet: '',
+      workflowsCount: 0,
+      buildStatus: 'unknown',
+      source: 'github_api',
+      syncedAt: '2026-12-29T00:00:00.000Z',
+    }));
+    // Put PURE-GLOBAL (#1514710143) past index 60 (index 74)
+    seed.repositories.push({
+      id: 'gh-1514710143',
+      githubRepoId: 1514710143,
+      name: 'PURE-GLOBAL',
+      owner: 'taminhnghia',
+      fullName: 'taminhnghia/PURE-GLOBAL',
+      url: 'https://github.com/taminhnghia/PURE-GLOBAL',
+      defaultBranch: 'main',
+      visibility: 'private',
+      language: 'TypeScript',
+      description: 'PureOils official repository',
+      latestCommitSha: '',
+      pushedAt: null,
+      updatedAt: '2026-12-29T00:00:00.000Z',
+      readmeSnippet: '',
+      workflowsCount: 0,
+      buildStatus: 'unknown',
+      source: 'github_api',
+      syncedAt: '2026-12-29T00:00:00.000Z',
+    });
+
+    // Ensure complete resource skeletons before setting test fixtures on TIM016 & TIM014
+    ensureProjectResourceDefaults(seed);
+
+    // Attach existing resource to TIM016 so we prove defer preserves it untouched
+    tim016.resources.github = {
+      ...tim016.resources.github,
+      repoFullName: 'taminhnghia/NESTRA-PRO',
+      githubRepoId: 888888,
+      branch: 'main',
+      status: 'linked_unverified',
+      verifiedAt: null,
+      lastError: null,
+      source: 'manual',
+    };
+
+    // Simulate PureOils discovered candidate from Vercel reverse lookup (not yet linked)
+    tim014.resources.github = {
+      ...tim014.resources.github,
+      repoFullName: '',
+      branch: 'main',
+      status: 'unlinked',
+    };
+    tim014.resources.discoveredCandidate = {
+      repoFullName: 'taminhnghia/PURE-GLOBAL',
+      githubRepoId: 1514710143,
+      defaultBranch: 'main',
+      url: 'https://github.com/taminhnghia/PURE-GLOBAL',
+      visibility: 'private',
+      vercelProjectId: 'prj_pure_global_360',
+      vercelProjectName: 'pure-global-360',
+      source: 'vercel_git_link',
+      accessStatus: 'cached',
+      evidence: 'Tìm thấy từ Vercel pure-global-360 → taminhnghia/PURE-GLOBAL (#1514710143).',
+      discoveredAt: '2026-12-29T00:00:00.000Z',
+    };
+
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+
+      // 1. Paginated GitHub inventory search by name, URL, and numeric ID #1514710143
+      const p1 = await (await fetch(`${baseUrl}/api/inventory/github/repositories?page=1&pageSize=30`, { headers: ownerHeaders })).json();
+      assert.equal(p1.total, 75);
+      assert.equal(p1.totalPages, 3);
+      assert.equal(p1.hasMore, true);
+      assert.equal(p1.items.length, 30);
+
+      const byId = await (await fetch(`${baseUrl}/api/inventory/github/repositories?q=1514710143`, { headers: ownerHeaders })).json();
+      assert.equal(byId.total, 1);
+      assert.equal(byId.items[0].fullName, 'taminhnghia/PURE-GLOBAL');
+
+      const byUrl = await (await fetch(`${baseUrl}/api/inventory/github/repositories?q=github.com/taminhnghia/PURE-GLOBAL`, { headers: ownerHeaders })).json();
+      assert.equal(byUrl.total, 1);
+
+      // 2. PureOils appears in batch analyze candidateRepos with discoveredCandidate (NEVER missing!)
+      const batchAnalyze = await (await fetch(`${baseUrl}/api/batch/analyze`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectIds: [tim014.id] }),
+      })).json();
+      const pureItem = batchAnalyze.items[0];
+      assert.equal(pureItem.status, 'NEEDS_OWNER_RESOLUTION');
+      assert.ok(pureItem.candidateRepos.some((c) => c.fullName === 'taminhnghia/PURE-GLOBAL'));
+      assert.equal(pureItem.discoveredCandidate.githubRepoId, 1514710143);
+
+      // 3. Dry-run owner-decision MUST be read-only
+      const dryConfirm = await (await fetch(`${baseUrl}/api/projects/${tim014.id}/owner-decision`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          decision: 'confirmed',
+          repoFullName: 'taminhnghia/PURE-GLOBAL',
+          githubRepoId: 1514710143,
+          dryRun: true,
+        }),
+      })).json();
+      assert.equal(dryConfirm.dryRun, true);
+      assert.equal(dryConfirm.persisted, false);
+
+      // 4. Owner confirms PureOils repo -> linked_unverified + reversible changelog
+      const confirmPure = await (await fetch(`${baseUrl}/api/projects/${tim014.id}/owner-decision`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          decision: 'confirmed',
+          repoFullName: 'taminhnghia/PURE-GLOBAL',
+          githubRepoId: 1514710143,
+        }),
+      })).json();
+      assert.equal(confirmPure.ok, true);
+      assert.equal(confirmPure.project.resources.github.repoFullName, 'taminhnghia/PURE-GLOBAL');
+      assert.equal(confirmPure.project.resources.github.status, 'linked_unverified');
+      assert.ok(confirmPure.changelogEntry);
+
+      // 5. TIM002 <-> TIM004 shared platform confirmation (dry-run read-only first, then persist)
+      const dryShared = await (await fetch(`${baseUrl}/api/projects/${tim002.id}/shared-platform`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ sharedPlatformWith: 'TIM004', confirmed: true, dryRun: true }),
+      })).json();
+      assert.equal(dryShared.dryRun, true);
+      assert.equal(dryShared.persisted, false);
+
+      const confirmShared = await (await fetch(`${baseUrl}/api/projects/${tim002.id}/shared-platform`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ sharedPlatformWith: 'TIM004', confirmed: true }),
+      })).json();
+      assert.equal(confirmShared.sharedPlatformWith, 'TIM004');
+      assert.equal(confirmShared.sharedPlatformConfirmed, true);
+      assert.equal(confirmShared.project.resources.ownerDecision, 'shared_platform');
+      assert.ok(confirmShared.changelogEntry);
+
+      // 6. TIM011 NEXA marked no_source; TIM016/TIM018 deferred preserving TIM016 existing repo
+      const nexaDec = await (await fetch(`${baseUrl}/api/projects/${tim011.id}/owner-decision`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ decision: 'no_source', note: 'Chưa có repo trên GitHub' }),
+      })).json();
+      assert.equal(nexaDec.decision, 'no_source');
+
+      const pro16Dec = await (await fetch(`${baseUrl}/api/projects/${tim016.id}/owner-decision`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ decision: 'deferred', note: 'Bảo toàn NESTRA Pro riêng biệt' }),
+      })).json();
+      assert.equal(pro16Dec.externalResourcesUntouched, true);
+      assert.equal(pro16Dec.project.resources.github.repoFullName, 'taminhnghia/NESTRA-PRO');
+
+      const pro18Dec = await (await fetch(`${baseUrl}/api/projects/${tim018.id}/owner-decision`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ decision: 'deferred', note: 'Bảo toàn NTRIP Pro riêng biệt' }),
+      })).json();
+      assert.equal(pro18Dec.externalResourcesUntouched, true);
+
+      // 7. Owner Resolution Queue excludes confirmed, shared_platform, no_source & deferred by default
+      const queueDefault = await (await fetch(`${baseUrl}/api/owner/resolution-queue`, { headers: ownerHeaders })).json();
+      assert.equal(queueDefault.schemaVersion, '3.5.4');
+      const codesInQueue = new Set(queueDefault.items.map((x) => x.projectCode));
+      assert.equal(codesInQueue.has('TIM014'), false);
+      assert.equal(codesInQueue.has('TIM002'), false);
+      assert.equal(codesInQueue.has('TIM011'), false);
+      assert.equal(codesInQueue.has('TIM016'), false);
+      assert.equal(codesInQueue.has('TIM018'), false);
+
+      // 8. Secret blocking on owner-decision note
+      const badNoteRes = await fetch(`${baseUrl}/api/projects/${tim011.id}/owner-decision`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ decision: 'deferred', note: 'token ghp_1234567890abcdefghijklmnop1234567890' }),
+      });
+      assert.equal(badNoteRes.status, 400);
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

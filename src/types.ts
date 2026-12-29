@@ -341,7 +341,18 @@ export interface MappingChangeLogEntry {
   projectId: string;
   projectCode: string;
   projectName: string;
-  action: 'batch_apply' | 'discover_apply' | 'manual_link' | 'bulk_confirm_candidate' | 'vercel_reverse_lookup' | 'rollback';
+  action:
+    | 'batch_apply'
+    | 'discover_apply'
+    | 'manual_link'
+    | 'bulk_confirm_candidate'
+    | 'vercel_reverse_lookup'
+    | 'shared_platform_confirm'
+    | 'owner_decision_confirm'
+    | 'owner_decision_defer'
+    | 'owner_decision_no_source'
+    | 'owner_decision_reopen'
+    | 'rollback';
   actor: string;
   reason: string;
   before: MappingResourceSnapshot;
@@ -350,6 +361,30 @@ export interface MappingChangeLogEntry {
   rolledBackAt?: string | null;
   rolledBackBy?: string | null;
   rollbackOfId?: string | null;
+}
+
+export type OwnerDecisionKind =
+  | 'pending'
+  | 'confirmed'
+  | 'deferred'
+  | 'no_source'
+  | 'shared_platform';
+
+export interface DiscoveredRepoCandidate {
+  repoFullName: string;
+  githubRepoId: number | null;
+  defaultBranch?: string | null;
+  url?: string | null;
+  visibility?: 'public' | 'private' | 'unknown';
+  vercelProjectId: string | null;
+  vercelProjectName: string | null;
+  teamId?: string | null;
+  teamSlug?: string | null;
+  productionUrl?: string | null;
+  source: 'vercel_git_link' | 'prod_deploy_source' | 'github_id_lookup' | 'github_inventory' | 'owner_confirmed';
+  accessStatus: 'accessible' | 'cached' | 'not_found' | 'forbidden' | 'token_missing' | 'unverified';
+  evidence: string;
+  discoveredAt: string;
 }
 
 export interface ProjectResourceConfig {
@@ -367,6 +402,11 @@ export interface ProjectResourceConfig {
   platformPreference?: PlatformPreference;
   sharedPlatformWith?: string | null;
   sharedPlatformConfirmed?: boolean;
+  ownerDecision?: OwnerDecisionKind;
+  ownerDecisionNote?: string | null;
+  ownerDecisionAt?: string | null;
+  ownerDecisionBy?: string | null;
+  discoveredCandidate?: DiscoveredRepoCandidate | null;
   suggestedLifecycle?: LifecycleStatus | null;
   updatedAt: string;
   updatedBy: string;
@@ -1899,6 +1939,39 @@ export interface BatchResolutionItem {
   stageResults?: BatchStageResult[];
   activeService?: string | null;
   unverifiedLinked?: boolean;
+  // V3.5.4 Smart Resolution & Owner Checkpoint Final
+  ownerDecision?: OwnerDecisionKind;
+  ownerDecisionNote?: string | null;
+  ownerDecisionAt?: string | null;
+  discoveredCandidate?: DiscoveredRepoCandidate | null;
+  proposedAction?: string | null;
+  blockerReason?: string | null;
+}
+
+export interface OwnerResolutionQueueItem {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  registryClass: ProjectRegistryClass;
+  platformPreference: PlatformPreference;
+  status: BatchResolutionStatus;
+  ownerDecision: OwnerDecisionKind;
+  ownerDecisionNote: string | null;
+  ownerDecisionAt: string | null;
+  blockerReason: string;
+  evidence: string;
+  proposedAction: string;
+  currentRepo: string;
+  vercelProjectName: string | null;
+  vercelReverseLookupHint: string | null;
+  sharedPlatformWith: string | null;
+  sharedPlatformConfirmed: boolean;
+  discoveredCandidate: DiscoveredRepoCandidate | null;
+  candidateRepo: string | null;
+  candidateRepos: SmartMappingOption[];
+  verificationMatrix?: ProjectVerificationMatrix;
+  checkpointId: string | null;
+  allowedActions: Array<'confirm_discovered' | 'confirm_shared_platform' | 'assign_repo' | 'defer' | 'mark_no_source' | 'reopen'>;
 }
 
 export interface ServiceAccessCheckItem {

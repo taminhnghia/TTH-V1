@@ -1167,7 +1167,15 @@ export function recordMappingChangeLog(
   store: HubStore,
   entry: Omit<MappingChangeLogEntry, 'id' | 'at'> & { id?: string; at?: string }
 ): MappingChangeLogEntry | null {
-  if (!mappingSnapshotsDiffer(entry.before, entry.after) && entry.action !== 'rollback') {
+  const alwaysLogActions = new Set([
+    'rollback',
+    'shared_platform_confirm',
+    'owner_decision_confirm',
+    'owner_decision_defer',
+    'owner_decision_no_source',
+    'owner_decision_reopen',
+  ]);
+  if (!mappingSnapshotsDiffer(entry.before, entry.after) && !alwaysLogActions.has(entry.action)) {
     return null;
   }
   if (!Array.isArray(store.mappingChangeLog)) store.mappingChangeLog = [];

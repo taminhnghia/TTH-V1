@@ -14,6 +14,8 @@ import {
   CheckCircle2,
   XCircle,
   Download,
+  Search,
+  UserCheck,
 } from 'lucide-react';
 import type {
   AutomationCheckpoint,
@@ -22,7 +24,10 @@ import type {
   HubStore,
   Lang,
   MappingChangeLogEntry,
+  OwnerDecisionKind,
+  OwnerResolutionQueueItem,
   ProjectRegistryClass,
+  RepositoryRecord,
 } from '../types.ts';
 import { formatDateTime, tr } from '../i18n.ts';
 import {
@@ -33,9 +38,12 @@ import {
   fetchAutomationCheckpoints,
   fetchAutomationJobs,
   fetchCanonicalRegistry,
+  fetchGithubRepositories,
   fetchMappingChangeLog,
+  fetchOwnerResolutionQueue,
   fetchProjectResources,
   investigateProjectVercel404,
+  lookupGithubRepositoryById,
   resolveAutomationCheckpoint,
   resolveProjectCandidate,
   resumeAutomationJob,
@@ -44,7 +52,9 @@ import {
   rollbackMappingChange,
   runBatchSetup,
   runOneClickSetup,
+  submitOwnerDecision,
   syncProjectResources,
+  updateProjectSharedPlatform,
   verifyProjectResources,
   type ProjectResourcesResponse,
 } from '../api.ts';
@@ -124,7 +134,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     [store.projects]
   );
 
-  const [wizardMode, setWizardMode] = useState<'quick' | 'batch' | 'advanced'>('quick');
+  const [wizardMode, setWizardMode] = useState<'quick' | 'batch' | 'owner_center' | 'advanced'>('quick');
   const [step, setStep] = useState(1);
   const [projectId, setProjectId] = useState(initialProjectId || activeProjects[0]?.id || '');
   const [serviceIds, setServiceIds] = useState<string[]>(['github', 'vercel', 'supabase', 'gemini']);
@@ -205,6 +215,25 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
   } | null>(null);
   const [retryingFailedId, setRetryingFailedId] = useState<string | null>(null);
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  // V3.5.4 Owner Resolution Center & Searchable Paginated Repository Picker state
+  const [ownerQueue, setOwnerQueue] = useState<OwnerResolutionQueueItem[]>([]);
+  const [ownerWaitingCount, setOwnerWaitingCount] = useState<number>(0);
+  const [showResolvedQueue, setShowResolvedQueue] = useState<boolean>(false);
+  const [loadingOwnerQueue, setLoadingOwnerQueue] = useState<boolean>(false);
+  const [pickerProject, setPickerProject] = useState<{ id: string; code: string; name: string } | null>(null);
+  const [pickerQuery, setPickerQuery] = useState<string>('');
+  const [pickerPage, setPickerPage] = useState<number>(1);
+  const [pickerLoading, setPickerLoading] = useState<boolean>(false);
+  const [pickerResult, setPickerResult] = useState<{
+    items: RepositoryRecord[];
+    total: number;
+    page: number;
+    totalPages: number;
+    hasMore: boolean;
+    totalInventory: number;
+  } | null>(null);
+  const [pickerIdInput, setPickerIdInput] = useState<string>('');
+  const [pickerIdBusy, setPickerIdBusy] = useState<boolean>(false);
 
   useEffect(() => {
     if (!liveProgress?.active) return;
@@ -218,13 +247,27 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
 
   const project = activeProjects.find((p) => p.id === projectId) || activeProjects[0];
 
+  const loadOwnerQueue = useCallback(async (includeResolved = showResolvedQueue) => {
+    setLoadingOwnerQueue(true);
+    try {
+      const qRes = await fetchOwnerResolutionQueue(includeResolved);
+      setOwnerQueue(qRes.items || []);
+      setOwnerWaitingCount(qRes.waitingCount ?? 0);
+    } catch {
+      // Keep UI usable even if optional queue fails
+    } finally {
+      setLoadingOwnerQueue(false);
+    }
+  }, [showResolvedQueue]);
+
   const loadAutomationState = useCallback(async () => {
     try {
-      const [jobsRes, chkRes, regRes, logRes] = await Promise.all([
+      const [jobsRes, chkRes, regRes, logRes, qRes] = await Promise.all([
         fetchAutomationJobs(),
         fetchAutomationCheckpoints(),
         fetchCanonicalRegistry().catch(() => null),
         fetchMappingChangeLog().catch(() => null),
+        fetchOwnerResolutionQueue(showResolvedQueue).catch(() => null),
       ]);
       setJobs(jobsRes.jobs || []);
       setCheckpoints(chkRes.checkpoints || []);
@@ -235,10 +278,14 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
       if (logRes) {
         setChangeLogs(logRes.entries || []);
       }
+      if (qRes) {
+        setOwnerQueue(qRes.items || []);
+        setOwnerWaitingCount(qRes.waitingCount ?? 0);
+      }
     } catch {
       // Keep UI usable even if optional endpoints are unavailable
     }
-  }, []);
+  }, [showResolvedQueue]);
 
   useEffect(() => {
     void loadAutomationState();
@@ -568,12 +615,156 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
       const res = await reverseLookupVercelProject(item.projectId, {
         vercelProjectNameOrId: item.vercelReverseLookupHint || item.vercelProjectName || undefined,
         apply: false,
+        dryRun,
       });
-      onNotify(res.evidence, res.found ? 'info' : 'error');
+      onNotify(
+        `${dryRun ? '[Dry-run] ' : ''}${res.evidence}${res.discoveredCandidate ? ` · Sẵn sàng nhấn "Xác nhận repository tìm được".` : ''}`,
+        res.found ? 'info' : 'error'
+      );
+      if (!dryRun && res.found) {
+        await Promise.all([loadAutomationState(), onRefresh(), handleAnalyzeBatch()]);
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Truy ngược Vercel thất bại', 'error');
     } finally {
       setRowBusyId(null);
+    }
+  };
+
+  const handleConfirmDiscoveredRepo = async (
+    targetProjectId: string,
+    vercelHint?: string | null,
+    expectedRepo?: string | null
+  ) => {
+    setRowBusyId(targetProjectId);
+    try {
+      const res = await reverseLookupVercelProject(targetProjectId, {
+        vercelProjectNameOrId: vercelHint || undefined,
+        apply: !dryRun,
+        dryRun,
+      });
+      if (dryRun) {
+        onNotify(
+          `[Dry-run] Sẽ xác nhận ${res.repoFullName || expectedRepo || 'repository'} (không ghi dữ liệu). Tắt Dry-run để áp dụng.`,
+          res.found ? 'info' : 'error'
+        );
+      } else if (res.applied) {
+        onNotify(`Đã xác nhận repository ${res.repoFullName} (linked_unverified).`);
+        await Promise.all([loadAutomationState(), onRefresh(), batchItems.length > 0 ? handleAnalyzeBatch() : Promise.resolve()]);
+      } else {
+        onNotify(res.evidence, 'error');
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Xác nhận repository tìm được thất bại', 'error');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const handleConfirmSharedPlatform = async (targetProjectId: string, partnerCode: string) => {
+    setRowBusyId(targetProjectId);
+    try {
+      const res = await updateProjectSharedPlatform(targetProjectId, {
+        sharedPlatformWith: partnerCode,
+        confirmed: true,
+        dryRun,
+      });
+      if (dryRun) {
+        onNotify(`[Dry-run] Sẽ xác nhận dùng chung nền tảng ${partnerCode} (không ghi dữ liệu).`);
+      } else {
+        onNotify(`Đã xác nhận dùng chung nền tảng kỹ thuật ${res.sharedPlatformWith} (không nhân bản deployment/DB).`);
+        await Promise.all([loadAutomationState(), onRefresh(), batchItems.length > 0 ? handleAnalyzeBatch() : Promise.resolve()]);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Xác nhận dùng chung nền tảng thất bại', 'error');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const handleOwnerDecision = async (
+    targetProjectId: string,
+    decision: OwnerDecisionKind,
+    options?: { note?: string; repoFullName?: string; githubRepoId?: number | null; sharedPlatformWith?: string | null }
+  ) => {
+    setRowBusyId(targetProjectId);
+    try {
+      const res = await submitOwnerDecision(targetProjectId, {
+        decision,
+        note: options?.note,
+        repoFullName: options?.repoFullName,
+        githubRepoId: options?.githubRepoId,
+        sharedPlatformWith: options?.sharedPlatformWith,
+        dryRun,
+      });
+      if (dryRun) {
+        onNotify(`[Dry-run] Sẽ ghi nhận quyết định "${decision}" (không ghi dữ liệu).`);
+      } else {
+        const label =
+          decision === 'deferred'
+            ? 'Đã tạm hoãn (giữ nguyên tài nguyên hiện hữu).'
+            : decision === 'no_source'
+            ? 'Đã đánh dấu tạm chưa có mã nguồn.'
+            : decision === 'pending'
+            ? 'Đã mở lại yêu cầu xử lý.'
+            : `Đã ghi nhận quyết định "${decision}".`;
+        onNotify(label);
+        await Promise.all([loadAutomationState(), onRefresh(), batchItems.length > 0 ? handleAnalyzeBatch() : Promise.resolve()]);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể ghi nhận quyết định của Owner', 'error');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const loadPickerRepos = useCallback(async (q: string, page: number) => {
+    setPickerLoading(true);
+    try {
+      const res = await fetchGithubRepositories({ q, page, pageSize: 30 });
+      setPickerResult({
+        items: res.items || [],
+        total: res.total || 0,
+        page: res.page || 1,
+        totalPages: res.totalPages || 1,
+        hasMore: Boolean(res.hasMore),
+        totalInventory: res.totalInventory || 0,
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không tải được danh sách repository', 'error');
+    } finally {
+      setPickerLoading(false);
+    }
+  }, [onNotify]);
+
+  const openRepoPicker = (target: { id: string; code: string; name: string }, initialQuery = '') => {
+    setPickerProject(target);
+    setPickerQuery(initialQuery);
+    setPickerPage(1);
+    setPickerIdInput(/^\d+$/.test(initialQuery.trim()) ? initialQuery.trim() : '');
+    void loadPickerRepos(initialQuery, 1);
+  };
+
+  const handleLookupRepoById = async () => {
+    const num = Number(pickerIdInput.replace(/^#/, '').trim());
+    if (!Number.isInteger(num) || num <= 0) {
+      onNotify('Nhập GitHub repository ID là số nguyên dương (ví dụ: 1514710143).', 'error');
+      return;
+    }
+    setPickerIdBusy(true);
+    try {
+      const res = await lookupGithubRepositoryById(num, { addToCache: !dryRun, dryRun });
+      onNotify(res.evidence, res.found ? 'info' : 'error');
+      if (res.found && res.repository) {
+        setPickerQuery(String(res.repository.githubRepoId));
+        setPickerPage(1);
+        await loadPickerRepos(String(res.repository.githubRepoId), 1);
+        if (!dryRun && res.addedToCache) await onRefresh();
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Tra cứu GitHub ID thất bại', 'error');
+    } finally {
+      setPickerIdBusy(false);
     }
   };
 
@@ -606,12 +797,12 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
   const handleRowResolveCandidate = async (item: BatchResolutionItem) => {
     setRowBusyId(item.projectId);
     try {
-      const res = await resolveProjectCandidate(item.projectId, true);
+      const res = await resolveProjectCandidate(item.projectId, !dryRun, dryRun);
       onNotify(
-        `[${res.status}] ${res.evidence}${res.checkpointInstruction ? ` ${res.checkpointInstruction}` : ''}`,
+        `${dryRun ? '[Dry-run] ' : ''}[${res.status}] ${res.evidence}${res.checkpointInstruction ? ` ${res.checkpointInstruction}` : ''}`,
         res.status === 'FOUND_SINGLE' ? 'info' : 'error'
       );
-      await Promise.all([loadAutomationState(), onRefresh()]);
+      await Promise.all([loadAutomationState(), onRefresh(), batchItems.length > 0 ? handleAnalyzeBatch() : Promise.resolve()]);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Rà soát ứng viên thất bại', 'error');
     } finally {
@@ -724,7 +915,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
       }
     }
     const payload = {
-      schemaVersion: '3.5.3',
+      schemaVersion: '3.5.4',
       exportedAt: new Date().toISOString(),
       job: lastBatchJob,
       executionMetrics: lastBatchJob?.executionMetrics || null,
@@ -740,7 +931,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tth-v353-batch-report-${exportItems.length}-projects-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `tth-v354-batch-report-${exportItems.length}-projects-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -828,6 +1019,21 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
           >
             <Layers className="w-3.5 h-3.5" />
             {tr(lang, 'Batch Setup', 'Batch Setup')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setWizardMode('owner_center');
+              void loadOwnerQueue(showResolvedQueue);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+              wizardMode === 'owner_center'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            {tr(lang, 'Owner Center', 'Owner Center')} ({ownerWaitingCount})
           </button>
           <button
             type="button"
@@ -1573,6 +1779,32 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                         </div>
                       </label>
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {item.discoveredCandidate?.repoFullName && !item.currentRepo && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleConfirmDiscoveredRepo(
+                                item.projectId,
+                                item.discoveredCandidate?.vercelProjectName || item.vercelReverseLookupHint,
+                                item.discoveredCandidate?.repoFullName
+                              )
+                            }
+                            disabled={rowBusyId === item.projectId}
+                            className="px-2 py-1 rounded border border-emerald-500 bg-emerald-600 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Xác nhận repository tìm được
+                          </button>
+                        )}
+                        {item.sharedPlatformWith && !item.sharedPlatformConfirmed && (
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmSharedPlatform(item.projectId, item.sharedPlatformWith!)}
+                            disabled={rowBusyId === item.projectId}
+                            className="px-2 py-1 rounded border border-violet-500 bg-violet-600 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Xác nhận dùng chung nền tảng {item.sharedPlatformWith}
+                          </button>
+                        )}
                         {item.vercelReverseLookupHint && (
                           <button
                             type="button"
@@ -1613,29 +1845,62 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                             Rà soát ứng viên
                           </button>
                         )}
+                        {!item.preservedVerified &&
+                          (item.status === 'UNKNOWN' || item.status === 'NEEDS_OWNER_RESOLUTION' || item.status === 'NEEDS_AUTHORIZATION') && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOwnerDecision(item.projectId, 'deferred')}
+                                disabled={rowBusyId === item.projectId}
+                                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer disabled:opacity-50"
+                              >
+                                Tạm hoãn
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOwnerDecision(item.projectId, 'no_source')}
+                                disabled={rowBusyId === item.projectId}
+                                className="px-2 py-1 rounded border border-amber-300 dark:border-amber-800 text-[10px] font-medium text-amber-800 dark:text-amber-300 cursor-pointer disabled:opacity-50"
+                              >
+                                Chưa có mã nguồn
+                              </button>
+                            </>
+                          )}
                         {item.status !== 'NOT_REQUIRED' && (item.candidateRepos.length > 0 || item.status === 'UNKNOWN' || item.status === 'NEEDS_OWNER_RESOLUTION') && (
-                          <select
-                            value={repoOverrides[item.projectId] || ''}
-                            onChange={(e) =>
-                              setRepoOverrides((prev) => ({
-                                ...prev,
-                                [item.projectId]: e.target.value,
-                              }))
-                            }
-                            className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] max-w-[200px]"
-                          >
-                            <option value="">Chọn repo chính thức...</option>
-                            {item.candidateRepos.map((opt) => (
-                              <option key={opt.repositoryId} value={opt.fullName}>
-                                {opt.fullName} ({opt.confidence}%)
-                              </option>
-                            ))}
-                            {store.repositories.slice(0, 60).map((r) => (
-                              <option key={r.id} value={r.fullName}>
-                                {r.fullName}
-                              </option>
-                            ))}
-                          </select>
+                          <>
+                            <select
+                              value={repoOverrides[item.projectId] || ''}
+                              onChange={(e) =>
+                                setRepoOverrides((prev) => ({
+                                  ...prev,
+                                  [item.projectId]: e.target.value,
+                                }))
+                              }
+                              className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] max-w-[210px]"
+                            >
+                              <option value="">Chọn repo chính thức ({store.repositories.length})...</option>
+                              {item.candidateRepos.map((opt) => (
+                                <option key={`cand-${opt.repositoryId}-${opt.fullName}`} value={opt.fullName}>
+                                  ★ {opt.fullName} ({opt.confidence}%)
+                                </option>
+                              ))}
+                              {store.repositories
+                                .filter((r) => !item.candidateRepos.some((c) => c.fullName.toLowerCase() === r.fullName.toLowerCase()))
+                                .map((r) => (
+                                  <option key={r.id} value={r.fullName}>
+                                    {r.fullName}{r.githubRepoId ? ` (#${r.githubRepoId})` : ''}
+                                  </option>
+                                ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => openRepoPicker({ id: item.projectId, code: item.projectCode, name: item.projectName }, item.discoveredCandidate?.githubRepoId ? String(item.discoveredCandidate.githubRepoId) : '')}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                            >
+                              <Search className="w-3 h-3" />
+                              Tìm repo
+                            </button>
+                          </>
                         )}
                         <span className={`font-mono text-[11px] font-semibold uppercase ${tone}`}>
                           {item.status}
@@ -1776,6 +2041,344 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* V3.5.4 OWNER RESOLUTION CENTER */}
+      {wizardMode === 'owner_center' && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                Owner Resolution Center · {ownerWaitingCount} hồ sơ đang chờ xác nhận
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tập trung duy nhất các hồ sơ cần quyết định của Owner. Không yêu cầu xác nhận lại các liên kết đã duyệt hoặc đã xác minh.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dryRun}
+                  onChange={(e) => setDryRun(e.target.checked)}
+                  className="accent-blue-700"
+                />
+                Dry-run (không ghi)
+              </label>
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showResolvedQueue}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setShowResolvedQueue(checked);
+                    void loadOwnerQueue(checked);
+                  }}
+                  className="accent-blue-700"
+                />
+                Hiện cả đã xử lý
+              </label>
+              <button
+                type="button"
+                onClick={() => void loadOwnerQueue(showResolvedQueue)}
+                disabled={loadingOwnerQueue}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-medium cursor-pointer disabled:opacity-50"
+              >
+                {loadingOwnerQueue ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                Làm mới
+              </button>
+            </div>
+          </div>
+
+          {ownerQueue.length === 0 ? (
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/20 px-4 py-6 text-center text-xs text-emerald-800 dark:text-emerald-300">
+              Không còn hồ sơ nào đang chờ quyết định của Owner.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+              {ownerQueue.map((item) => (
+                <div key={item.projectId} className="p-4 flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                  <div className="space-y-1.5 min-w-0 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">{item.projectCode}</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">{item.projectName}</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        {REGISTRY_CLASS_LABEL[item.registryClass]}
+                      </span>
+                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">
+                        {item.status}
+                      </span>
+                      {item.ownerDecision !== 'pending' && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300">
+                          Quyết định: {item.ownerDecision}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-rose-700 dark:text-rose-400">
+                      <strong>Nguyên nhân vướng mắc:</strong> {item.blockerReason}
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      <strong>Bằng chứng:</strong> {item.evidence}
+                    </p>
+                    {item.discoveredCandidate && (
+                      <p className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                        Tìm thấy: {item.discoveredCandidate.repoFullName}
+                        {item.discoveredCandidate.githubRepoId ? ` (#${item.discoveredCandidate.githubRepoId})` : ''}
+                        {item.discoveredCandidate.vercelProjectName ? ` ← Vercel ${item.discoveredCandidate.vercelProjectName}` : ''}
+                        {` [${item.discoveredCandidate.accessStatus}]`}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-blue-800 dark:text-blue-300">
+                      <strong>Phương án đề xuất:</strong> {item.proposedAction}
+                    </p>
+                    {item.currentRepo && (
+                      <p className="text-[11px] font-mono text-slate-500">Repo hiện tại: {item.currentRepo}</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {item.allowedActions.includes('confirm_discovered') && item.discoveredCandidate && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleConfirmDiscoveredRepo(
+                            item.projectId,
+                            item.discoveredCandidate?.vercelProjectName || item.vercelReverseLookupHint,
+                            item.discoveredCandidate?.repoFullName
+                          )
+                        }
+                        disabled={rowBusyId === item.projectId}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Xác nhận repository tìm được
+                      </button>
+                    )}
+                    {item.vercelReverseLookupHint && !item.discoveredCandidate && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          reverseLookupVercelProject(item.projectId, {
+                            vercelProjectNameOrId: item.vercelReverseLookupHint || undefined,
+                            apply: false,
+                            dryRun,
+                          })
+                            .then((res) => {
+                              onNotify(res.evidence, res.found ? 'info' : 'error');
+                              if (!dryRun && res.found) void loadOwnerQueue(showResolvedQueue);
+                            })
+                            .catch((err) => onNotify(err instanceof Error ? err.message : 'Lỗi truy ngược Vercel', 'error'))
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-violet-300 dark:border-violet-800 text-violet-800 dark:text-violet-300 text-[11px] font-medium cursor-pointer"
+                      >
+                        Truy ngược Vercel
+                      </button>
+                    )}
+                    {item.allowedActions.includes('confirm_shared_platform') && item.sharedPlatformWith && (
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmSharedPlatform(item.projectId, item.sharedPlatformWith!)}
+                        disabled={rowBusyId === item.projectId}
+                        className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Xác nhận dùng chung nền tảng {item.sharedPlatformWith}
+                      </button>
+                    )}
+                    {item.allowedActions.includes('assign_repo') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openRepoPicker(
+                            { id: item.projectId, code: item.projectCode, name: item.projectName },
+                            item.discoveredCandidate?.githubRepoId ? String(item.discoveredCandidate.githubRepoId) : ''
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        Chọn / tìm repo
+                      </button>
+                    )}
+                    {item.allowedActions.includes('defer') && (
+                      <button
+                        type="button"
+                        onClick={() => handleOwnerDecision(item.projectId, 'deferred')}
+                        disabled={rowBusyId === item.projectId}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        Tạm hoãn
+                      </button>
+                    )}
+                    {item.allowedActions.includes('mark_no_source') && (
+                      <button
+                        type="button"
+                        onClick={() => handleOwnerDecision(item.projectId, 'no_source')}
+                        disabled={rowBusyId === item.projectId}
+                        className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        Chưa có mã nguồn
+                      </button>
+                    )}
+                    {item.allowedActions.includes('reopen') && (
+                      <button
+                        type="button"
+                        onClick={() => handleOwnerDecision(item.projectId, 'pending')}
+                        disabled={rowBusyId === item.projectId}
+                        className="px-2.5 py-1.5 rounded-lg border border-blue-300 dark:border-blue-800 text-blue-800 dark:text-blue-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        Mở lại
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* V3.5.4 Searchable & Paginated GitHub Repository Picker Modal */}
+      {pickerProject && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Tìm repository cho {pickerProject.code} · {pickerProject.name}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Tìm theo tên, URL hoặc GitHub repository ID (không giới hạn 60 repo). Hỗ trợ tra cứu trực tiếp qua GitHub API khi repo chưa có trong cache.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPickerProject(null)}
+                className="text-xs px-2 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={pickerQuery}
+                  onChange={(e) => setPickerQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      setPickerPage(1);
+                      void loadPickerRepos(pickerQuery, 1);
+                    }
+                  }}
+                  placeholder="Tìm tên repo, URL hoặc ID..."
+                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickerPage(1);
+                    void loadPickerRepos(pickerQuery, 1);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                >
+                  Tìm
+                </button>
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={pickerIdInput}
+                  onChange={(e) => setPickerIdInput(e.target.value)}
+                  placeholder="Tra cứu trực tiếp GitHub ID (vd: 1514710143)"
+                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleLookupRepoById()}
+                  disabled={pickerIdBusy}
+                  className="px-3 py-1.5 rounded-lg border border-emerald-400 text-emerald-800 dark:text-emerald-300 text-xs font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  {pickerIdBusy ? 'Đang tìm...' : 'Tra ID live'}
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+              {pickerLoading ? (
+                <div className="p-6 text-center text-xs text-slate-500">Đang tải danh sách repository...</div>
+              ) : !pickerResult || pickerResult.items.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Không tìm thấy repository trong cache. Thử nhập GitHub ID và nhấn <strong>Tra ID live</strong>.
+                </div>
+              ) : (
+                pickerResult.items.map((repo) => (
+                  <div key={repo.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <div className="min-w-0">
+                      <p className="font-mono font-semibold text-slate-900 dark:text-white truncate">
+                        {repo.fullName}
+                        {repo.githubRepoId ? <span className="ml-2 text-slate-400 font-normal">#{repo.githubRepoId}</span> : null}
+                      </p>
+                      <p className="text-[10px] text-slate-500 truncate">{repo.url}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRepoOverrides((prev) => ({ ...prev, [pickerProject.id]: repo.fullName }));
+                        if (wizardMode === 'owner_center') {
+                          void handleOwnerDecision(pickerProject.id, 'confirmed', {
+                            repoFullName: repo.fullName,
+                            githubRepoId: repo.githubRepoId ?? null,
+                          });
+                        } else {
+                          onNotify(`Đã chọn ${repo.fullName} cho ${pickerProject.code}.`);
+                        }
+                        setPickerProject(null);
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-medium cursor-pointer shrink-0"
+                    >
+                      {wizardMode === 'owner_center' ? 'Xác nhận repo' : 'Chọn'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {pickerResult && (
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>
+                  Trang {pickerResult.page}/{pickerResult.totalPages} · {pickerResult.total} kết quả / {pickerResult.totalInventory} repo trong cache
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pickerPage <= 1 || pickerLoading}
+                    onClick={() => {
+                      const next = Math.max(1, pickerPage - 1);
+                      setPickerPage(next);
+                      void loadPickerRepos(pickerQuery, next);
+                    }}
+                    className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer disabled:opacity-40"
+                  >
+                    Trước
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!pickerResult.hasMore || pickerLoading}
+                    onClick={() => {
+                      const next = pickerPage + 1;
+                      setPickerPage(next);
+                      void loadPickerRepos(pickerQuery, next);
+                    }}
+                    className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer disabled:opacity-40"
+                  >
+                    Sau
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
