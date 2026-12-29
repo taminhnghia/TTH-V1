@@ -598,14 +598,26 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
   const handleDiscoverFromRepo = async (apply = false) => {
     setDiscovering(true);
     try {
-      const res = await discoverProjectFromRepo(project.id, { apply });
+      const res = await discoverProjectFromRepo(project.id, { apply, syncProfileVersion: true });
       setDiscoveryReport(res.report);
       setVerifyMsg(
         `Đã quét ${res.report.repoFullName}@${res.report.branch} (${res.report.evidenceLevel}) · DB: ${res.report.databaseProviders[0]?.provider || 'unknown'} · AI: ${res.report.aiProviders[0]?.mode || 'unknown'}`
       );
       if (apply) {
-        await onRefresh();
-        onNotify(`Đã áp dụng kết quả phát hiện từ GitHub cho ${project.code}.`);
+        if (res.resources) {
+          setGhRepo(res.resources.github.repoFullName || '');
+          setGhBranch(res.resources.github.branch || 'main');
+          setVcProject(res.resources.vercel.projectName || '');
+          setVcUrl(res.resources.vercel.productionUrl || '');
+          setVcDomain(res.resources.vercel.domain || '');
+          setSbRef(res.resources.supabase.projectRef || '');
+        }
+        if (res.project?.version) setEditVersion(res.project.version);
+        await Promise.all([
+          onRefresh(),
+          fetchProjectResources(project.id).then((d) => setSysStatus(d.systemStatus)).catch(() => {}),
+        ]);
+        onNotify(`Đã áp dụng phát hiện & đồng bộ hồ sơ cho ${project.code}${res.project?.version ? ` (v${res.project.version})` : ''}.`);
       } else {
         onNotify(`Đã phân tích mã nguồn ${res.report.repoFullName} (chỉ xem trước).`);
       }
@@ -703,27 +715,50 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
               <span className="font-semibold text-slate-700 dark:text-slate-200">{project.code}</span>
               <span>· {project.category}</span>
               <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                hồ sơ v{project.version}
+                Phiên bản hồ sơ: v{project.version}
               </span>
               {resCfg?.github.sourceVersion && (
                 <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300">
-                  source v{resCfg.github.sourceVersion}
+                  Phiên bản mã nguồn: v{resCfg.github.sourceVersion}
                 </span>
               )}
               {resCfg?.vercel.deploymentVersion && (
                 <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300">
-                  deploy {resCfg.vercel.deploymentVersion}
+                  Phiên bản đang triển khai: {resCfg.vercel.deploymentVersion}
                 </span>
               )}
             </div>
             <h2 className="text-xl font-semibold text-slate-900 dark:text-white mt-1 truncate">
               {project.name}
             </h2>
-            {resCfg?.github.verifiedStack && resCfg.github.verifiedStack.length > 0 && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                Stack xác minh: {resCfg.github.verifiedStack.join(' · ')}
+            {(resCfg?.versionStatus?.mismatch ||
+              (resCfg?.github.sourceVersion &&
+                resCfg.github.sourceVersion.replace(/^v/i, '') !== project.version.replace(/^v/i, ''))) && (
+              <p className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                {resCfg?.versionStatus?.note ||
+                  `Lệch phiên bản: Hồ sơ (v${project.version}) ≠ Mã nguồn (v${resCfg?.github.sourceVersion}).`}
               </p>
             )}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              {resCfg?.github.verifiedStack && resCfg.github.verifiedStack.length > 0 && (
+                <span className="truncate">Stack xác minh: {resCfg.github.verifiedStack.join(' · ')}</span>
+              )}
+              {resCfg?.github.ciStatus && resCfg.github.ciStatus !== 'unknown' && (
+                <span className="font-mono">CI: {resCfg.github.ciStatus}</span>
+              )}
+              {resCfg?.runtimeHealth?.status && resCfg.runtimeHealth.status !== 'unknown' && (
+                <span className="font-mono">
+                  Health: {resCfg.runtimeHealth.status}
+                  {resCfg.runtimeHealth.httpStatus ? ` (${resCfg.runtimeHealth.httpStatus})` : ''}
+                </span>
+              )}
+              {resCfg?.suggestedLifecycle && resCfg.suggestedLifecycle !== project.status && (
+                <span className="text-indigo-700 dark:text-indigo-300">
+                  Gợi ý vòng đời: <strong>{LIFECYCLE_LABELS[resCfg.suggestedLifecycle]?.[lang] || resCfg.suggestedLifecycle}</strong>
+                </span>
+              )}
+            </div>
           </div>
           <button
             onClick={onClose}
@@ -1113,7 +1148,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                   <input
                     value={editVersion}
                     onChange={(e) => setEditVersion(e.target.value)}
-                    placeholder="3.4.2"
+                    placeholder="3.5.0"
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
                   />
                 </label>
@@ -1496,6 +1531,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
               </p>
               <p className={`text-[11px] mt-0.5 ${linkStateLabel(resCfg?.github.status).tone.split(' ').slice(0, 2).join(' ')}`}>
                 {linkStateLabel(resCfg?.github.status).label}
+                {resCfg?.github.githubRepoId ? ` · ID: ${resCfg.github.githubRepoId}` : ''}
               </p>
             </div>
             <div>
@@ -1505,6 +1541,8 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
               </p>
               <p className={`text-[11px] mt-0.5 ${linkStateLabel(resCfg?.vercel.status).tone.split(' ').slice(0, 2).join(' ')}`}>
                 {linkStateLabel(resCfg?.vercel.status).label}
+                {resCfg?.vercel.vercelProjectId ? ` · ID: ${resCfg.vercel.vercelProjectId}` : ''}
+                {resCfg?.vercel.teamSlug || resCfg?.vercel.teamId ? ` · Team: ${resCfg.vercel.teamSlug || resCfg.vercel.teamId}` : ''}
               </p>
             </div>
             <div>

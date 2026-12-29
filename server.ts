@@ -63,12 +63,16 @@ import {
   TIM001_CANONICAL_RESOURCES,
   TIM005_CANONICAL_RESOURCES,
   computeSmartAutoMappings,
+  computeVersionStatus,
   createEmptyResourceConfig,
   ensureProjectResourceDefaults,
   extractDomainFromUrl,
   extractSupabaseRefFromEnvUrl,
   sanitizeResourceError,
+  suggestLifecycleStatus,
   syncLegacyFieldsFromResources,
+  syncProfileVersionFromSource,
+  upsertUniqueCheckpoint,
   validateBranchName,
   validateOptionalHttpsUrl,
   validateRepoFullName,
@@ -182,7 +186,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.4.2';
+const SCHEMA_VERSION = '3.5.0';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1977,7 +1981,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.4.2',
+          'User-Agent': 'TIM-TECH-HUB/3.5.0',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2364,7 +2368,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.4.2',
+              'User-Agent': 'TIM-TECH-HUB/3.5.0',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -2577,7 +2581,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     ensureProjectResourceDefaults(store);
     const vcToken = (process.env.VERCEL_TOKEN || '').trim();
     const vcReport = vcToken ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null) : null;
-    const inventory = buildGlobalResourceInventory(store, vcReport?.projects || []);
+    const inventory = buildGlobalResourceInventory(store, vcReport?.projects || [], vcReport);
     res.json(inventory);
   });
 
@@ -2589,6 +2593,151 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     const checks = buildServiceAccessMatrix({ store, vercelReport: vcReport, env: process.env });
     res.json({ checks, vercelReport: vcReport, checkedAt: new Date().toISOString() });
   });
+
+  // --- V3.5.0 Shared Discovery Sync & Runtime Health Helpers ---
+  const checkPublicRuntimeHealth = async (rawUrl?: string | null): Promise<import('./src/types.ts').ProjectRuntimeHealth> => {
+    const urlStr = String(rawUrl || '').trim();
+    if (!urlStr) return { status: 'unknown', url: null, checkedAt: new Date().toISOString(), note: 'Chưa có URL Production.' };
+    const check = validatePublicHttpsTarget(urlStr);
+    if (!check.ok) {
+      return { status: 'unknown', url: urlStr, checkedAt: new Date().toISOString(), note: check.reason || 'URL không phải HTTPS công khai.' };
+    }
+    const t0 = Date.now();
+    try {
+      const r = await fetch(check.url.toString(), {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5_000),
+      });
+      const latencyMs = Date.now() - t0;
+      const ok = r.status >= 200 && r.status < 400;
+      return {
+        status: ok ? 'healthy' : 'degraded',
+        httpStatus: r.status,
+        latencyMs,
+        url: check.url.toString(),
+        checkedAt: new Date().toISOString(),
+        note: ok ? `HTTPS ${r.status} (${latencyMs}ms)` : `HTTPS ${r.status} — cần kiểm tra runtime.`,
+      };
+    } catch (err) {
+      return {
+        status: 'unreachable',
+        httpStatus: null,
+        latencyMs: Date.now() - t0,
+        url: check.url.toString(),
+        checkedAt: new Date().toISOString(),
+        note: sanitizeResourceError(err),
+      };
+    }
+  };
+
+  const applyDiscoveryReportToProject = (
+    target: Project,
+    report: import('./src/types.ts').RepositoryDiscoveryReport,
+    actorName: string,
+    nowIso: string,
+    options?: { syncProfileVersion?: boolean; onlySafeVercelAutoLink?: boolean }
+  ) => {
+    if (!target.resources) target.resources = createEmptyResourceConfig(actorName);
+    target.resources.github.repoFullName = report.repoFullName || target.resources.github.repoFullName;
+    target.resources.github.branch = report.branch || target.resources.github.branch || 'main';
+    if (report.defaultBranch) target.resources.github.defaultBranch = report.defaultBranch;
+    if (report.githubRepoId) target.resources.github.githubRepoId = report.githubRepoId;
+    if (report.sourceVersion) target.resources.github.sourceVersion = report.sourceVersion;
+    if (report.latestCommitSha) target.resources.github.latestCommitSha = report.latestCommitSha;
+    if (report.ciStatus) target.resources.github.ciStatus = report.ciStatus;
+    target.resources.github.lastSyncedAt = nowIso;
+    if (report.evidenceLevel === 'live_api') {
+      target.resources.github.status = 'verified';
+      target.resources.github.verifiedAt = nowIso;
+      target.resources.github.lastError = null;
+      target.resources.github.source = 'github_api';
+    }
+    if (report.detectedStack.length > 0) {
+      target.resources.github.verifiedStack = report.detectedStack;
+      target.techStack = report.detectedStack;
+    }
+    const primaryDb = report.databaseProviders[0];
+    if (primaryDb && primaryDb.provider !== 'unknown') {
+      target.resources.database = {
+        provider: primaryDb.provider,
+        status:
+          target.resources.database?.status === 'RUNTIME_VERIFIED' || target.resources.database?.status === 'VERIFIED'
+            ? target.resources.database.status
+            : primaryDb.status,
+        gcpProjectId: primaryDb.gcpProjectId || target.resources.database?.gcpProjectId || null,
+        firestoreDatabaseId: primaryDb.firestoreDatabaseId || target.resources.database?.firestoreDatabaseId || null,
+        firebaseAppId: primaryDb.firebaseAppId || target.resources.database?.firebaseAppId || null,
+        supabaseProjectRef:
+          primaryDb.provider === 'supabase_postgres'
+            ? target.resources.supabase.projectRef || target.resources.database?.supabaseProjectRef || null
+            : null,
+        authMode: primaryDb.authMode || 'unknown',
+        detectedFrom: report.configFilesDetected.slice(0, 12),
+        note: primaryDb.evidence,
+      };
+    }
+    const primaryAi = report.aiProviders[0];
+    if (primaryAi) {
+      target.resources.aiMode = primaryAi.mode;
+      target.resources.gemini.mode = primaryAi.mode;
+      target.resources.gemini.provider =
+        primaryAi.provider === 'unknown' || primaryAi.provider === 'openai_compatible'
+          ? primaryAi.provider === 'openai_compatible'
+            ? 'openai'
+            : 'none'
+          : primaryAi.provider;
+      target.resources.gemini.detectedInSource = primaryAi.mode === 'detected_in_source' || primaryAi.mode === 'project_own';
+      if (primaryAi.mode === 'not_required' && target.code.toUpperCase() !== TIM001_CANONICAL_RESOURCES.code) {
+        target.resources.gemini.status = 'unlinked';
+        target.resources.gemini.model = '';
+        target.resources.gemini.runtimeVerified = false;
+      }
+    }
+    const canAutoLinkVercel =
+      report.vercelMatch.status === 'matched' &&
+      report.vercelMatch.project &&
+      (options?.onlySafeVercelAutoLink === false || report.vercelMatch.autoLinkSafe !== false);
+    if (canAutoLinkVercel && report.vercelMatch.project) {
+      const vp = report.vercelMatch.project;
+      target.resources.vercel = {
+        ...target.resources.vercel,
+        vercelProjectId: vp.id,
+        projectName: vp.name,
+        teamId: vp.teamId,
+        teamSlug: vp.teamSlug,
+        productionUrl: target.resources.vercel.productionUrl || vp.productionUrl || '',
+        domain: target.resources.vercel.domain || vp.domains[0] || '',
+        commitSha: vp.latestCommitSha || target.resources.vercel.commitSha || null,
+        deploymentVersion: vp.latestDeploymentId ? vp.latestDeploymentId.slice(0, 12) : target.resources.vercel.deploymentVersion || null,
+        lastDeploymentStatus:
+          vp.readyState === 'READY'
+            ? 'ready'
+            : vp.readyState === 'BUILDING'
+            ? 'building'
+            : vp.readyState === 'ERROR'
+            ? 'error'
+            : target.resources.vercel.lastDeploymentStatus || 'unknown',
+        lastSyncedAt: nowIso,
+        source: 'vercel_api',
+        status: target.resources.vercel.status === 'verified' ? 'verified' : 'linked_unverified',
+      };
+    }
+    if (options?.syncProfileVersion !== false && report.sourceVersion) {
+      syncProfileVersionFromSource(target, report.sourceVersion, {
+        actor: actorName,
+        evidenceVerified: report.evidenceLevel === 'live_api' || report.evidenceLevel === 'local_workspace',
+        now: nowIso,
+      });
+    }
+    target.resources.versionStatus = computeVersionStatus(target);
+    target.resources.suggestedLifecycle = suggestLifecycleStatus(target);
+    target.resources.updatedAt = nowIso;
+    target.resources.updatedBy = actorName;
+    target.updatedAt = nowIso;
+    syncLegacyFieldsFromResources(target);
+    syncProjectServicesFromResources(store, target, nowIso);
+  };
 
   // --- V3.4.1 TH77: REPOSITORY-FIRST AUTO DISCOVERY ---
   app.post('/api/projects/:id/discover-from-repo', async (req: Request, res: Response) => {
@@ -2631,62 +2780,19 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     });
 
     const apply = req.body?.apply === true;
+    const syncProfile = req.body?.syncProfileVersion !== false;
     let persisted = false;
+    let updatedProject: Project | null = null;
     if (apply) {
       const now = new Date().toISOString();
       persisted = await commitStorePatch(() => {
         const target = store.projects.find((p) => p.id === project.id);
         if (!target) return;
-        if (!target.resources) target.resources = createEmptyResourceConfig(actor);
-        target.resources.github.sourceVersion = report.sourceVersion || target.resources.github.sourceVersion;
-        target.resources.github.latestCommitSha = report.latestCommitSha || target.resources.github.latestCommitSha;
-        if (report.detectedStack.length > 0) {
-          target.resources.github.verifiedStack = report.detectedStack;
-          target.techStack = report.detectedStack;
-        }
-        const primaryDb = report.databaseProviders[0];
-        if (primaryDb && primaryDb.provider !== 'unknown') {
-          target.resources.database = {
-            provider: primaryDb.provider,
-            status: primaryDb.status,
-            gcpProjectId: primaryDb.gcpProjectId || target.resources.database?.gcpProjectId || null,
-            firestoreDatabaseId: primaryDb.firestoreDatabaseId || target.resources.database?.firestoreDatabaseId || null,
-            firebaseAppId: primaryDb.firebaseAppId || target.resources.database?.firebaseAppId || null,
-            authMode: primaryDb.authMode || 'unknown',
-            note: primaryDb.evidence,
-          };
-        }
-        const primaryAi = report.aiProviders[0];
-        if (primaryAi) {
-          target.resources.aiMode = primaryAi.mode;
-          target.resources.gemini.mode = primaryAi.mode;
-          target.resources.gemini.provider = primaryAi.provider === 'unknown' ? 'none' : primaryAi.provider;
-          target.resources.gemini.detectedInSource = primaryAi.mode === 'detected_in_source' || primaryAi.mode === 'project_own';
-          if (primaryAi.mode === 'not_required' && target.code.toUpperCase() !== TIM001_CANONICAL_RESOURCES.code) {
-            target.resources.gemini.status = 'unlinked';
-            target.resources.gemini.model = '';
-          }
-        }
-        if (report.vercelMatch.status === 'matched' && report.vercelMatch.project) {
-          const vp = report.vercelMatch.project;
-          target.resources.vercel = {
-            ...target.resources.vercel,
-            vercelProjectId: vp.id,
-            projectName: vp.name,
-            teamId: vp.teamId,
-            teamSlug: vp.teamSlug,
-            productionUrl: target.resources.vercel.productionUrl || vp.productionUrl || '',
-            domain: target.resources.vercel.domain || vp.domains[0] || '',
-            commitSha: vp.latestCommitSha || null,
-            deploymentVersion: vp.latestDeploymentId ? vp.latestDeploymentId.slice(0, 12) : null,
-            source: 'vercel_api',
-          };
-        }
-        target.resources.updatedAt = now;
-        target.resources.updatedBy = actor;
-        target.updatedAt = now;
-        syncLegacyFieldsFromResources(target);
-        syncProjectServicesFromResources(store, target, now);
+        applyDiscoveryReportToProject(target, report, actor, now, {
+          syncProfileVersion: syncProfile,
+          onlySafeVercelAutoLink: true,
+        });
+        updatedProject = target;
         appendAudit(store, {
           actor,
           role,
@@ -2694,14 +2800,20 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           resourceType: 'project',
           resourceId: target.id,
           resourceName: `${target.code} ${target.name}`,
-          detail: `Quét ${report.repoFullName}@${report.branch} (${report.evidenceLevel}) · DB=${report.databaseProviders[0]?.provider || 'unknown'} · AI=${report.aiProviders[0]?.mode || 'unknown'} · Vercel=${report.vercelMatch.status}`,
+          detail: `Quét ${report.repoFullName}@${report.branch} (${report.evidenceLevel}) · vProfile=${target.version} · vSource=${report.sourceVersion || 'n/a'} · DB=${report.databaseProviders[0]?.provider || 'unknown'} · AI=${report.aiProviders[0]?.mode || 'unknown'} · Vercel=${report.vercelMatch.status} (${report.vercelMatch.matchRule || 'none'})`,
           severity: 'info',
         });
       });
       clearProjectContextCache();
     }
 
-    res.json({ report, applied: apply, persisted });
+    res.json({
+      report,
+      applied: apply,
+      persisted,
+      project: updatedProject,
+      resources: (updatedProject as Project | null)?.resources || project.resources,
+    });
   });
 
   // --- V3.4.0 TH61–TH75 ONE-TIME SETUP, ONE-CLICK CONNECT, JOB ENGINE & TIM ECOSYSTEM CONNECT ---
@@ -2820,13 +2932,21 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     const gmKey = (process.env.GEMINI_API_KEY || '').trim();
     const runtime = buildRuntimeMetadata(storageAdapter);
 
+    // Pre-fetch Vercel multi-team inventory ONCE for intelligent auto-matching (never ask Owner to type known Vercel project!)
+    const sharedVcReport =
+      !dryRun && vcToken && requestedServices.includes('vercel')
+        ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null)
+        : null;
+    let discoveredVersion: string | null = null;
+    let discoveredStack: string[] = [];
+
     // Execute independent service steps concurrently (within bounded timeout & rate limit)
     await Promise.all(
       job.steps.map(async (step) => {
         const t0 = Date.now();
         step.startedAt = new Date().toISOString();
         step.status = 'running';
-        step.stage = 'VERIFY';
+        step.stage = 'DISCOVER';
 
         if (dryRun) {
           step.status = 'completed';
@@ -2847,7 +2967,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
                 provider: 'github',
                 reason: 'oauth_consent',
                 title: `Chọn repository GitHub cho ${project.code}`,
-                instructions: 'Chưa có repository liên kết. Chọn repository trong Project 360 hoặc Smart Auto Mapping rồi chạy lại bước GitHub.',
+                instructions: 'Chưa có repository liên kết. Chọn repository trong Project 360 hoặc Batch Setup rồi chạy lại bước GitHub.',
                 actionUrl: 'https://github.com/taminhnghia',
               });
               createdCheckpoints.push(chk);
@@ -2868,53 +2988,79 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
               step.checkpointId = chk.id;
               step.message = `Đã gắn ${snap.github.repoFullName}@${snap.github.branch} (chờ GITHUB_TOKEN để xác minh live).`;
             } else {
-              const ghRes = await fetch(`https://api.github.com/repos/${snap.github.repoFullName}`, {
-                headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'TIM-TECH-HUB/3.4.2' },
-                redirect: 'error',
-                signal: AbortSignal.timeout(8_000),
+              const disc = await discoverProjectFromRepository({
+                project,
+                repoFullName: snap.github.repoFullName,
+                branch: snap.github.branch || 'main',
+                githubToken: ghToken,
+                vercelInventory: sharedVcReport?.projects || [],
               });
-              if (!ghRes.ok) throw new Error(`GitHub HTTP ${ghRes.status}`);
+              if (disc.evidenceLevel !== 'live_api') {
+                throw new Error(`Không xác minh được GitHub API cho ${snap.github.repoFullName}.`);
+              }
               snap.github.status = 'verified';
               snap.github.verifiedAt = now;
               snap.github.lastSyncedAt = now;
               snap.github.lastError = null;
-              if (project.code.toUpperCase() === TIM001_CANONICAL_RESOURCES.code) {
-                const ws = readWorkspacePackageEvidence();
-                if (ws.sourceVersion) snap.github.sourceVersion = ws.sourceVersion;
-                if (ws.detectedStack.length) snap.github.verifiedStack = ws.detectedStack;
+              snap.github.source = 'github_api';
+              if (disc.githubRepoId) snap.github.githubRepoId = disc.githubRepoId;
+              if (disc.defaultBranch) snap.github.defaultBranch = disc.defaultBranch;
+              if (disc.latestCommitSha) snap.github.latestCommitSha = disc.latestCommitSha;
+              if (disc.ciStatus) snap.github.ciStatus = disc.ciStatus;
+              if (disc.sourceVersion) {
+                snap.github.sourceVersion = disc.sourceVersion;
+                discoveredVersion = disc.sourceVersion;
+              }
+              if (disc.detectedStack.length) {
+                snap.github.verifiedStack = disc.detectedStack;
+                discoveredStack = disc.detectedStack;
+              }
+              const primaryDb = disc.databaseProviders[0];
+              if (primaryDb && primaryDb.provider !== 'unknown') {
+                snap.database = {
+                  provider: primaryDb.provider,
+                  status:
+                    snap.database?.status === 'RUNTIME_VERIFIED' || snap.database?.status === 'VERIFIED'
+                      ? snap.database.status
+                      : primaryDb.status,
+                  gcpProjectId: primaryDb.gcpProjectId || snap.database?.gcpProjectId || null,
+                  firestoreDatabaseId: primaryDb.firestoreDatabaseId || snap.database?.firestoreDatabaseId || null,
+                  firebaseAppId: primaryDb.firebaseAppId || snap.database?.firebaseAppId || null,
+                  supabaseProjectRef:
+                    primaryDb.provider === 'supabase_postgres'
+                      ? snap.supabase.projectRef || snap.database?.supabaseProjectRef || null
+                      : null,
+                  authMode: primaryDb.authMode || 'unknown',
+                  detectedFrom: disc.configFilesDetected.slice(0, 12),
+                  note: primaryDb.evidence,
+                };
+              }
+              const primaryAi = disc.aiProviders[0];
+              if (primaryAi) {
+                snap.aiMode = primaryAi.mode;
+                snap.gemini.mode = primaryAi.mode;
+                snap.gemini.provider = primaryAi.provider === 'openai_compatible' ? 'openai' : primaryAi.provider === 'unknown' ? 'none' : primaryAi.provider;
+                snap.gemini.detectedInSource = primaryAi.mode === 'detected_in_source' || primaryAi.mode === 'project_own';
               }
               step.status = 'completed';
               step.stage = 'SYNC';
-              step.message = `Đã xác minh & đồng bộ ${snap.github.repoFullName}@${snap.github.branch}.`;
+              step.message = `Đã xác minh & đồng bộ ${snap.github.repoFullName}@${disc.branch}${disc.sourceVersion ? ` (v${disc.sourceVersion})` : ''}${disc.githubRepoId ? ` · id:${disc.githubRepoId}` : ''}.`;
               createdEvidence.push(
                 buildVerificationEvidence({
                   projectId: project.id,
                   provider: 'github',
                   resourceId: snap.github.repoFullName,
-                  operation: 'one_click.verify_repo',
+                  operation: 'one_click.discover_verify_repo',
                   ok: true,
                   level: 'resource_accessible',
-                  evidence: `HTTP ${ghRes.status} on /repos/${snap.github.repoFullName}`,
+                  evidence: `live_api repoId=${disc.githubRepoId || 'n/a'} sha=${(disc.latestCommitSha || '').slice(0, 7)} ci=${disc.ciStatus || 'unknown'}`,
                   latencyMs: Date.now() - t0,
                   scope: 'repo:read',
                 })
               );
             }
           } else if (step.service === 'vercel') {
-            if (!snap.vercel.projectName) {
-              step.status = 'checkpoint';
-              const chk = createHumanCheckpoint({
-                jobId: job.id,
-                projectId: project.id,
-                provider: 'vercel',
-                reason: 'oauth_consent',
-                title: `Gắn tên Vercel project cho ${project.code}`,
-                instructions: 'Chưa có tên Vercel project. Nhập tên project trong Project 360 để tái sử dụng tài nguyên hiện hữu.',
-              });
-              createdCheckpoints.push(chk);
-              step.checkpointId = chk.id;
-              step.message = 'Cần Owner gắn Vercel project.';
-            } else if (!vcToken) {
+            if (!vcToken) {
               step.status = 'checkpoint';
               const chk = createHumanCheckpoint({
                 jobId: job.id,
@@ -2922,52 +3068,159 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
                 provider: 'vercel',
                 reason: 'new_scope',
                 title: 'Cần VERCEL_TOKEN phía server',
-                instructions: `Đã giữ liên kết "${snap.vercel.projectName}" (${snap.vercel.productionUrl || 'chưa có URL'}). Cấu hình VERCEL_TOKEN để xác minh team scope.`,
+                instructions: `Đã giữ liên kết "${snap.vercel.projectName || project.code}" (${snap.vercel.productionUrl || 'chưa có URL'}). Cấu hình VERCEL_TOKEN để tự phát hiện và xác minh multi-team.`,
               });
               createdCheckpoints.push(chk);
               step.checkpointId = chk.id;
-              step.message = `Đã gắn ${snap.vercel.projectName} (chờ VERCEL_TOKEN để xác minh live).`;
+              step.message = snap.vercel.projectName
+                ? `Đã gắn ${snap.vercel.projectName} (chờ VERCEL_TOKEN để xác minh live).`
+                : 'Chờ VERCEL_TOKEN để tự phát hiện project từ Vercel inventory.';
             } else {
-              const vcUrl = buildVercelScopedUrl(`/v9/projects/${encodeURIComponent(snap.vercel.projectName)}`);
-              const vcRes = await fetch(vcUrl, {
-                headers: { Authorization: `Bearer ${vcToken}` },
-                redirect: 'error',
-                signal: AbortSignal.timeout(8_000),
-              });
-              if (!vcRes.ok) throw new Error(`Vercel HTTP ${vcRes.status}`);
-              const vcJson = (await vcRes.json()) as { id?: string; name?: string };
-              snap.vercel.vercelProjectId = vcJson.id || snap.vercel.vercelProjectId;
-              snap.vercel.projectName = vcJson.name || snap.vercel.projectName;
-              snap.vercel.teamId = process.env.VERCEL_TEAM_ID?.trim() || TIM001_CANONICAL_RESOURCES.vercelTeamId;
-              snap.vercel.status = 'verified';
-              snap.vercel.verifiedAt = now;
-              snap.vercel.lastSyncedAt = now;
-              snap.vercel.lastError = null;
-              step.status = 'completed';
-              step.stage = 'SYNC';
-              step.message = `Đã xác minh & đồng bộ Vercel project "${snap.vercel.projectName}".`;
-              createdEvidence.push(
-                buildVerificationEvidence({
+              // Always try intelligent matching across ALL accessible teams BEFORE asking Owner for manual name!
+              let matchedVp: import('./src/types.ts').UniversalVercelProjectEntry | null = null;
+              let matchReason = '';
+              if (sharedVcReport?.projects.length) {
+                const vcMatch = matchVercelProjectForRepo({
+                  inventory: sharedVcReport.projects,
+                  githubRepoId: snap.github.githubRepoId,
+                  repoFullName: snap.github.repoFullName,
+                  commitSha: snap.github.latestCommitSha,
+                  branch: snap.github.branch,
+                  domain: snap.vercel.domain || project.domain,
+                  projectNameHint: snap.vercel.projectName,
+                });
+                if (vcMatch.status === 'matched' && vcMatch.project && (vcMatch.autoLinkSafe || snap.vercel.projectName)) {
+                  matchedVp = vcMatch.project;
+                  matchReason = vcMatch.reason;
+                } else if (vcMatch.status === 'ambiguous') {
+                  step.status = 'checkpoint';
+                  const chk = createHumanCheckpoint({
+                    jobId: job.id,
+                    projectId: project.id,
+                    provider: 'vercel',
+                    reason: 'oauth_consent',
+                    title: `Có ${vcMatch.candidates.length} Vercel project ứng viên cho ${project.code}`,
+                    instructions: `${vcMatch.reason} Ứng viên: ${vcMatch.candidates.map((c) => c.name).join(', ')}.`,
+                  });
+                  createdCheckpoints.push(chk);
+                  step.checkpointId = chk.id;
+                  step.message = vcMatch.reason;
+                  return;
+                }
+              }
+
+              if (matchedVp) {
+                snap.vercel.vercelProjectId = matchedVp.id;
+                snap.vercel.projectName = matchedVp.name;
+                snap.vercel.teamId = matchedVp.teamId;
+                snap.vercel.teamSlug = matchedVp.teamSlug;
+                snap.vercel.productionUrl = snap.vercel.productionUrl || matchedVp.productionUrl || '';
+                snap.vercel.domain = snap.vercel.domain || matchedVp.domains[0] || '';
+                snap.vercel.commitSha = matchedVp.latestCommitSha || snap.vercel.commitSha || null;
+                snap.vercel.deploymentVersion = matchedVp.latestDeploymentId ? matchedVp.latestDeploymentId.slice(0, 12) : snap.vercel.deploymentVersion || null;
+                snap.vercel.lastDeploymentStatus =
+                  matchedVp.readyState === 'READY'
+                    ? 'ready'
+                    : matchedVp.readyState === 'BUILDING'
+                    ? 'building'
+                    : matchedVp.readyState === 'ERROR'
+                    ? 'error'
+                    : 'unknown';
+                snap.vercel.status = 'verified';
+                snap.vercel.verifiedAt = now;
+                snap.vercel.lastSyncedAt = now;
+                snap.vercel.lastError = null;
+                snap.vercel.diagnosis = 'ok';
+                snap.vercel.source = 'vercel_api';
+                step.status = 'completed';
+                step.stage = 'SYNC';
+                step.message = `Đã tự khớp & xác minh Vercel "${matchedVp.name}" (${matchReason}).`;
+                createdEvidence.push(
+                  buildVerificationEvidence({
+                    projectId: project.id,
+                    provider: 'vercel',
+                    resourceId: matchedVp.name,
+                    operation: 'one_click.inventory_match_verify',
+                    ok: true,
+                    level: 'resource_accessible',
+                    evidence: `${matchReason} · id=${matchedVp.id} · team=${matchedVp.teamId || matchedVp.teamSlug || 'personal'}`,
+                    latencyMs: Date.now() - t0,
+                    scope: 'project:read',
+                  })
+                );
+              } else if (!snap.vercel.projectName) {
+                step.status = 'checkpoint';
+                const chk = createHumanCheckpoint({
+                  jobId: job.id,
                   projectId: project.id,
                   provider: 'vercel',
-                  resourceId: snap.vercel.projectName,
-                  operation: 'one_click.verify_project',
-                  ok: true,
-                  level: 'resource_accessible',
-                  evidence: `HTTP ${vcRes.status} team-scoped /v9/projects/${snap.vercel.projectName}`,
-                  latencyMs: Date.now() - t0,
-                  scope: 'project:read',
-                })
-              );
+                  reason: 'oauth_consent',
+                  title: `Chưa tìm thấy Vercel project tương ứng cho ${project.code}`,
+                  instructions: 'Hệ thống đã quét Vercel inventory nhưng chưa tìm thấy liên kết repo/domain đủ chắc chắn. Kiểm tra quyền team hoặc chọn project thủ công trong Project 360.',
+                });
+                createdCheckpoints.push(chk);
+                step.checkpointId = chk.id;
+                step.message = 'Chưa tìm thấy Vercel project khớp tự động trong inventory.';
+              } else {
+                const vcUrl = buildVercelScopedUrl(`/v9/projects/${encodeURIComponent(snap.vercel.projectName)}`);
+                const vcRes = await fetch(vcUrl, {
+                  headers: { Authorization: `Bearer ${vcToken}` },
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(8_000),
+                });
+                if (!vcRes.ok) throw new Error(`Vercel HTTP ${vcRes.status}`);
+                const vcJson = (await vcRes.json()) as { id?: string; name?: string };
+                snap.vercel.vercelProjectId = vcJson.id || snap.vercel.vercelProjectId;
+                snap.vercel.projectName = vcJson.name || snap.vercel.projectName;
+                snap.vercel.teamId =
+                  snap.vercel.teamId ||
+                  process.env.VERCEL_TEAM_ID?.trim() ||
+                  (project.code.toUpperCase() === TIM001_CANONICAL_RESOURCES.code ? TIM001_CANONICAL_RESOURCES.vercelTeamId : null);
+                snap.vercel.status = 'verified';
+                snap.vercel.verifiedAt = now;
+                snap.vercel.lastSyncedAt = now;
+                snap.vercel.lastError = null;
+                snap.vercel.diagnosis = 'ok';
+                step.status = 'completed';
+                step.stage = 'SYNC';
+                step.message = `Đã xác minh & đồng bộ Vercel project "${snap.vercel.projectName}".`;
+                createdEvidence.push(
+                  buildVerificationEvidence({
+                    projectId: project.id,
+                    provider: 'vercel',
+                    resourceId: snap.vercel.projectName,
+                    operation: 'one_click.verify_project',
+                    ok: true,
+                    level: 'resource_accessible',
+                    evidence: `HTTP ${vcRes.status} team-scoped /v9/projects/${snap.vercel.projectName}`,
+                    latencyMs: Date.now() - t0,
+                    scope: 'project:read',
+                  })
+                );
+              }
             }
           } else if (step.service === 'supabase') {
-            if (runtime.persistenceMode === 'supabase_postgres' && runtime.dbReady && runtime.dbHealthy) {
+            const dbProv = snap.database?.provider;
+            if (dbProv && dbProv !== 'supabase_postgres' && dbProv !== 'unknown') {
+              step.status = 'skipped';
+              step.stage = 'REPORT';
+              step.message = `Dự án sử dụng ${dbProv} — không ép dùng Supabase Core.`;
+            } else if (
+              project.code.toUpperCase() === TIM001_CANONICAL_RESOURCES.code &&
+              runtime.persistenceMode === 'supabase_postgres' &&
+              runtime.dbReady &&
+              runtime.dbHealthy
+            ) {
               snap.supabase.status = 'verified';
               snap.supabase.verifiedAt = now;
               snap.supabase.lastError = null;
+              if (snap.database?.provider === 'supabase_postgres') {
+                snap.database.status = 'RUNTIME_VERIFIED';
+                snap.database.verifiedAt = now;
+              }
               step.status = 'completed';
               step.stage = 'SYNC';
-              step.message = `Đã xác minh Supabase DB healthy (${snap.supabase.projectRef || 'configured'}).`;
+              step.message = `Đã xác minh Supabase Core DB healthy (${snap.supabase.projectRef || 'configured'}).`;
               createdEvidence.push(
                 buildVerificationEvidence({
                   projectId: project.id,
@@ -2988,15 +3241,19 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
                 projectId: project.id,
                 provider: 'supabase',
                 reason: 'new_scope',
-                title: 'Cấu hình Supabase Production',
-                instructions: 'Chưa kết nối Supabase live trong môi trường này. Đảm bảo SUPABASE_URL, SUPABASE_ANON_KEY và SUPABASE_SERVICE_ROLE_KEY đã được cấu hình.',
+                title: `Xác minh Supabase riêng cho ${project.code}`,
+                instructions: 'Không tự dùng Supabase Core của TIM TECH HUB cho dự án khác. Xác nhận Supabase project ref và biến môi trường riêng nếu dự án dùng Supabase.',
               });
               createdCheckpoints.push(chk);
               step.checkpointId = chk.id;
-              step.message = `Chế độ hiện tại: ${runtime.persistenceMode} (chờ kết nối Supabase live).`;
+              step.message = `Chưa xác minh database riêng cho ${project.code} (chế độ hệ thống: ${runtime.persistenceMode}).`;
             }
           } else if (step.service === 'gemini') {
-            if (!gmKey) {
+            if (project.code.toUpperCase() !== TIM001_CANONICAL_RESOURCES.code && snap.aiMode === 'not_required') {
+              step.status = 'skipped';
+              step.stage = 'REPORT';
+              step.message = 'Mã nguồn dự án không yêu cầu AI Provider — không gắn Gemini hệ thống.';
+            } else if (!gmKey) {
               step.status = 'checkpoint';
               const chk = createHumanCheckpoint({
                 jobId: job.id,
@@ -3009,10 +3266,11 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
               createdCheckpoints.push(chk);
               step.checkpointId = chk.id;
               step.message = 'Chờ cấu hình GEMINI_API_KEY phía server.';
-            } else {
+            } else if (project.code.toUpperCase() === TIM001_CANONICAL_RESOURCES.code) {
               const probe = await probeGeminiLive({ timeoutMs: GEMINI_PROBE_TIMEOUT_MS, baseUrl: options?.geminiBaseUrl });
               snap.gemini.model = probe.model;
               snap.gemini.status = 'verified';
+              snap.gemini.runtimeVerified = true;
               snap.gemini.verifiedAt = now;
               snap.gemini.latencyMs = probe.latencyMs;
               snap.gemini.lastError = null;
@@ -3032,6 +3290,19 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
                   scope: 'generateContent',
                 })
               );
+            } else {
+              step.status = 'checkpoint';
+              const chk = createHumanCheckpoint({
+                jobId: job.id,
+                projectId: project.id,
+                provider: 'gemini',
+                reason: 'new_scope',
+                title: `Xác minh AI Provider riêng cho ${project.code}`,
+                instructions: 'Phát hiện AI trong mã nguồn. Không tự động dùng key hệ thống của TIM TECH HUB cho dự án khác — cần cấu hình key riêng hoặc duyệt dùng chung.',
+              });
+              createdCheckpoints.push(chk);
+              step.checkpointId = chk.id;
+              step.message = 'Chờ xác nhận AI Provider riêng của dự án (không dùng key hệ thống).';
             }
           } else {
             const adapter = getUniversalServiceAdapters().find((a) => a.id === step.service);
@@ -3065,10 +3336,17 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       })
     );
 
+    if (!dryRun && snap.vercel.productionUrl) {
+      snap.runtimeHealth = await checkPublicRuntimeHealth(snap.vercel.productionUrl);
+    }
+
     const completedCount = job.steps.filter((s) => s.status === 'completed').length;
+    const skippedCount = job.steps.filter((s) => s.status === 'skipped').length;
     const failedCount = job.steps.filter((s) => s.status === 'failed').length;
     const checkpointCount = job.steps.filter((s) => s.status === 'checkpoint').length;
-    job.progressPct = job.steps.length ? Math.round(((completedCount + checkpointCount + failedCount) / job.steps.length) * 100) : 100;
+    job.progressPct = job.steps.length
+      ? Math.round(((completedCount + skippedCount + failedCount) / job.steps.length) * 100)
+      : 100;
     job.stage = 'REPORT';
     job.status =
       failedCount > 0 && completedCount === 0
@@ -3078,27 +3356,35 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         : checkpointCount > 0
         ? 'waiting_checkpoint'
         : 'completed';
+    job.processedCount = job.steps.length;
+    job.verifiedCount = completedCount;
+    job.checkpointCount = checkpointCount;
+    job.failedCount = failedCount;
     job.completedAt = job.status === 'completed' ? new Date().toISOString() : null;
     job.updatedAt = new Date().toISOString();
-    job.summary = `${project.code}: ${completedCount}/${job.steps.length} hoàn thành · ${checkpointCount} cần Owner xác nhận · ${failedCount} lỗi.`;
+    job.summary = `${project.code}: ${completedCount}/${job.steps.length} hoàn thành · ${checkpointCount} cần Owner xác nhận · ${failedCount} lỗi${skippedCount ? ` · ${skippedCount} bỏ qua` : ''}.`;
 
+    const uniqueCheckpoints: typeof createdCheckpoints = [];
     const persisted = await commitStorePatch(() => {
       const target = store.projects.find((p) => p.id === project.id);
       if (target && !dryRun) {
         target.resources = snap;
-        if (target.code.toUpperCase() === TIM001_CANONICAL_RESOURCES.code && snap.github.sourceVersion) {
-          target.version = snap.github.sourceVersion;
+        if (discoveredVersion) {
+          syncProfileVersionFromSource(target, discoveredVersion, { actor, evidenceVerified: true, now });
         }
-        if (snap.github.verifiedStack && snap.github.verifiedStack.length > 0) {
-          target.techStack = snap.github.verifiedStack;
+        if (discoveredStack.length > 0) {
+          target.techStack = discoveredStack;
         }
+        target.resources.versionStatus = computeVersionStatus(target);
+        target.resources.suggestedLifecycle = suggestLifecycleStatus(target);
         target.updatedAt = now;
         syncLegacyFieldsFromResources(target);
         syncProjectServicesFromResources(store, target, now);
       }
       store.automationJobs = [job, ...(store.automationJobs || [])].slice(0, 120);
-      if (createdCheckpoints.length) {
-        store.automationCheckpoints = [...createdCheckpoints, ...(store.automationCheckpoints || [])].slice(0, 120);
+      for (const chk of createdCheckpoints) {
+        const resChk = upsertUniqueCheckpoint(store, chk);
+        uniqueCheckpoints.push(resChk.checkpoint);
       }
       if (createdEvidence.length) {
         store.verificationEvidence = [...createdEvidence, ...(store.verificationEvidence || [])].slice(0, 200);
@@ -3119,19 +3405,21 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     res.status(201).json({
       job,
       stages: ONE_CLICK_PIPELINE_STAGES,
-      checkpoints: createdCheckpoints,
+      checkpoints: uniqueCheckpoints,
       evidence: createdEvidence,
       persisted,
     });
   });
 
-  // --- V3.4.1 TH81: Smart Batch Resolution Analyzer (READ-ONLY DRY-RUN) ---
+  // --- V3.5.0 TH81: Smart Batch Resolution Analyzer (READ-ONLY DRY-RUN, supports ALL projects without hardcoding 44!) ---
   const buildBatchResolutionItems = (params: {
     projectIds: string[];
     repoOverrides?: Record<string, string>;
+    vercelInventory?: import('./src/types.ts').UniversalVercelProjectEntry[];
   }): import('./src/types.ts').BatchResolutionItem[] => {
     const mapping = computeSmartAutoMappings(store);
     const repoOverrides = params.repoOverrides || {};
+    const vercelInventory = params.vercelInventory || [];
     const targetProjects = params.projectIds.length > 0
       ? params.projectIds
           .map((pid) => store.projects.find((p) => p.id === pid && !p.isDeleted))
@@ -3146,28 +3434,59 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       const dbProvider = p.resources?.database?.provider || 'unknown';
       const dbStatus = p.resources?.database?.status || 'UNKNOWN';
       const aiMode = p.resources?.aiMode || p.resources?.gemini.mode || 'not_required';
+      const aiProvider = p.resources?.gemini.provider || 'none';
       const domain = p.resources?.vercel.domain || p.domain || KNOWN_ECOSYSTEM_REPO_CANDIDATES[code]?.domainHint || '';
       const accessError = p.resources?.vercel.lastError || p.resources?.github.lastError || null;
       const missingRequired: string[] = [];
       const proposedChanges: string[] = [];
 
+      const vStatus = computeVersionStatus(p);
+
+      // 6-tier Vercel matching against live inventory when available
+      const vcMatch =
+        vercelInventory.length > 0
+          ? matchVercelProjectForRepo({
+              inventory: vercelInventory,
+              githubRepoId: p.resources?.github.githubRepoId,
+              repoFullName: currentRepo,
+              commitSha: p.resources?.github.latestCommitSha,
+              branch: p.resources?.github.branch,
+              domain,
+              projectNameHint: p.resources?.vercel.projectName,
+            })
+          : null;
+
       if (!currentRepo) missingRequired.push('github_repo');
       if (overrideRepo && overrideRepo !== p.resources?.github.repoFullName) {
         proposedChanges.push(`Liên kết GitHub → ${overrideRepo}`);
+      }
+      if (vcMatch?.status === 'matched' && vcMatch.project && vcMatch.autoLinkSafe && vcMatch.project.name !== p.resources?.vercel.projectName) {
+        proposedChanges.push(`Tự khớp Vercel → ${vcMatch.project.name} (${vcMatch.matchRule})`);
+      }
+      if (vStatus.mismatch && p.resources?.github.sourceVersion) {
+        proposedChanges.push(`Đồng bộ phiên bản hồ sơ ${p.version} → ${p.resources.github.sourceVersion}`);
       }
       if (dbProvider === 'unknown' && !p.resources?.supabase.projectRef) {
         missingRequired.push('database_provider');
       }
 
-      const candidateVercel = store.deployments
-        .filter((d) => d.projectId === p.id || (domain && d.deploymentUrl.includes(domain)))
-        .slice(0, 4)
-        .map((d) => ({
-          id: d.vercelProjectId,
-          name: d.vercelProjectName,
-          teamId: p.resources?.vercel.teamId || null,
-          productionUrl: d.deploymentUrl || null,
-        }));
+      const candidateVercel =
+        vcMatch && vcMatch.candidates.length > 0
+          ? vcMatch.candidates.slice(0, 5).map((v) => ({
+              id: v.id,
+              name: v.name,
+              teamId: v.teamId,
+              productionUrl: v.productionUrl,
+            }))
+          : store.deployments
+              .filter((d) => d.projectId === p.id || (domain && d.deploymentUrl.includes(domain)))
+              .slice(0, 4)
+              .map((d) => ({
+                id: d.vercelProjectId,
+                name: d.vercelProjectName,
+                teamId: p.resources?.vercel.teamId || null,
+                productionUrl: d.deploymentUrl || null,
+              }));
 
       let status: import('./src/types.ts').BatchResolutionStatus;
       let confidence = cand?.options[0]?.confidence ?? 0;
@@ -3175,7 +3494,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
 
       const isVerifiedAll =
         p.resources?.github.status === 'verified' &&
-        (p.resources?.vercel.status === 'verified' || !p.resources?.vercel.projectName);
+        (p.resources?.vercel.status === 'verified' || (!p.resources?.vercel.projectName && vcMatch?.status !== 'matched'));
 
       if (overrideRepo) {
         status = 'READY_FOR_ONE_CLICK';
@@ -3188,21 +3507,24 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       } else if (accessError && /401|403|token|quyền/i.test(accessError)) {
         status = 'NEEDS_AUTHORIZATION';
         evidenceNote = `Lỗi quyền truy cập: ${accessError}`;
+      } else if (vcMatch?.status === 'ambiguous') {
+        status = 'NEEDS_OWNER_RESOLUTION';
+        evidenceNote = vcMatch.reason;
       } else if (cand?.bucket === 'ambiguous') {
         status = 'NEEDS_OWNER_RESOLUTION';
         evidenceNote = `Có ${cand.options.length} repository ứng viên — không tự động liên kết.`;
-      } else if (currentRepo && p.resources?.github.status === 'linked_unverified') {
+      } else if (currentRepo && (p.resources?.github.status === 'linked_unverified' || p.resources?.github.status === 'verified')) {
         status = 'READY_FOR_ONE_CLICK';
-        confidence = Math.max(confidence, 85);
-        evidenceNote = `Đã có repo ${currentRepo} — sẵn sàng xác minh & đồng bộ một chạm.`;
+        confidence = Math.max(confidence, vcMatch?.confidence || 85);
+        evidenceNote = `Đã có repo ${currentRepo}${vcMatch?.status === 'matched' && vcMatch.project ? ` · khớp Vercel ${vcMatch.project.name} (${vcMatch.matchRule})` : ''} — sẵn sàng áp dụng & xác minh.`;
       } else if (!currentRepo && (cand?.bucket === 'unknown' || !cand || cand.options.length === 0)) {
-        // TH81 HARD RULE: UNKNOWN with missing required repo MUST NEVER be READY_FOR_ONE_CLICK!
+        // HARD RULE: UNKNOWN with missing required repo MUST NEVER be READY_FOR_ONE_CLICK!
         status = 'UNKNOWN';
         confidence = 0;
         evidenceNote = KNOWN_ECOSYSTEM_REPO_CANDIDATES[code]?.note || 'Chưa xác định được repository GitHub hoặc dịch vụ tương ứng.';
       } else if (cand?.bucket === 'suggested' && cand.options.length === 1) {
         status = 'NEEDS_OWNER_RESOLUTION';
-        evidenceNote = `Đề xuất 1 repository (${cand.options[0].fullName}) — cần Owner xác nhận trước khi chạy.`;
+        evidenceNote = `Đề xuất 1 repository (${cand.options[0].fullName}, ${cand.options[0].confidence}%) — cần Owner xác nhận trước khi liên kết.`;
       } else if (currentRepo) {
         status = 'READY_FOR_ONE_CLICK';
         evidenceNote = `Có thể chạy kiểm tra tự động cho ${currentRepo}.`;
@@ -3220,9 +3542,22 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         currentRepo,
         candidateRepos: cand?.options || [],
         candidateVercel,
+        vercelProjectName: vcMatch?.project?.name || p.resources?.vercel.projectName || null,
+        vercelMatchStatus: vcMatch?.status || (p.resources?.vercel.projectName ? 'configured' : 'unknown'),
+        vercelMatchRule: vcMatch?.matchRule || null,
         databaseProvider: dbProvider,
         databaseStatus: dbStatus,
         aiMode,
+        aiProvider,
+        sourceVersion: p.resources?.github.sourceVersion || null,
+        profileVersion: p.version,
+        deploymentVersion: vcMatch?.project?.latestDeploymentId?.slice(0, 12) || p.resources?.vercel.deploymentVersion || null,
+        versionMismatch: vStatus.mismatch,
+        ciStatus: p.resources?.github.ciStatus || 'unknown',
+        runtimeHealth: p.resources?.runtimeHealth?.status || 'unknown',
+        lastVerifiedAt: p.resources?.github.verifiedAt || p.resources?.vercel.verifiedAt || null,
+        ownerCheckpointId: (store.automationCheckpoints || []).find((c) => c.projectId === p.id && c.status === 'waiting_owner')?.id || null,
+        executionStatus: 'planned',
         domain,
         accessError,
         evidenceNote,
@@ -3235,11 +3570,15 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
   app.post('/api/batch/analyze', async (req: Request, res: Response) => {
     await syncStoreForRead();
     ensureProjectResourceDefaults(store);
-    const projectIds = Array.isArray(req.body?.projectIds) ? (req.body.projectIds as string[]).slice(0, 44) : [];
+    const projectIds = Array.isArray(req.body?.projectIds) ? (req.body.projectIds as string[]) : [];
     const repoOverrides = (req.body?.repoOverrides && typeof req.body.repoOverrides === 'object')
       ? (req.body.repoOverrides as Record<string, string>)
       : {};
-    const items = buildBatchResolutionItems({ projectIds, repoOverrides });
+    const vcToken = (process.env.VERCEL_TOKEN || '').trim();
+    const vcReport = vcToken && req.body?.includeLiveInventory !== false
+      ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null)
+      : null;
+    const items = buildBatchResolutionItems({ projectIds, repoOverrides, vercelInventory: vcReport?.projects || [] });
     const counts: Record<string, number> = {};
     for (const item of items) counts[item.status] = (counts[item.status] || 0) + 1;
     res.json({
@@ -3247,11 +3586,14 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       total: items.length,
       counts,
       items,
+      vercelInventoryCount: vcReport?.projects.length ?? 0,
+      vercelDiagnosisCode: vcReport?.diagnosisCode ?? null,
       analyzedAt: new Date().toISOString(),
     });
   });
 
-  // Batch Setup across multiple projects (TH81: NEVER marks UNKNOWN as ready_for_one_click; supports inline repoOverrides & dryRun=true by default!)
+  // Real Batch Setup Engine: Dry-run is 100% read-only; Apply runs DISCOVER -> MATCH -> CONNECT -> VERIFY -> SYNC -> REPORT
+  // with bounded concurrency, persistent checkpoints, deduplication, and honest job vs verification status!
   app.post('/api/setup/batch', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
@@ -3260,9 +3602,14 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     }
     await syncStoreForRead();
     ensureProjectResourceDefaults(store);
-    const projectIds = Array.isArray(req.body?.projectIds) ? (req.body.projectIds as string[]).slice(0, 44) : [];
+    const projectIds = Array.isArray(req.body?.projectIds)
+      ? [...new Set((req.body.projectIds as string[]).map((id) => String(id || '').trim()).filter(Boolean))]
+      : [];
     const services = Array.isArray(req.body?.services) ? (req.body.services as string[]) : ['github', 'vercel', 'supabase', 'gemini'];
-    const dryRun = req.body?.dryRun !== false; // TH81: default Dry-run ON!
+    const dryRun = req.body?.dryRun !== false; // default Dry-run ON!
+    const verifyLive = req.body?.verifyLive !== false;
+    const mode: 'apply_safe' | 'verify_sync' = req.body?.mode === 'apply_safe' ? 'apply_safe' : 'verify_sync';
+    const concurrency = Math.min(5, Math.max(1, Number(req.body?.concurrency) || 3));
     const repoOverrides = (req.body?.repoOverrides && typeof req.body.repoOverrides === 'object')
       ? (req.body.repoOverrides as Record<string, string>)
       : {};
@@ -3272,32 +3619,66 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       return;
     }
     const now = new Date().toISOString();
-    const analyzed = buildBatchResolutionItems({ projectIds, repoOverrides });
-    const report = analyzed.map((item) => {
-      const legacyStatus =
-        item.status === 'VERIFIED'
-          ? 'already_verified'
-          : item.status === 'READY_FOR_ONE_CLICK'
-          ? 'ready_for_one_click'
-          : item.status === 'NEEDS_OWNER_RESOLUTION'
-          ? 'needs_owner_resolution'
-          : item.status === 'NEEDS_AUTHORIZATION'
-          ? 'needs_authorization'
-          : item.status === 'NOT_REQUIRED'
-          ? 'not_required'
-          : 'unknown';
-      return {
+    const ghToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+    const vcToken = (process.env.VERCEL_TOKEN || '').trim();
+    const vcReport = vcToken
+      ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null)
+      : null;
+    const vcInventory = vcReport?.projects || [];
+
+    const analyzed = buildBatchResolutionItems({ projectIds, repoOverrides, vercelInventory: vcInventory });
+
+    if (dryRun) {
+      // STRICT: Dry-run NEVER mutates any project link, version, or resource config!
+      const report = analyzed.map((item) => ({
         projectId: item.projectId,
         projectCode: item.projectCode,
-        status: legacyStatus,
+        status:
+          item.status === 'VERIFIED'
+            ? 'already_verified'
+            : item.status === 'READY_FOR_ONE_CLICK'
+            ? 'ready_for_one_click'
+            : item.status === 'NEEDS_OWNER_RESOLUTION'
+            ? 'needs_owner_resolution'
+            : item.status === 'NEEDS_AUTHORIZATION'
+            ? 'needs_authorization'
+            : item.status === 'NOT_REQUIRED'
+            ? 'not_required'
+            : 'unknown',
         resolutionStatus: item.status,
         message: `${item.projectCode}: ${item.evidenceNote}`,
         missingRequired: item.missingRequired,
         proposedChanges: item.proposedChanges,
-      };
-    });
+      }));
+      const verifiedCount = report.filter((r) => r.resolutionStatus === 'VERIFIED').length;
+      const readyCount = report.filter((r) => r.resolutionStatus === 'READY_FOR_ONE_CLICK').length;
+      const needsOwnerCount = report.filter((r) => r.resolutionStatus === 'NEEDS_OWNER_RESOLUTION' || r.resolutionStatus === 'UNKNOWN' || r.resolutionStatus === 'NEEDS_AUTHORIZATION').length;
+      const job = createAutomationJob({
+        id: makeId('job'),
+        type: 'batch_setup',
+        projectId: null,
+        projectCode: `BATCH(${projectIds.length})`,
+        services: services.slice(0, 8),
+        actor,
+        dryRun: true,
+      });
+      job.status = needsOwnerCount > 0 ? 'waiting_checkpoint' : 'completed';
+      job.progressPct = projectIds.length > 0 ? Math.round(((verifiedCount + readyCount) / projectIds.length) * 100) : 0;
+      job.stage = 'REPORT';
+      job.processedCount = projectIds.length;
+      job.verifiedCount = verifiedCount;
+      job.readyCount = readyCount;
+      job.checkpointCount = needsOwnerCount;
+      job.failedCount = 0;
+      job.summary = `[Dry-run] Batch ${projectIds.length} dự án: ${verifiedCount} đã xác minh · ${readyCount} sẵn sàng · ${report.filter((r) => r.resolutionStatus === 'NEEDS_OWNER_RESOLUTION').length} chờ Owner · ${report.filter((r) => r.resolutionStatus === 'UNKNOWN').length} chưa rõ (UNKNOWN).`;
+      job.updatedAt = now;
+      job.completedAt = now;
+      // STRICT READ-ONLY: Dry-run never mutates store.projects, store.automationJobs, or store.automationCheckpoints.
+      res.status(200).json({ job, dryRun: true, report, items: analyzed });
+      return;
+    }
 
-    const needsOwnerCount = report.filter((r) => r.resolutionStatus === 'NEEDS_OWNER_RESOLUTION' || r.resolutionStatus === 'UNKNOWN' || r.resolutionStatus === 'NEEDS_AUTHORIZATION').length;
+    // APPLY MODE: Execute full DISCOVER -> MATCH -> CONNECT -> VERIFY -> SYNC -> REPORT with bounded concurrency!
     const job = createAutomationJob({
       id: makeId('job'),
       type: 'batch_setup',
@@ -3305,52 +3686,313 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       projectCode: `BATCH(${projectIds.length})`,
       services: services.slice(0, 8),
       actor,
-      dryRun,
+      dryRun: false,
     });
-    job.status = needsOwnerCount > 0 ? 'waiting_checkpoint' : 'completed';
-    job.progressPct = 100;
-    job.stage = 'REPORT';
-    job.summary = `${dryRun ? '[Dry-run] ' : ''}Batch ${projectIds.length} dự án: ${report.filter((r) => r.resolutionStatus === 'VERIFIED').length} đã xác minh · ${report.filter((r) => r.resolutionStatus === 'READY_FOR_ONE_CLICK').length} sẵn sàng · ${report.filter((r) => r.resolutionStatus === 'NEEDS_OWNER_RESOLUTION').length} chờ Owner · ${report.filter((r) => r.resolutionStatus === 'UNKNOWN').length} chưa rõ (UNKNOWN).`;
-    job.updatedAt = now;
-    job.completedAt = needsOwnerCount > 0 ? null : now;
+    job.stage = 'DISCOVER';
+    job.status = 'running';
 
-    await commitStorePatch(() => {
-      if (!dryRun) {
-        for (const [pid, repoName] of Object.entries(repoOverrides)) {
-          const clean = String(repoName || '').trim();
-          const check = validateRepoFullName(clean);
-          if (!check.ok || !check.normalized) continue;
-          const target = store.projects.find((p) => p.id === pid && !p.isDeleted);
-          if (!target) continue;
-          if (!target.resources) target.resources = createEmptyResourceConfig(actor);
-          if (target.resources.github.status !== 'verified') {
-            target.resources.github.repoFullName = check.normalized;
-            target.resources.github.status = 'linked_unverified';
-            target.resources.github.source = 'manual';
-            target.resources.updatedAt = now;
-            target.resources.updatedBy = actor;
+    const resultItems: import('./src/types.ts').BatchResolutionItem[] = [];
+    const report: Array<{
+      projectId: string;
+      projectCode: string;
+      status: string;
+      resolutionStatus: string;
+      message: string;
+      missingRequired: string[];
+      proposedChanges: string[];
+    }> = [];
+    const completedProjectIds: string[] = [];
+    const remainingProjectIds: string[] = [];
+    let verifiedCount = 0;
+    let readyCount = 0;
+    let checkpointCount = 0;
+    let failedCount = 0;
+    let linkedCount = 0;
+
+    for (let i = 0; i < analyzed.length; i += concurrency) {
+      const chunk = analyzed.slice(i, i + concurrency);
+      const chunkOutcomes = await Promise.all(
+        chunk.map(async (item) => {
+          const project = store.projects.find((p) => p.id === item.projectId && !p.isDeleted);
+          if (!project) return null;
+          const overrideRepo = (repoOverrides[project.id] || '').trim();
+          const checkRepo = overrideRepo ? validateRepoFullName(overrideRepo) : { ok: true, normalized: item.currentRepo };
+          const repoToUse = checkRepo.ok && checkRepo.normalized ? checkRepo.normalized : item.currentRepo;
+
+          if (!repoToUse) {
+            return {
+              item: { ...item, executionStatus: 'checkpoint' as const },
+              status: 'UNKNOWN' as const,
+              legacyStatus: 'unknown',
+              message: `${project.code}: Thiếu repository chính thức — không thể tự liên kết.`,
+              discovery: null,
+              runtimeHealth: null,
+              needsCheckpoint: item.status === 'NEEDS_OWNER_RESOLUTION' || item.status === 'UNKNOWN',
+              checkpointReason: 'oauth_consent' as const,
+              checkpointTitle: `Chọn repository cho ${project.code}`,
+              checkpointInstructions: item.evidenceNote,
+              repoToUse: '',
+              linkedOnly: false,
+              error: null,
+            };
+          }
+
+          if (item.status === 'NEEDS_OWNER_RESOLUTION' && !overrideRepo) {
+            return {
+              item: { ...item, executionStatus: 'checkpoint' as const },
+              status: 'NEEDS_OWNER_RESOLUTION' as const,
+              legacyStatus: 'needs_owner_resolution',
+              message: `${project.code}: ${item.evidenceNote}`,
+              discovery: null,
+              runtimeHealth: null,
+              needsCheckpoint: true,
+              checkpointReason: 'oauth_consent' as const,
+              checkpointTitle: `Xác nhận liên kết cho ${project.code}`,
+              checkpointInstructions: item.evidenceNote,
+              repoToUse,
+              linkedOnly: false,
+              error: null,
+            };
+          }
+
+          try {
+            const discovery = await discoverProjectFromRepository({
+              project,
+              repoFullName: repoToUse,
+              branch: project.resources?.github.branch || 'main',
+              githubToken: ghToken || undefined,
+              vercelInventory: vcInventory,
+            });
+            const urlToProbe =
+              discovery.vercelMatch.autoLinkSafe && discovery.vercelMatch.project?.productionUrl
+                ? discovery.vercelMatch.project.productionUrl
+                : project.resources?.vercel.productionUrl || '';
+            const runtimeHealth = verifyLive && urlToProbe ? await checkPublicRuntimeHealth(urlToProbe) : null;
+
+            const isLiveVerified =
+              discovery.evidenceLevel === 'live_api' &&
+              (discovery.vercelMatch.status !== 'matched' ||
+                !discovery.vercelMatch.autoLinkSafe ||
+                (Boolean(vcToken) && Boolean(discovery.vercelMatch.project)));
+
+            const finalStatus: import('./src/types.ts').BatchResolutionStatus =
+              discovery.vercelMatch.status === 'ambiguous'
+                ? 'NEEDS_OWNER_RESOLUTION'
+                : isLiveVerified && verifyLive
+                ? 'VERIFIED'
+                : 'READY_FOR_ONE_CLICK';
+
+            return {
+              item: {
+                ...item,
+                currentRepo: repoToUse,
+                status: finalStatus,
+                sourceVersion: discovery.sourceVersion,
+                profileVersion: discovery.sourceVersion || project.version,
+                deploymentVersion: discovery.deploymentVersion,
+                versionMismatch: false,
+                vercelProjectName: discovery.vercelMatch.project?.name || item.vercelProjectName || null,
+                vercelMatchStatus: discovery.vercelMatch.status,
+                vercelMatchRule: discovery.vercelMatch.matchRule || null,
+                databaseProvider: discovery.databaseProviders[0]?.provider || item.databaseProvider,
+                databaseStatus: discovery.databaseProviders[0]?.status || item.databaseStatus,
+                aiMode: discovery.aiProviders[0]?.mode || item.aiMode,
+                aiProvider: discovery.aiProviders[0]?.provider || item.aiProvider,
+                ciStatus: discovery.ciStatus || 'unknown',
+                runtimeHealth: runtimeHealth?.status || item.runtimeHealth || 'unknown',
+                lastVerifiedAt: finalStatus === 'VERIFIED' ? now : item.lastVerifiedAt || null,
+                executionStatus:
+                  finalStatus === 'VERIFIED'
+                    ? ('verified' as const)
+                    : discovery.vercelMatch.status === 'ambiguous'
+                    ? ('checkpoint' as const)
+                    : ('linked' as const),
+                evidenceNote:
+                  finalStatus === 'VERIFIED'
+                    ? `Đã xác minh & đồng bộ ${repoToUse}${discovery.vercelMatch.project ? ` + Vercel ${discovery.vercelMatch.project.name}` : ''}${discovery.sourceVersion ? ` (v${discovery.sourceVersion})` : ''}.`
+                    : discovery.vercelMatch.status === 'ambiguous'
+                    ? discovery.vercelMatch.reason
+                    : `Đã liên kết an toàn ${repoToUse}${discovery.vercelMatch.project && discovery.vercelMatch.autoLinkSafe ? ` + Vercel ${discovery.vercelMatch.project.name}` : ''} (chưa xác minh live đầy đủ${!ghToken ? ' — thiếu GITHUB_TOKEN' : ''}).`,
+              },
+              status: finalStatus,
+              legacyStatus:
+                finalStatus === 'VERIFIED'
+                  ? 'verified'
+                  : finalStatus === 'NEEDS_OWNER_RESOLUTION'
+                  ? 'needs_owner_resolution'
+                  : 'linked_ready_to_verify',
+              message: `${project.code}: ${finalStatus === 'VERIFIED' ? 'Đã xác minh & đồng bộ' : finalStatus === 'NEEDS_OWNER_RESOLUTION' ? discovery.vercelMatch.reason : `Đã liên kết an toàn (${mode}) — chờ xác minh live`}.`,
+              discovery,
+              runtimeHealth,
+              needsCheckpoint: finalStatus === 'NEEDS_OWNER_RESOLUTION',
+              checkpointReason: 'oauth_consent' as const,
+              checkpointTitle: `Chọn Vercel project cho ${project.code}`,
+              checkpointInstructions: discovery.vercelMatch.reason,
+              repoToUse,
+              linkedOnly: finalStatus !== 'VERIFIED',
+              error: null,
+            };
+          } catch (err) {
+            return {
+              item: {
+                ...item,
+                status: 'FAILED' as const,
+                executionStatus: 'failed' as const,
+                accessError: sanitizeResourceError(err),
+                evidenceNote: sanitizeResourceError(err),
+              },
+              status: 'FAILED' as const,
+              legacyStatus: 'failed',
+              message: `${project.code}: ${sanitizeResourceError(err)}`,
+              discovery: null,
+              runtimeHealth: null,
+              needsCheckpoint: false,
+              checkpointReason: 'oauth_consent' as const,
+              checkpointTitle: '',
+              checkpointInstructions: '',
+              repoToUse,
+              linkedOnly: false,
+              error: sanitizeResourceError(err),
+            };
+          }
+        })
+      );
+
+      // Persist each batch chunk atomically so Vercel serverless timeouts never lose completed progress!
+      await commitStorePatch(() => {
+        for (const out of chunkOutcomes) {
+          if (!out) continue;
+          const target = store.projects.find((p) => p.id === out.item.projectId && !p.isDeleted);
+          if (target && out.discovery) {
+            applyDiscoveryReportToProject(target, out.discovery, actor, now, {
+              syncProfileVersion: true,
+              onlySafeVercelAutoLink: true,
+            });
+            if (out.discovery.vercelMatch.autoLinkSafe && out.discovery.vercelMatch.project && vcToken && verifyLive) {
+              target.resources!.vercel.status = 'verified';
+              target.resources!.vercel.verifiedAt = now;
+              target.resources!.vercel.diagnosis = 'ok';
+            }
+            if (out.runtimeHealth) {
+              target.resources!.runtimeHealth = out.runtimeHealth;
+            }
+            target.resources!.versionStatus = computeVersionStatus(target);
+            out.item.profileVersion = target.version;
+            out.item.versionMismatch = Boolean(target.resources!.versionStatus?.mismatch);
+            target.resources!.suggestedLifecycle = suggestLifecycleStatus(target);
             syncLegacyFieldsFromResources(target);
             syncProjectServicesFromResources(store, target, now);
+            if (out.linkedOnly) linkedCount += 1;
+          } else if (target && overrideRepoValid(repoOverrides[target.id])) {
+            const cleanRepo = validateRepoFullName(repoOverrides[target.id]!).normalized;
+            if (!target.resources) target.resources = createEmptyResourceConfig(actor);
+            if (target.resources.github.status !== 'verified') {
+              target.resources.github.repoFullName = cleanRepo;
+              target.resources.github.status = 'linked_unverified';
+              target.resources.github.source = 'owner_confirmed';
+              syncLegacyFieldsFromResources(target);
+              syncProjectServicesFromResources(store, target, now);
+              linkedCount += 1;
+            }
+          }
+
+          if (out.needsCheckpoint && target) {
+            const chkRes = upsertUniqueCheckpoint(
+              store,
+              createHumanCheckpoint({
+                jobId: job.id,
+                projectId: target.id,
+                provider: out.discovery?.vercelMatch.status === 'ambiguous' ? 'vercel' : 'github',
+                reason: out.checkpointReason,
+                title: out.checkpointTitle,
+                instructions: out.checkpointInstructions,
+              })
+            );
+            out.item.ownerCheckpointId = chkRes.checkpoint.id;
+          }
+
+          resultItems.push(out.item);
+          report.push({
+            projectId: out.item.projectId,
+            projectCode: out.item.projectCode,
+            status: out.legacyStatus,
+            resolutionStatus: out.status,
+            message: out.message,
+            missingRequired: out.item.missingRequired,
+            proposedChanges: out.item.proposedChanges,
+          });
+          if (out.status === 'VERIFIED') {
+            verifiedCount += 1;
+            completedProjectIds.push(out.item.projectId);
+          } else if (out.status === 'READY_FOR_ONE_CLICK') {
+            readyCount += 1;
+            completedProjectIds.push(out.item.projectId);
+          } else if (out.status === 'FAILED') {
+            failedCount += 1;
+            remainingProjectIds.push(out.item.projectId);
+          } else {
+            checkpointCount += 1;
+            remainingProjectIds.push(out.item.projectId);
           }
         }
-      }
+      });
+    }
+
+    const totalProcessed = resultItems.length;
+    job.stage = 'REPORT';
+    job.processedCount = totalProcessed;
+    job.verifiedCount = verifiedCount;
+    job.readyCount = readyCount;
+    job.checkpointCount = checkpointCount;
+    job.failedCount = failedCount;
+    // Honest progress: NEVER show 100% completed when checkpoints or failures remain!
+    job.progressPct = totalProcessed > 0 ? Math.round(((verifiedCount + readyCount) / totalProcessed) * 100) : 0;
+    job.status =
+      failedCount > 0 && verifiedCount === 0 && readyCount === 0
+        ? 'failed'
+        : failedCount > 0
+        ? 'partial_success'
+        : checkpointCount > 0
+        ? 'waiting_checkpoint'
+        : verifiedCount === 0 && readyCount > 0
+        ? 'partial_success'
+        : 'completed';
+    job.checkpointData = {
+      remainingProjectIds,
+      completedProjectIds,
+      repoOverrides,
+      services: services.slice(0, 8),
+      mode,
+      lastBatchCursor: totalProcessed,
+    };
+    job.summary = `Batch ${totalProcessed} dự án (${mode}): ${verifiedCount} đã xác minh live · ${linkedCount} đã liên kết an toàn · ${readyCount} sẵn sàng xác minh · ${checkpointCount} chờ Owner · ${failedCount} lỗi.`;
+    job.updatedAt = new Date().toISOString();
+    job.completedAt = job.status === 'completed' ? job.updatedAt : null;
+
+    await commitStorePatch(() => {
       store.automationJobs = [job, ...(store.automationJobs || [])].slice(0, 120);
       appendAudit(store, {
         actor,
         role,
-        action: dryRun ? 'setup.batch_dry_run' : 'setup.batch_executed',
+        action: 'setup.batch_executed',
         resourceType: 'system',
         resourceId: job.id,
-        resourceName: `Batch Setup (${projectIds.length} dự án)`,
+        resourceName: `Batch Setup (${totalProcessed} dự án)`,
         detail: job.summary,
-        severity: 'info',
+        severity: failedCount > 0 ? 'warning' : 'info',
       });
     });
 
-    res.status(201).json({ job, dryRun, report, items: analyzed });
+    clearProjectContextCache();
+    res.status(201).json({ job, dryRun: false, report, items: resultItems });
   });
 
-  // --- V3.4.1 TH87: ONE-CLICK RESUME & RECOVERY (never re-runs completed steps or duplicates job) ---
+  function overrideRepoValid(raw?: string): boolean {
+    if (!raw || !raw.trim()) return false;
+    return Boolean(validateRepoFullName(raw).ok && validateRepoFullName(raw).normalized);
+  }
+
+  // --- V3.5.0 TH87: REAL ONE-CLICK RESUME & RECOVERY (re-runs pending/checkpointed steps in place without duplicating job) ---
   app.post('/api/jobs/:id/resume', async (req: Request, res: Response) => {
     const { actor, role } = getActor(req);
     if (!canMutate(store, role)) {
@@ -3366,6 +4008,78 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     const skippedCompleted: string[] = [];
     const resumedSteps: string[] = [];
     const now = new Date().toISOString();
+    const ghToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+    const vcToken = (process.env.VERCEL_TOKEN || '').trim();
+
+    // If this is a batch job with persisted remainingProjectIds, re-check those remaining projects in place
+    if (existing.type === 'batch_setup' && existing.checkpointData?.remainingProjectIds?.length) {
+      const vcReport = vcToken
+        ? await discoverVercelAllTeamsAndProjects(vcToken, { env: process.env }).catch(() => null)
+        : null;
+      const vcInventory = vcReport?.projects || [];
+      const remIds = existing.checkpointData.remainingProjectIds;
+      skippedCompleted.push(...(existing.checkpointData.completedProjectIds || []));
+      const newlyCompleted: string[] = [];
+      const stillRemaining: string[] = [];
+
+      for (const pid of remIds) {
+        const project = store.projects.find((p) => p.id === pid && !p.isDeleted);
+        if (!project) continue;
+        resumedSteps.push(project.code);
+        const repo = existing.checkpointData.repoOverrides?.[pid] || project.resources?.github.repoFullName || '';
+        if (repo && ghToken) {
+          const disc = await discoverProjectFromRepository({
+            project,
+            repoFullName: repo,
+            branch: project.resources?.github.branch || 'main',
+            githubToken: ghToken,
+            vercelInventory: vcInventory,
+          }).catch(() => null);
+          if (disc && disc.evidenceLevel === 'live_api') {
+            await commitStorePatch(() => {
+              const target = store.projects.find((p) => p.id === pid && !p.isDeleted);
+              if (target) applyDiscoveryReportToProject(target, disc, actor, now, { syncProfileVersion: true, onlySafeVercelAutoLink: true });
+            });
+            newlyCompleted.push(pid);
+            continue;
+          }
+        }
+        stillRemaining.push(pid);
+      }
+
+      await commitStorePatch(() => {
+        const target = (store.automationJobs || []).find((j) => j.id === existing.id);
+        if (!target) return;
+        const completedAll = [...(target.checkpointData?.completedProjectIds || []), ...newlyCompleted];
+        target.checkpointData = {
+          ...(target.checkpointData || {}),
+          completedProjectIds: [...new Set(completedAll)],
+          remainingProjectIds: stillRemaining,
+        };
+        const total = Math.max(1, completedAll.length + stillRemaining.length);
+        target.progressPct = Math.round((completedAll.length / total) * 100);
+        target.checkpointCount = stillRemaining.length;
+        target.status = stillRemaining.length > 0 ? 'waiting_checkpoint' : 'completed';
+        target.updatedAt = now;
+        if (target.status === 'completed') target.completedAt = now;
+        target.summary = `[Resume bởi ${actor}] Giữ nguyên ${skippedCompleted.length} dự án hoàn tất · Đã xử lý thêm ${newlyCompleted.length}/${remIds.length} dự án.`;
+        appendAudit(store, {
+          actor,
+          role,
+          action: 'job.resumed',
+          resourceType: 'system',
+          resourceId: target.id,
+          resourceName: `${target.type} (${target.projectCode || target.id})`,
+          detail: target.summary,
+          severity: 'info',
+        });
+      });
+
+      const updated = (store.automationJobs || []).find((j) => j.id === existing.id);
+      clearProjectContextCache();
+      res.json({ job: updated, resumedInPlace: true, duplicateJobCreated: false, skippedCompleted, resumedSteps });
+      return;
+    }
 
     await commitStorePatch(() => {
       const target = (store.automationJobs || []).find((j) => j.id === existing.id);
@@ -8410,7 +9124,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.4.2',
+            'User-Agent': 'TIM-TECH-HUB/3.5.0',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),

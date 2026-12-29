@@ -134,7 +134,9 @@ export type ProjectResourceLinkState =
 export interface ProjectGithubResource {
   repoFullName: string;
   branch: string;
+  defaultBranch?: string | null;
   repositoryId?: string | null;
+  githubRepoId?: number | null;
   status: ProjectResourceLinkState;
   verifiedAt: string | null;
   latestCommitSha?: string | null;
@@ -200,7 +202,10 @@ export type DatabaseProviderKind =
   | 'firebase_rtdb'
   | 'postgres'
   | 'mysql'
+  | 'sqlite'
   | 'mongodb'
+  | 'redis'
+  | 'external'
   | 'other'
   | 'local_persistence'
   | 'none'
@@ -208,9 +213,12 @@ export type DatabaseProviderKind =
 
 export type DatabaseResourceStatus =
   | 'DETECTED'
+  | 'DETECTED_IN_SOURCE'
   | 'CONFIGURED'
+  | 'LINKED'
   | 'ACCESSIBLE'
   | 'VERIFIED'
+  | 'RUNTIME_VERIFIED'
   | 'NOT_REQUIRED'
   | 'UNKNOWN'
   | 'NEEDS_AUTHORIZATION';
@@ -229,6 +237,24 @@ export interface ProjectDatabaseResource {
   lastError?: string | null;
 }
 
+export interface ProjectVersionStatus {
+  profileVersion: string;
+  sourceVersion: string | null;
+  deploymentVersion: string | null;
+  mismatch: boolean;
+  note: string | null;
+  syncedAt?: string | null;
+}
+
+export interface ProjectRuntimeHealth {
+  status: 'healthy' | 'degraded' | 'unreachable' | 'unknown';
+  httpStatus?: number | null;
+  latencyMs?: number | null;
+  url?: string | null;
+  checkedAt?: string | null;
+  note?: string | null;
+}
+
 export interface ProjectResourceConfig {
   github: ProjectGithubResource;
   vercel: ProjectVercelResource;
@@ -236,6 +262,9 @@ export interface ProjectResourceConfig {
   gemini: ProjectGeminiResource;
   database?: ProjectDatabaseResource;
   aiMode?: ProjectAiMode;
+  versionStatus?: ProjectVersionStatus;
+  runtimeHealth?: ProjectRuntimeHealth;
+  suggestedLifecycle?: LifecycleStatus | null;
   updatedAt: string;
   updatedBy: string;
 }
@@ -1490,6 +1519,19 @@ export interface AutomationJob {
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
+  processedCount?: number;
+  verifiedCount?: number;
+  readyCount?: number;
+  checkpointCount?: number;
+  failedCount?: number;
+  checkpointData?: {
+    remainingProjectIds?: string[];
+    completedProjectIds?: string[];
+    repoOverrides?: Record<string, string>;
+    services?: string[];
+    mode?: 'apply_safe' | 'verify_sync';
+    lastBatchCursor?: number;
+  };
 }
 
 export interface AutomationCheckpoint {
@@ -1566,6 +1608,15 @@ export interface UniversalVercelTeam {
   error?: string | null;
 }
 
+export type VercelMatchRule =
+  | 'github_repo_id'
+  | 'vercel_git_link'
+  | 'prod_deploy_source'
+  | 'commit_sha_branch'
+  | 'domain_metadata'
+  | 'name_hint'
+  | 'none';
+
 export interface UniversalVercelProjectEntry {
   id: string;
   name: string;
@@ -1573,6 +1624,8 @@ export interface UniversalVercelProjectEntry {
   teamSlug: string | null;
   scopeType: 'personal' | 'team';
   repoFullName: string | null;
+  githubRepoId?: number | null;
+  sourceRepoFullName?: string | null;
   productionBranch: string | null;
   productionUrl: string | null;
   domains: string[];
@@ -1602,10 +1655,15 @@ export interface RepositoryDiscoveryReport {
   projectCode: string;
   repoFullName: string;
   branch: string;
+  defaultBranch?: string | null;
+  githubRepoId?: number | null;
   sourceVersion: string | null;
   profileVersion: string;
   deploymentVersion: string | null;
+  versionMismatch?: boolean;
+  versionMismatchNote?: string | null;
   latestCommitSha: string | null;
+  ciStatus?: 'success' | 'failure' | 'pending' | 'unknown';
   detectedStack: string[];
   databaseProviders: Array<{
     provider: DatabaseProviderKind;
@@ -1617,7 +1675,7 @@ export interface RepositoryDiscoveryReport {
     authMode?: ProjectDatabaseResource['authMode'];
   }>;
   aiProviders: Array<{
-    provider: 'gemini' | 'openai' | 'anthropic' | 'none' | 'unknown';
+    provider: 'gemini' | 'openai' | 'anthropic' | 'openai_compatible' | 'none' | 'unknown';
     mode: ProjectAiMode;
     evidence: string;
   }>;
@@ -1628,6 +1686,9 @@ export interface RepositoryDiscoveryReport {
     project: UniversalVercelProjectEntry | null;
     candidates: UniversalVercelProjectEntry[];
     reason: string;
+    matchRule?: VercelMatchRule;
+    confidence?: number;
+    autoLinkSafe?: boolean;
   };
   proposedServices: string[];
   evidenceLevel: 'live_api' | 'local_workspace' | 'snapshot_only' | 'unknown';
@@ -1654,9 +1715,22 @@ export interface BatchResolutionItem {
   currentRepo: string;
   candidateRepos: SmartMappingOption[];
   candidateVercel: Array<{ id: string; name: string; teamId: string | null; productionUrl: string | null }>;
+  vercelProjectName?: string | null;
+  vercelMatchStatus?: string | null;
+  vercelMatchRule?: VercelMatchRule | null;
   databaseProvider: DatabaseProviderKind;
   databaseStatus: DatabaseResourceStatus;
   aiMode: ProjectAiMode;
+  aiProvider?: string | null;
+  sourceVersion?: string | null;
+  profileVersion?: string;
+  deploymentVersion?: string | null;
+  versionMismatch?: boolean;
+  ciStatus?: string | null;
+  runtimeHealth?: string | null;
+  lastVerifiedAt?: string | null;
+  ownerCheckpointId?: string | null;
+  executionStatus?: 'planned' | 'linked' | 'verified' | 'checkpoint' | 'failed' | 'skipped' | 'unchanged';
   domain: string;
   accessError: string | null;
   evidenceNote: string;

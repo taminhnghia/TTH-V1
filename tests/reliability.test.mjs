@@ -48,9 +48,11 @@ import {
 import {
   detectAiProvidersFromEvidence,
   detectDatabaseProvidersFromEvidence,
+  discoverProjectFromRepository,
   discoverVercelAllTeamsAndProjects,
   extractEnvKeyNamesFromExample,
   matchVercelProjectForRepo,
+  normalizeVercelProjectItem,
 } from '../discoveryEngine.ts';
 import {
   FACTORY_PIPELINE_STAGES,
@@ -62,7 +64,10 @@ import {
 import {
   TIM001_CANONICAL_RESOURCES,
   computeSmartAutoMappings,
+  computeVersionStatus,
   ensureProjectResourceDefaults,
+  syncProfileVersionFromSource,
+  upsertUniqueCheckpoint,
   validateOptionalHttpsUrl,
   validateRepoFullName,
 } from '../resourceEngine.ts';
@@ -503,7 +508,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.4.2');
+    assert.equal(live.version, '3.5.0');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1006,7 +1011,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.4.2');
+      assert.equal(statusJson.schemaVersion, '3.5.0');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1569,7 +1574,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.4.2');
+  assert.equal(ev.sourceVersion, '3.5.0');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1668,7 +1673,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.4.2');
+  assert.equal(tim001.resources.github.sourceVersion, '3.5.0');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1774,7 +1779,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
         headers,
         body: JSON.stringify({ projectIds: [tim001.id, tim002.id], dryRun: true }),
       });
-      assert.equal(batchRes.status, 201);
+      assert.equal(batchRes.status, 200);
       const batchJson = await batchRes.json();
       assert.equal(batchJson.report.length, 2);
 
@@ -1782,7 +1787,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.4.2');
+      assert.equal(gwHealth.hubVersion, '3.5.0');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2154,4 +2159,377 @@ test('V3.4.2 Vercel Discovery Scope: defaults to process.env, surfaces /v2/teams
     else process.env.VERCEL_TEAM_SLUG = prevTeamSlug;
   }
 });
+
+test('V3.5.0 Unit: 6-tier Vercel matching, name_hint guard, extended DB/AI detection, TIM009 V3 priority, TIM014 ambiguity, version sync & checkpoint dedup', () => {
+  // 1. 6-tier Vercel matching
+  const itemById = normalizeVercelProjectItem(
+    {
+      id: 'prj_id_1',
+      name: 'bizbox-prod',
+      link: { type: 'github', org: 'taminhnghia', repo: 'BIZBOX', repoId: 900123 },
+      targets: {
+        production: {
+          id: 'dpl_biz_1',
+          readyState: 'READY',
+          alias: ['bizbox-nine.vercel.app'],
+          meta: { githubCommitSha: 'abcdef1234567890', githubCommitRef: 'main', githubOrg: 'taminhnghia', githubRepo: 'BIZBOX' },
+        },
+      },
+    },
+    'team_01',
+    'tim-team'
+  );
+  const itemByDeploySrc = normalizeVercelProjectItem(
+    {
+      id: 'prj_dep_2',
+      name: 'legacy-deploy-proj',
+      targets: {
+        production: {
+          id: 'dpl_dep_2',
+          readyState: 'READY',
+          alias: ['deploy-only.example.com'],
+          meta: { githubCommitSha: '1111112222223333', githubCommitRef: 'main', githubOrg: 'taminhnghia', githubRepo: 'DEPLOY-ONLY-REPO' },
+        },
+      },
+    },
+    'team_01',
+    'tim-team'
+  );
+  const itemBySha = normalizeVercelProjectItem(
+    {
+      id: 'prj_sha_3',
+      name: 'sha-proj',
+      targets: {
+        production: {
+          id: 'dpl_sha_3',
+          readyState: 'READY',
+          alias: ['sha-only.example.com'],
+          meta: { githubCommitSha: 'deadbeefcafebabe', githubCommitRef: 'main' },
+        },
+      },
+    },
+    null,
+    null
+  );
+  const itemByNameOnly = normalizeVercelProjectItem(
+    {
+      id: 'prj_name_4',
+      name: 'pure-global',
+      targets: { production: { id: 'dpl_p1', readyState: 'READY', alias: ['pure-global.vercel.app'] } },
+    },
+    null,
+    null
+  );
+  const itemByNameOnly2 = normalizeVercelProjectItem(
+    {
+      id: 'prj_name_5',
+      name: 'pure-global-360',
+      targets: { production: { id: 'dpl_p2', readyState: 'READY', alias: ['pure-global-360.vercel.app'] } },
+    },
+    null,
+    null
+  );
+  const inventory = [itemById, itemByDeploySrc, itemBySha, itemByNameOnly, itemByNameOnly2];
+
+  // Tier 1: immutable githubRepoId
+  const m1 = matchVercelProjectForRepo({ inventory, githubRepoId: 900123 });
+  assert.equal(m1.status, 'matched');
+  assert.equal(m1.matchRule, 'github_repo_id');
+  assert.equal(m1.autoLinkSafe, true);
+
+  // Tier 2: vercel_git_link
+  const m2 = matchVercelProjectForRepo({ inventory, repoFullName: 'taminhnghia/BIZBOX' });
+  assert.equal(m2.status, 'matched');
+  assert.equal(m2.matchRule, 'vercel_git_link');
+  assert.equal(m2.autoLinkSafe, true);
+
+  // Tier 3: prod_deploy_source
+  const m3 = matchVercelProjectForRepo({ inventory, repoFullName: 'taminhnghia/DEPLOY-ONLY-REPO' });
+  assert.equal(m3.status, 'matched');
+  assert.equal(m3.matchRule, 'prod_deploy_source');
+  assert.equal(m3.autoLinkSafe, true);
+
+  // Tier 4: commit_sha_branch
+  const m4 = matchVercelProjectForRepo({ inventory, commitSha: 'deadbeefcafebabe', branch: 'main' });
+  assert.equal(m4.status, 'matched');
+  assert.equal(m4.matchRule, 'commit_sha_branch');
+  assert.equal(m4.autoLinkSafe, true);
+
+  // Tier 5: domain
+  const m5 = matchVercelProjectForRepo({ inventory, domain: 'bizbox-nine.vercel.app' });
+  assert.equal(m5.status, 'matched');
+  assert.equal(m5.matchRule, 'domain_metadata');
+  assert.equal(m5.autoLinkSafe, true);
+
+  // Tier 6: name_hint MUST NOT auto-link
+  const m6 = matchVercelProjectForRepo({ inventory: [itemByNameOnly], projectNameHint: 'pure-global' });
+  assert.equal(m6.matchRule, 'name_hint');
+  assert.equal(m6.autoLinkSafe, false, 'Name-only match must never auto-link safely');
+
+  // TIM014 ambiguity guard between pure-global & pure-global-360
+  const mAmb = matchVercelProjectForRepo({ inventory: [itemByNameOnly, itemByNameOnly2], projectNameHint: 'pure-global' });
+  assert.equal(mAmb.status, 'ambiguous');
+  assert.equal(mAmb.autoLinkSafe, false);
+
+  // 2. Extended DB detection (sqlite, redis, external) + AI (openai_compatible)
+  const dbRes = detectDatabaseProvidersFromEvidence({
+    deps: { 'better-sqlite3': '^9.0.0', ioredis: '^5.0.0' },
+    envKeyNames: [],
+    configFiles: [],
+  });
+  const dbKinds = dbRes.map((d) => d.provider);
+  assert.ok(dbKinds.includes('sqlite'));
+  assert.ok(dbKinds.includes('redis'));
+  assert.ok(dbRes.some((d) => d.status === 'DETECTED_IN_SOURCE'));
+
+  const extRes = detectDatabaseProvidersFromEvidence({
+    deps: {},
+    envKeyNames: ['EXTERNAL_DATABASE_URL'],
+    configFiles: [],
+  });
+  assert.equal(extRes[0]?.provider, 'external');
+  assert.equal(extRes[0]?.status, 'DETECTED_IN_SOURCE');
+
+  const aiRes = detectAiProvidersFromEvidence({
+    deps: {},
+    envKeyNames: ['OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_API_KEY'],
+    configFiles: [],
+  });
+  assert.ok(aiRes.some((a) => a.provider === 'openai_compatible'));
+
+  // 3. TIM009 prioritizes ROAR-Coffee-V3 over legacy ROAR repos
+  const store = createSeedStore();
+  ensureProjectResourceDefaults(store);
+  store.repositories = [
+    { id: 'repo-roar-legacy', name: 'ROAR-Coffee', fullName: 'taminhnghia/ROAR-Coffee', defaultBranch: 'main', private: true, provider: 'github', lastCommitAt: '2025-01-01T00:00:00.000Z' },
+    { id: 'repo-roar-v3', name: 'ROAR-Coffee-V3', fullName: 'taminhnghia/ROAR-Coffee-V3', defaultBranch: 'main', private: true, provider: 'github', lastCommitAt: '2026-12-01T00:00:00.000Z' },
+  ];
+  const smart = computeSmartAutoMappings(store);
+  const tim009 = smart.candidates.find((c) => c.projectCode === 'TIM009');
+  assert.ok(tim009, 'TIM009 mapping candidate should exist');
+  assert.equal(tim009.options[0]?.fullName, 'taminhnghia/ROAR-Coffee-V3');
+
+  // 4. Version sync (TIM006 0.1.0-exp -> 22.4.0) & mismatch detection
+  const bizbox = store.projects.find((p) => p.code === 'TIM006');
+  assert.ok(bizbox);
+  bizbox.version = '0.1.0-exp';
+  bizbox.resources.github.sourceVersion = '22.4.0';
+  const beforeStatus = computeVersionStatus(bizbox);
+  assert.equal(beforeStatus.mismatch, true);
+  const synced = syncProfileVersionFromSource(bizbox, '22.4.0', { actor: 'test', evidenceVerified: true });
+  assert.equal(synced.updated, true);
+  assert.equal(bizbox.version, '22.4.0');
+  assert.equal(computeVersionStatus(bizbox).mismatch, false);
+
+  // 5. Checkpoint deduplication
+  store.automationCheckpoints = [];
+  const c1 = upsertUniqueCheckpoint(store, {
+    id: 'chk-1',
+    jobId: 'job-1',
+    projectId: bizbox.id,
+    provider: 'github',
+    reason: 'oauth_consent',
+    title: 'Chọn repo cho TIM006',
+    instructions: 'Chọn repo',
+    status: 'waiting_owner',
+    createdAt: new Date().toISOString(),
+  });
+  const c2 = upsertUniqueCheckpoint(store, {
+    id: 'chk-2',
+    jobId: 'job-2',
+    projectId: bizbox.id,
+    provider: 'github',
+    reason: 'oauth_consent',
+    title: 'Chọn repo cho TIM006 (lần 2)',
+    instructions: 'Chọn repo',
+    status: 'waiting_owner',
+    createdAt: new Date().toISOString(),
+  });
+  assert.equal(c1.created, true);
+  assert.equal(c2.created, false);
+  assert.equal(store.automationCheckpoints.length, 1);
+});
+
+test('V3.5.0 Integration: TIM006 BIZBOX discovery sync, One-Click auto-match, Batch Dry-run/Apply/Resume, RBAC 403 & secret redaction', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v350-'));
+  const prevFetch = globalThis.fetch;
+  const prevGhToken = process.env.GITHUB_TOKEN;
+  const prevVcToken = process.env.VERCEL_TOKEN;
+  const prevAppMode = process.env.APP_MODE;
+  const jsonRes = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+  try {
+    process.env.APP_MODE = 'experience';
+    process.env.GITHUB_TOKEN = 'ghp_fake_token_for_v350_test';
+    process.env.VERCEL_TOKEN = 'vc_fake_token_for_v350_test';
+
+    const seed = createSeedStore();
+    ensureProjectResourceDefaults(seed);
+    const biz = seed.projects.find((p) => p.code === 'TIM006');
+    assert.ok(biz);
+    biz.version = '0.1.0-exp';
+    biz.resources.github.repoFullName = 'taminhnghia/BIZBOX';
+    biz.resources.github.branch = 'main';
+    biz.resources.vercel.projectName = ''; // Intentionally empty — One-Click MUST find from inventory!
+    biz.resources.vercel.productionUrl = '';
+    const dataPath = path.join(tmpDir, 'store.json');
+    fs.writeFileSync(dataPath, JSON.stringify(seed, null, 2));
+
+    // Mock GitHub, Vercel & public health HEAD probes while passing local 127.0.0.1 requests through
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.startsWith('http://127.0.0.1:')) return prevFetch(url, init);
+      if (u === 'https://api.github.com/repos/taminhnghia/BIZBOX') {
+        return jsonRes({ id: 778899, full_name: 'taminhnghia/BIZBOX', default_branch: 'main', private: true });
+      }
+      if (u.includes('/repos/taminhnghia/BIZBOX/commits/')) {
+        return jsonRes({ sha: 'a1b2c3d4e5f60000' });
+      }
+      if (u.includes('/repos/taminhnghia/BIZBOX/actions/runs')) {
+        return jsonRes({ workflow_runs: [{ conclusion: 'success', status: 'completed' }] });
+      }
+      if (u.includes('/repos/taminhnghia/BIZBOX/contents/package.json')) {
+        return jsonRes({
+          version: '22.4.0',
+          dependencies: { react: '^19.0.0', '@supabase/supabase-js': '^2.45.0', '@google/genai': '^1.0.0' },
+        });
+      }
+      if (u.includes('/repos/taminhnghia/BIZBOX/contents/.env.example')) {
+        return new Response('SUPABASE_URL=\nGEMINI_API_KEY=\n', { status: 200 });
+      }
+      if (u.includes('/repos/taminhnghia/BIZBOX/contents/')) {
+        return jsonRes({ message: 'Not found' }, 404);
+      }
+      if (u.endsWith('/v2/user')) return jsonRes({ user: { username: 'taminhnghia' } });
+      if (u.includes('/v2/teams')) return jsonRes({ teams: [], pagination: { next: null } });
+      if (u.includes('/v10/projects')) {
+        return jsonRes({
+          projects: [
+            {
+              id: 'prj_bizbox_live',
+              name: 'bizbox',
+              link: { type: 'github', org: 'taminhnghia', repo: 'BIZBOX', repoId: 778899 },
+              targets: {
+                production: {
+                  id: 'dpl_bizbox_22',
+                  readyState: 'READY',
+                  alias: ['bizbox-nine.vercel.app'],
+                  meta: { githubCommitSha: 'a1b2c3d4e5f60000', githubCommitRef: 'main' },
+                },
+              },
+            },
+          ],
+          pagination: { next: null },
+        });
+      }
+      if (u.includes('bizbox-nine.vercel.app')) {
+        return new Response('', { status: 200 });
+      }
+      return jsonRes({ message: 'Not mocked: ' + u }, 404);
+    };
+
+    const storageAdapter = new LocalJsonStorageAdapter(dataPath);
+    const app = createApp({ storageAdapter });
+    await withApp(app, async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+      const viewerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'viewer' };
+
+      // 1. RBAC 403 for viewer
+      const rbacDisc = await fetch(`${baseUrl}/api/projects/${biz.id}/discover-from-repo`, {
+        method: 'POST',
+        headers: viewerHeaders,
+        body: JSON.stringify({ apply: true }),
+      });
+      assert.equal(rbacDisc.status, 403);
+      const rbacBatch = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: viewerHeaders,
+        body: JSON.stringify({ projectIds: [biz.id], dryRun: false, mode: 'verify_and_sync' }),
+      });
+      assert.equal(rbacBatch.status, 403);
+
+      // 2. Batch Dry-run MUST be strictly read-only
+      const storeBeforeDry = await (await fetch(`${baseUrl}/api/store`, { headers: ownerHeaders })).json();
+      const jobsBefore = (await (await fetch(`${baseUrl}/api/jobs`, { headers: ownerHeaders })).json()).jobs.length;
+      const dryRes = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectIds: [biz.id], dryRun: true, mode: 'preview' }),
+      });
+      assert.ok(dryRes.status === 200 || dryRes.status === 201);
+      const dryJson = await dryRes.json();
+      assert.equal(dryJson.dryRun, true);
+      const storeAfterDry = await (await fetch(`${baseUrl}/api/store`, { headers: ownerHeaders })).json();
+      const jobsAfter = (await (await fetch(`${baseUrl}/api/jobs`, { headers: ownerHeaders })).json()).jobs.length;
+      assert.equal(storeAfterDry.projects.find((p) => p.id === biz.id).version, storeBeforeDry.projects.find((p) => p.id === biz.id).version);
+      assert.equal(jobsAfter, jobsBefore, 'Dry-run must not persist new jobs');
+
+      // 3. TIM006 One-Click Setup finds bizbox from inventory WITHOUT asking Owner to type Vercel project name
+      const ocRes = await fetch(`${baseUrl}/api/setup/one-click`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectId: biz.id, services: ['github', 'vercel'], dryRun: false }),
+      });
+      assert.equal(ocRes.status, 201);
+      const ocJson = await ocRes.json();
+      const vcStep = ocJson.job.steps.find((s) => s.service === 'vercel');
+      assert.equal(vcStep?.status, 'completed', 'One-Click must auto-match bizbox from inventory');
+      assert.ok(!JSON.stringify(ocJson).includes('ghp_fake_token_for_v350_test'), 'Must never leak GITHUB_TOKEN');
+
+      // 4. TIM006 Discover-from-repo with apply=true syncs profileVersion 0.1.0-exp -> 22.4.0 & CI/repoId
+      const discRes = await fetch(`${baseUrl}/api/projects/${biz.id}/discover-from-repo`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ apply: true, syncProfileVersion: true }),
+      });
+      assert.equal(discRes.status, 200);
+      const discJson = await discRes.json();
+      assert.equal(discJson.applied, true);
+      assert.equal(discJson.report.githubRepoId, 778899);
+      assert.equal(discJson.report.sourceVersion, '22.4.0');
+      assert.equal(discJson.report.ciStatus, 'success');
+      assert.equal(discJson.project.version, '22.4.0');
+      assert.equal(discJson.resources.vercel.projectName, 'bizbox');
+      assert.equal(discJson.resources.database.provider, 'supabase_postgres');
+
+      // 5. Real Batch Apply executes discovery + health check + honest job counts + checkpoint dedup
+      const unknownProj = seed.projects.find((p) => p.code === 'TIM014');
+      assert.ok(unknownProj);
+      const applyRes = await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectIds: [biz.id, unknownProj.id], dryRun: false, mode: 'verify_and_sync', verifyLive: true }),
+      });
+      assert.equal(applyRes.status, 201);
+      const applyJson = await applyRes.json();
+      assert.equal(applyJson.job.verifiedCount, 1);
+      assert.equal(applyJson.job.checkpointCount, 1);
+      assert.equal(applyJson.job.status, 'waiting_checkpoint', 'Must NOT claim completed when checkpoints remain');
+      assert.equal(applyJson.job.progressPct, 50, 'Honest progress percentage');
+
+      // Resume in place without duplicating job
+      const jobsPreResume = (await (await fetch(`${baseUrl}/api/jobs`, { headers: ownerHeaders })).json()).jobs.length;
+      const resumeRes = await fetch(`${baseUrl}/api/jobs/${applyJson.job.id}/resume`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      });
+      assert.equal(resumeRes.status, 200);
+      const resumeJson = await resumeRes.json();
+      assert.equal(resumeJson.duplicateJobCreated, false);
+      const jobsPostResume = (await (await fetch(`${baseUrl}/api/jobs`, { headers: ownerHeaders })).json()).jobs.length;
+      assert.equal(jobsPostResume, jobsPreResume);
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevGhToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = prevGhToken;
+    if (prevVcToken === undefined) delete process.env.VERCEL_TOKEN;
+    else process.env.VERCEL_TOKEN = prevVcToken;
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

@@ -13,6 +13,7 @@ import {
   RotateCcw,
   CheckCircle2,
   XCircle,
+  Download,
 } from 'lucide-react';
 import type { AutomationCheckpoint, AutomationJob, BatchResolutionItem, HubStore, Lang } from '../types.ts';
 import { formatDateTime, tr } from '../i18n.ts';
@@ -143,6 +144,8 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
   const [batchReport, setBatchReport] = useState<
     Array<{ projectId: string; projectCode?: string; status: string; resolutionStatus?: string; message: string }>
   >([]);
+  const [lastBatchJob, setLastBatchJob] = useState<AutomationJob | null>(null);
+  const [batchVercelMeta, setBatchVercelMeta] = useState<{ count?: number; diagnosisCode?: string | null } | null>(null);
 
   const project = activeProjects.find((p) => p.id === projectId) || activeProjects[0];
 
@@ -403,9 +406,18 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
       const res = await analyzeBatchSetup({
         projectIds: batchIds.length > 0 ? batchIds : [],
         repoOverrides,
+        includeLiveVercel: true,
       });
       setBatchItems(res.items || []);
-      onNotify(`Đã phân tích Dry-run ${res.total} dự án.`);
+      setBatchVercelMeta({
+        count: res.vercelInventoryCount,
+        diagnosisCode: res.vercelDiagnosisCode ?? null,
+      });
+      const vcInfo =
+        typeof res.vercelInventoryCount === 'number'
+          ? ` · Vercel inventory: ${res.vercelInventoryCount} project`
+          : '';
+      onNotify(`Đã phân tích Dry-run ${res.total} dự án${vcInfo}.`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Phân tích Batch thất bại', 'error');
     } finally {
@@ -413,22 +425,32 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     }
   };
 
-  const handleBatchRun = async () => {
-    if (batchIds.length === 0) return;
+  const handleBatchRun = async (modeOverride?: 'preview' | 'link_safe' | 'verify_and_sync') => {
+    const targetIds = batchIds.length > 0 ? batchIds : activeProjects.map((p) => p.id);
+    if (targetIds.length === 0) return;
+    const effectiveMode = modeOverride ?? (dryRun ? 'preview' : 'verify_and_sync');
+    const isDryRun = effectiveMode === 'preview';
     setRunningBatch(true);
     try {
       const targets = (['github', 'vercel', 'supabase', 'gemini'] as const).filter((t) =>
         serviceIds.includes(t)
       );
       const res = await runBatchSetup({
-        projectIds: batchIds,
+        projectIds: targetIds,
         services: targets.length > 0 ? targets : ['github', 'vercel', 'supabase', 'gemini'],
-        dryRun,
+        dryRun: isDryRun,
+        mode: effectiveMode,
+        verifyLive: effectiveMode === 'verify_and_sync',
         repoOverrides,
       });
       setBatchReport(res.report || []);
+      setLastBatchJob(res.job);
       if (res.items) setBatchItems(res.items);
-      await Promise.all([loadAutomationState(), onRefresh()]);
+      await Promise.all([
+        loadAutomationState(),
+        onRefresh(),
+        project?.id ? loadResources(project.id) : Promise.resolve(),
+      ]);
       onNotify(res.job.summary, res.job.status === 'failed' ? 'error' : 'info');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Chạy thiết lập hàng loạt thất bại', 'error');
@@ -437,11 +459,36 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     }
   };
 
+  const handleExportBatchReport = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      job: lastBatchJob,
+      totalItems: batchItems.length,
+      items: batchItems,
+      report: batchReport,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tth-batch-report-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onNotify('Đã xuất báo cáo Batch Setup (.json).');
+  };
+
   const handleResumeJob = async (jobId: string) => {
     setResumingJobId(jobId);
     try {
       const res = await resumeAutomationJob(jobId);
-      await Promise.all([loadAutomationState(), onRefresh()]);
+      setLastBatchJob(res.job.type === 'batch_setup' ? res.job : lastBatchJob);
+      await Promise.all([
+        loadAutomationState(),
+        onRefresh(),
+        project?.id ? loadResources(project.id) : Promise.resolve(),
+      ]);
       onNotify(`Đã tiếp tục tại chỗ job ${jobId} (giữ ${res.skippedCompleted.length} bước hoàn tất).`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Không thể tiếp tục job', 'error');
@@ -775,10 +822,64 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300 font-medium cursor-pointer disabled:opacity-50"
               >
                 {analyzingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                Phân tích tất cả (44)
+                Phân tích tất cả ({activeProjects.length})
               </button>
+              {(batchItems.length > 0 || batchReport.length > 0) && (
+                <button
+                  type="button"
+                  onClick={handleExportBatchReport}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Xuất báo cáo kết quả
+                </button>
+              )}
             </div>
           </div>
+
+          {batchVercelMeta && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-3.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-slate-600 dark:text-slate-300">
+                Vercel Inventory đã quét: <span className="font-mono font-semibold">{batchVercelMeta.count ?? 0}</span> project
+                {batchVercelMeta.diagnosisCode ? ` · Mã chẩn đoán: ${batchVercelMeta.diagnosisCode}` : ''}
+              </span>
+              <span className="text-slate-500">Không tự gán project chỉ theo tên tương tự.</span>
+            </div>
+          )}
+
+          {lastBatchJob && (
+            <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-semibold text-slate-900 dark:text-white">{lastBatchJob.summary}</p>
+                  <p className="text-[11px] font-mono text-slate-500">
+                    Job {lastBatchJob.id} · Trạng thái: {lastBatchJob.status.toUpperCase()} · Tiến độ trung thực: {lastBatchJob.progressPct}%
+                    {lastBatchJob.dryRun ? ' · DRY-RUN' : ''}
+                  </p>
+                </div>
+                {(lastBatchJob.status === 'waiting_checkpoint' ||
+                  lastBatchJob.status === 'partial_success' ||
+                  lastBatchJob.status === 'failed' ||
+                  Boolean(lastBatchJob.checkpointData?.remainingProjectIds?.length)) && (
+                  <button
+                    type="button"
+                    onClick={() => handleResumeJob(lastBatchJob.id)}
+                    disabled={resumingJobId === lastBatchJob.id}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Tiếp tục tác vụ
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                <span>Đã xác minh: <strong>{lastBatchJob.verifiedCount ?? 0}</strong></span>
+                <span>Sẵn sàng: <strong>{lastBatchJob.readyCount ?? 0}</strong></span>
+                <span>Chờ Owner: <strong>{lastBatchJob.checkpointCount ?? 0}</strong></span>
+                <span>Lỗi: <strong>{lastBatchJob.failedCount ?? 0}</strong></span>
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -795,34 +896,69 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
             >
               Bỏ chọn
             </button>
-            {batchItems.length > 0 && (['ALL', 'VERIFIED', 'READY_FOR_ONE_CLICK', 'NEEDS_OWNER_RESOLUTION', 'NEEDS_AUTHORIZATION', 'UNKNOWN'] as const).map((st) => {
-              const count = st === 'ALL' ? batchItems.length : batchItems.filter((i) => i.status === st).length;
-              return (
+            {batchItems.length > 0 && (
+              <>
                 <button
-                  key={st}
                   type="button"
-                  onClick={() => {
-                    setBatchFilter(st);
-                    if (st !== 'ALL') {
-                      setBatchIds(batchItems.filter((i) => i.status === st).map((i) => i.projectId));
-                    }
-                  }}
-                  className={`px-2.5 py-1 rounded-md border font-mono text-[11px] cursor-pointer ${
-                    batchFilter === st
-                      ? 'border-blue-700 bg-blue-700 text-white'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  onClick={() => setBatchFilter('OWNER_ONLY')}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                    batchFilter === 'OWNER_ONLY'
+                      ? 'border-amber-600 bg-amber-600 text-white'
+                      : 'border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
                   }`}
                 >
-                  {st} ({count})
+                  Chỉ xem dự án cần Owner ({batchItems.filter((i) => i.status === 'NEEDS_OWNER_RESOLUTION' || i.status === 'NEEDS_AUTHORIZATION' || i.status === 'UNKNOWN').length})
                 </button>
-              );
-            })}
+                <button
+                  type="button"
+                  onClick={() => setBatchFilter('FAILED_ONLY')}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                    batchFilter === 'FAILED_ONLY'
+                      ? 'border-rose-600 bg-rose-600 text-white'
+                      : 'border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  Chỉ xem dự án lỗi ({batchItems.filter((i) => i.status === 'FAILED' || i.executionStatus === 'failed').length})
+                </button>
+                {(['ALL', 'VERIFIED', 'READY_FOR_ONE_CLICK', 'NEEDS_OWNER_RESOLUTION', 'NEEDS_AUTHORIZATION', 'UNKNOWN'] as const).map((st) => {
+                  const count = st === 'ALL' ? batchItems.length : batchItems.filter((i) => i.status === st).length;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => {
+                        setBatchFilter(st);
+                        if (st !== 'ALL') {
+                          setBatchIds(batchItems.filter((i) => i.status === st).map((i) => i.projectId));
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md border font-mono text-[11px] cursor-pointer ${
+                        batchFilter === st
+                          ? 'border-blue-700 bg-blue-700 text-white'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {st} ({count})
+                    </button>
+                  );
+                })}
+              </>
+            )}
           </div>
 
           {batchItems.length > 0 ? (
-            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+            <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
               {batchItems
-                .filter((i) => batchFilter === 'ALL' || i.status === batchFilter)
+                .filter((i) => {
+                  if (batchFilter === 'ALL') return true;
+                  if (batchFilter === 'OWNER_ONLY') {
+                    return i.status === 'NEEDS_OWNER_RESOLUTION' || i.status === 'NEEDS_AUTHORIZATION' || i.status === 'UNKNOWN';
+                  }
+                  if (batchFilter === 'FAILED_ONLY') {
+                    return i.status === 'FAILED' || i.executionStatus === 'failed';
+                  }
+                  return i.status === batchFilter;
+                })
                 .map((item) => {
                   const checked = batchIds.includes(item.projectId);
                   const tone =
@@ -846,14 +982,29 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                           }
                           className="accent-blue-700 mt-0.5"
                         />
-                        <div className="min-w-0">
-                          <p className="font-semibold text-slate-900 dark:text-white">
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-semibold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
                             <span className="font-mono">{item.projectCode}</span> · {item.projectName}
+                            {item.versionMismatch && (
+                              <span className="text-[10px] font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-1.5 py-0.5 rounded">
+                                Lệch phiên bản
+                              </span>
+                            )}
                           </p>
                           <p className="text-[11px] text-slate-500">{item.evidenceNote}</p>
-                          <p className="text-[11px] font-mono text-slate-400">
-                            DB: {item.databaseProvider} ({item.databaseStatus}) · AI: {item.aiMode}
-                            {item.domain ? ` · ${item.domain}` : ''}
+                          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 gap-y-0.5">
+                            <span>GH: {item.currentRepo || '—'}</span>
+                            <span>VC: {item.vercelProjectName || item.vercelMatchStatus || '—'}{item.vercelMatchRule ? ` (${item.vercelMatchRule})` : ''}</span>
+                            <span>DB: {item.databaseProvider} ({item.databaseStatus})</span>
+                            <span>AI: {item.aiMode}{item.aiProvider && item.aiProvider !== 'none' ? `/${item.aiProvider}` : ''}</span>
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-400 flex flex-wrap gap-x-2 gap-y-0.5">
+                            <span>Hồ sơ: v{item.profileVersion || '—'}</span>
+                            <span>Mã nguồn: v{item.sourceVersion || '—'}</span>
+                            <span>Deploy: {item.deploymentVersion || '—'}</span>
+                            <span>CI: {item.ciStatus || 'unknown'}</span>
+                            <span>Health: {item.runtimeHealth || 'unknown'}</span>
+                            {item.domain ? <span>· {item.domain}</span> : null}
                           </p>
                         </div>
                       </label>
@@ -924,19 +1075,39 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <span className="text-slate-500">
-              {tr(lang, `Đã chọn ${batchIds.length} dự án`, `Selected ${batchIds.length} projects`)}
+              {tr(lang, `Đã chọn ${batchIds.length || activeProjects.length} dự án`, `Selected ${batchIds.length || activeProjects.length} projects`)}
               {Object.values(repoOverrides).filter(Boolean).length > 0 &&
                 ` · ${Object.values(repoOverrides).filter(Boolean).length} repo đã chọn trực tiếp`}
             </span>
-            <button
-              type="button"
-              onClick={handleBatchRun}
-              disabled={runningBatch || batchIds.length === 0}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
-            >
-              {runningBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
-              {dryRun ? tr(lang, 'Chạy xem trước (Dry-run)', 'Run Dry-run Preview') : tr(lang, 'Áp dụng Batch Setup', 'Execute Batch Setup')}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleBatchRun('preview')}
+                disabled={runningBatch}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 font-medium disabled:opacity-50 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Xem trước thay đổi
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBatchRun('link_safe')}
+                disabled={runningBatch}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200 font-medium disabled:opacity-50 cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Áp dụng liên kết an toàn
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBatchRun('verify_and_sync')}
+                disabled={runningBatch}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {runningBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                Xác minh và đồng bộ
+              </button>
+            </div>
           </div>
           {batchReport.length > 0 && (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">

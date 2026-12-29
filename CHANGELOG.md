@@ -1,5 +1,25 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.5.0 (2026-12-29) — Intelligent Auto Connect & Project Sync
+
+### Added & Fixed
+- **6-Tier Intelligent Vercel Matching (`discoveryEngine.ts`, `src/types.ts`)**: Normalized `githubRepoId` and production deployment `sourceRepoFullName`; implemented strict matching priority (`github_repo_id` → `vercel_git_link` → `prod_deploy_source` → `commit_sha_branch` → `domain_metadata` → `name_hint` with `autoLinkSafe: false` so name-only matches never auto-link and sibling prefix variants like `pure-global` / `pure-global-360` flag `ambiguous`).
+- **Unified Discovery & Version Sync (`discoveryEngine.ts`, `resourceEngine.ts`, `server.ts`)**:
+  - `discoverProjectFromRepository()` now reads `githubRepoId`, `defaultBranch`, latest commit SHA, GitHub Actions `ciStatus`, `package.json`, `.env.example` key names only, and computes `versionMismatch`/`versionMismatchNote`.
+  - Extended DB provider detection (`sqlite`, `redis`, `external`, status `DETECTED_IN_SOURCE`) and AI provider detection (`openai_compatible`, strictly separated from Hub Gemini).
+  - Added `syncProfileVersionFromSource()`, `computeVersionStatus()`, `suggestLifecycleStatus()`, and `upsertUniqueCheckpoint()`.
+  - `applyDiscoveryReportToProject()` and `checkPublicRuntimeHealth()` (SSRF-guarded `HEAD` probe, 5s timeout) promoted to shared `createApp` scope and reused across `discover-from-repo`, `one-click`, `batch`, and `resume`.
+  - `POST /api/setup/one-click` now scans multi-team Vercel inventory before asking Owner for a Vercel project name and deduplicates `waiting_owner` checkpoints.
+- **Real Batch Setup Engine & Resume (`server.ts`, `src/api.ts`)**:
+  - Removed hardcoded `.slice(0, 44)` limit from `buildBatchResolutionItems()`.
+  - Dry-run (`mode: 'preview'`) is strictly read-only.
+  - Apply (`link_safe` / `verify_and_sync`) runs full discovery, safe matching, bounded concurrency, chunked persistence, `checkpointData`, deduplicated checkpoints, and honest `status` / `progressPct` (`verifiedCount`, `readyCount`, `checkpointCount`, `failedCount`).
+  - `POST /api/jobs/:id/resume` re-checks `remainingProjectIds` in place without duplicating jobs.
+- **Project 360 & Batch Setup UI (`src/components/SetupWizardView.tsx`, `src/components/ProjectModals.tsx`)**:
+  - Added Batch Setup controls: dynamic project count, **Xem trước thay đổi**, **Áp dụng liên kết an toàn**, **Xác minh và đồng bộ**, **Tiếp tục tác vụ**, **Chỉ xem dự án cần Owner**, **Chỉ xem dự án lỗi**, **Xuất báo cáo kết quả** (`.json`), per-row GH/VC/DB/AI/3-version/CI/Health metrics, and auto-refresh after Apply.
+  - Upgraded Project 360 header with 3-version badges (**Phiên bản hồ sơ** / **Phiên bản mã nguồn** / **Phiên bản đang triển khai**), amber mismatch warning, `suggestedLifecycle`, `ciStatus`, `runtimeHealth`, and immutable `githubRepoId`/`vercelProjectId`/`teamId`.
+- **Canonical Matching Refinements (`resourceEngine.ts`)**: Updated `TIM003/TIM005/TIM006/TIM009` alias rules prioritizing `ROAR-Coffee-V3` over legacy ROAR repos and guarding `TIM014` ambiguity (`pure-global` vs `pure-global-360`).
+
 ## V3.4.2 (2026-12-28) — Vercel Discovery Scope Hotfix
 
 ### Fixed

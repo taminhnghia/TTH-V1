@@ -1,5 +1,6 @@
 import { redactSecrets } from './security.ts';
 import { readWorkspacePackageEvidence, detectStackFromDependencies, TIM_ECOSYSTEM_APPS } from './ecosystemEngine.ts';
+import { computeVersionStatus, normalizeVersionToken } from './resourceEngine.ts';
 import type {
   DatabaseProviderKind,
   DatabaseResourceStatus,
@@ -13,13 +14,14 @@ import type {
   UniversalVercelDiscoveryReport,
   UniversalVercelProjectEntry,
   UniversalVercelTeam,
+  VercelMatchRule,
 } from './src/types.ts';
 
 type FetchLike = typeof fetch;
 
 // --- TH76: Universal Multi-Team & Personal Vercel Discovery ---
 
-function normalizeVercelProjectItem(
+export function normalizeVercelProjectItem(
   raw: Record<string, unknown>,
   teamId: string | null,
   teamSlug: string | null
@@ -35,7 +37,14 @@ function normalizeVercelProjectItem(
       id?: string;
       url?: string;
       readyState?: string;
-      meta?: { githubCommitSha?: string; gitCommitSha?: string };
+      meta?: {
+        githubCommitSha?: string;
+        gitCommitSha?: string;
+        githubOrg?: string;
+        githubRepo?: string;
+        githubCommitRepo?: string;
+        githubRepoId?: string | number;
+      };
       alias?: string[];
     };
   };
@@ -44,7 +53,14 @@ function normalizeVercelProjectItem(
         id?: string;
         url?: string;
         readyState?: string;
-        meta?: { githubCommitSha?: string; gitCommitSha?: string };
+        meta?: {
+          githubCommitSha?: string;
+          gitCommitSha?: string;
+          githubOrg?: string;
+          githubRepo?: string;
+          githubCommitRepo?: string;
+          githubRepoId?: string | number;
+        };
         alias?: string[];
       }>)
     : [];
@@ -73,6 +89,24 @@ function normalizeVercelProjectItem(
       ? link.repo
       : null;
 
+  const prodMeta = prod?.meta || {};
+  const sourceRepoFullName =
+    prodMeta.githubOrg && prodMeta.githubRepo
+      ? `${prodMeta.githubOrg}/${prodMeta.githubRepo}`
+      : prodMeta.githubOrg && prodMeta.githubCommitRepo
+      ? `${prodMeta.githubOrg}/${prodMeta.githubCommitRepo}`
+      : typeof prodMeta.githubCommitRepo === 'string' && prodMeta.githubCommitRepo.includes('/')
+      ? prodMeta.githubCommitRepo
+      : null;
+
+  const rawRepoId = link.repoId ?? prodMeta.githubRepoId;
+  const githubRepoId =
+    typeof rawRepoId === 'number' && Number.isFinite(rawRepoId)
+      ? rawRepoId
+      : typeof rawRepoId === 'string' && /^\d+$/.test(rawRepoId.trim())
+      ? Number(rawRepoId.trim())
+      : null;
+
   return {
     id: String(raw.id || ''),
     name: String(raw.name || ''),
@@ -80,11 +114,13 @@ function normalizeVercelProjectItem(
     teamSlug,
     scopeType: teamId || teamSlug ? 'team' : 'personal',
     repoFullName,
+    githubRepoId,
+    sourceRepoFullName,
     productionBranch: typeof link.productionBranch === 'string' ? link.productionBranch : null,
     productionUrl: primaryDomain ? `https://${primaryDomain}` : null,
     domains,
     latestDeploymentId: prod?.id ? String(prod.id) : null,
-    latestCommitSha: prod?.meta?.githubCommitSha || prod?.meta?.gitCommitSha || null,
+    latestCommitSha: prodMeta.githubCommitSha || prodMeta.gitCommitSha || null,
     readyState: prod?.readyState ? String(prod.readyState) : null,
   };
 }
@@ -388,7 +424,10 @@ export async function discoverVercelAllTeamsAndProjects(
 
 export function matchVercelProjectForRepo(params: {
   inventory: UniversalVercelProjectEntry[];
+  githubRepoId?: number | null;
   repoFullName?: string | null;
+  commitSha?: string | null;
+  branch?: string | null;
   domain?: string | null;
   projectNameHint?: string | null;
 }): {
@@ -396,13 +435,46 @@ export function matchVercelProjectForRepo(params: {
   project: UniversalVercelProjectEntry | null;
   candidates: UniversalVercelProjectEntry[];
   reason: string;
+  matchRule: VercelMatchRule;
+  confidence: number;
+  autoLinkSafe: boolean;
 } {
   const { inventory } = params;
+  const repoId = typeof params.githubRepoId === 'number' && Number.isFinite(params.githubRepoId) ? params.githubRepoId : null;
   const repoNorm = (params.repoFullName || '').trim().toLowerCase();
+  const commitNorm = (params.commitSha || '').trim().toLowerCase();
+  const branchNorm = (params.branch || '').trim().toLowerCase();
   const domainNorm = (params.domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   const hintNorm = (params.projectNameHint || '').trim().toLowerCase();
 
-  // 1. Strongest: Git repository association
+  // 1. Strongest: Immutable GitHub Repository ID
+  if (repoId !== null) {
+    const idMatches = inventory.filter((p) => p.githubRepoId === repoId);
+    if (idMatches.length === 1) {
+      return {
+        status: 'matched',
+        project: idMatches[0],
+        candidates: idMatches,
+        reason: `Khớp trực tiếp GitHub Repository ID #${repoId} trên Vercel (${idMatches[0].name}).`,
+        matchRule: 'github_repo_id',
+        confidence: 100,
+        autoLinkSafe: true,
+      };
+    }
+    if (idMatches.length > 1) {
+      return {
+        status: 'ambiguous',
+        project: null,
+        candidates: idMatches,
+        reason: `Có ${idMatches.length} Vercel project gắn cùng GitHub Repository ID #${repoId}.`,
+        matchRule: 'github_repo_id',
+        confidence: 50,
+        autoLinkSafe: false,
+      };
+    }
+  }
+
+  // 2. Vercel Git repository link metadata
   if (repoNorm) {
     const repoMatches = inventory.filter((p) => p.repoFullName && p.repoFullName.toLowerCase() === repoNorm);
     if (repoMatches.length === 1) {
@@ -411,6 +483,9 @@ export function matchVercelProjectForRepo(params: {
         project: repoMatches[0],
         candidates: repoMatches,
         reason: `Khớp trực tiếp repository ${repoFullNameOr(repoNorm)} trên Vercel (${repoMatches[0].name}).`,
+        matchRule: 'vercel_git_link',
+        confidence: 97,
+        autoLinkSafe: true,
       };
     }
     if (repoMatches.length > 1) {
@@ -419,22 +494,90 @@ export function matchVercelProjectForRepo(params: {
         project: null,
         candidates: repoMatches,
         reason: `Có ${repoMatches.length} Vercel project gắn cùng repository ${repoNorm}.`,
+        matchRule: 'vercel_git_link',
+        confidence: 50,
+        autoLinkSafe: false,
       };
     }
   }
 
-  // 2. Domain association
+  // 3. Production deployment source repository metadata
+  if (repoNorm) {
+    const srcMatches = inventory.filter((p) => p.sourceRepoFullName && p.sourceRepoFullName.toLowerCase() === repoNorm);
+    if (srcMatches.length === 1) {
+      return {
+        status: 'matched',
+        project: srcMatches[0],
+        candidates: srcMatches,
+        reason: `Khớp nguồn Production deployment (${repoNorm}) trên Vercel (${srcMatches[0].name}).`,
+        matchRule: 'prod_deploy_source',
+        confidence: 94,
+        autoLinkSafe: true,
+      };
+    }
+    if (srcMatches.length > 1) {
+      return {
+        status: 'ambiguous',
+        project: null,
+        candidates: srcMatches,
+        reason: `Có ${srcMatches.length} Vercel project có Production deployment từ ${repoNorm}.`,
+        matchRule: 'prod_deploy_source',
+        confidence: 50,
+        autoLinkSafe: false,
+      };
+    }
+  }
+
+  // 4. Commit SHA + branch match
+  if (commitNorm.length >= 7) {
+    const shaMatches = inventory.filter((p) => {
+      if (!p.latestCommitSha) return false;
+      const pSha = p.latestCommitSha.toLowerCase();
+      const shaOk = pSha === commitNorm || pSha.startsWith(commitNorm) || commitNorm.startsWith(pSha);
+      const branchOk = !branchNorm || !p.productionBranch || p.productionBranch.toLowerCase() === branchNorm;
+      return shaOk && branchOk;
+    });
+    if (shaMatches.length === 1) {
+      return {
+        status: 'matched',
+        project: shaMatches[0],
+        candidates: shaMatches,
+        reason: `Khớp commit SHA ${commitNorm.slice(0, 7)}${branchNorm ? ` (${branchNorm})` : ''} trên Vercel (${shaMatches[0].name}).`,
+        matchRule: 'commit_sha_branch',
+        confidence: 91,
+        autoLinkSafe: true,
+      };
+    }
+    if (shaMatches.length > 1) {
+      return {
+        status: 'ambiguous',
+        project: null,
+        candidates: shaMatches,
+        reason: `Có ${shaMatches.length} Vercel project trùng commit SHA ${commitNorm.slice(0, 7)}.`,
+        matchRule: 'commit_sha_branch',
+        confidence: 50,
+        autoLinkSafe: false,
+      };
+    }
+  }
+
+  // 5. Domain association (exact host match)
   if (domainNorm) {
-    const domMatches = inventory.filter(
-      (p) => p.domains.some((d) => d.toLowerCase() === domainNorm) ||
-        (p.productionUrl && p.productionUrl.toLowerCase().includes(domainNorm))
-    );
+    const domMatches = inventory.filter((p) => {
+      const urlHost = p.productionUrl
+        ? p.productionUrl.toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
+        : '';
+      return p.domains.some((d) => d.toLowerCase() === domainNorm) || urlHost === domainNorm;
+    });
     if (domMatches.length === 1) {
       return {
         status: 'matched',
         project: domMatches[0],
         candidates: domMatches,
         reason: `Khớp trực tiếp domain ${domainNorm} trên Vercel (${domMatches[0].name}).`,
+        matchRule: 'domain_metadata',
+        confidence: 88,
+        autoLinkSafe: true,
       };
     }
     if (domMatches.length > 1) {
@@ -443,27 +586,40 @@ export function matchVercelProjectForRepo(params: {
         project: null,
         candidates: domMatches,
         reason: `Có ${domMatches.length} Vercel project cùng chứa domain ${domainNorm}.`,
+        matchRule: 'domain_metadata',
+        confidence: 45,
+        autoLinkSafe: false,
       };
     }
   }
 
-  // 3. Exact project name hint
+  // 6. Exact/variant project name hint (SUGGESTION ONLY — never auto-link purely on name similarity!)
   if (hintNorm) {
-    const nameMatches = inventory.filter((p) => p.name.toLowerCase() === hintNorm);
-    if (nameMatches.length === 1) {
-      return {
-        status: 'matched',
-        project: nameMatches[0],
-        candidates: nameMatches,
-        reason: `Khớp chính xác tên Vercel project "${nameMatches[0].name}".`,
-      };
-    }
-    if (nameMatches.length > 1) {
+    const exactMatches = inventory.filter((p) => p.name.toLowerCase() === hintNorm);
+    const variantMatches = inventory.filter((p) => {
+      const n = p.name.toLowerCase();
+      return n === hintNorm || n.startsWith(`${hintNorm}-`) || n.startsWith(`${hintNorm}_`);
+    });
+    if (variantMatches.length > 1) {
       return {
         status: 'ambiguous',
         project: null,
-        candidates: nameMatches,
-        reason: `Có ${nameMatches.length} Vercel project trùng tên "${hintNorm}" trên nhiều team.`,
+        candidates: variantMatches,
+        reason: `Có ${variantMatches.length} Vercel project tương tự tên "${hintNorm}" (${variantMatches.map((v) => v.name).join(', ')}) — cần Owner chọn chính xác.`,
+        matchRule: 'name_hint',
+        confidence: 40,
+        autoLinkSafe: false,
+      };
+    }
+    if (exactMatches.length === 1) {
+      return {
+        status: 'matched',
+        project: exactMatches[0],
+        candidates: exactMatches,
+        reason: `Khớp tên Vercel project "${exactMatches[0].name}" (cần bằng chứng metadata repo/domain để tự liên kết).`,
+        matchRule: 'name_hint',
+        confidence: 70,
+        autoLinkSafe: false,
       };
     }
   }
@@ -473,6 +629,9 @@ export function matchVercelProjectForRepo(params: {
     project: null,
     candidates: [],
     reason: 'Không tìm thấy Vercel project tương ứng trong các phạm vi truy cập được hiện tại.',
+    matchRule: 'none',
+    confidence: 0,
+    autoLinkSafe: false,
   };
 }
 
@@ -587,9 +746,19 @@ export function detectDatabaseProvidersFromEvidence(params: {
   if (keys.some((k) => ['mysql', 'mysql2'].includes(k))) {
     results.push({
       provider: 'mysql',
-      status: 'DETECTED',
+      status: 'DETECTED_IN_SOURCE',
       evidence: 'Phát hiện MySQL driver trong dependencies.',
       authMode: 'server_env',
+    });
+  }
+
+  // SQLite / LibSQL
+  if (keys.some((k) => ['better-sqlite3', 'sqlite3', 'sql.js', '@libsql/client'].includes(k))) {
+    results.push({
+      provider: 'sqlite',
+      status: 'DETECTED_IN_SOURCE',
+      evidence: 'Phát hiện SQLite/LibSQL driver trong dependencies.',
+      authMode: 'none',
     });
   }
 
@@ -597,8 +766,28 @@ export function detectDatabaseProvidersFromEvidence(params: {
   if (keys.some((k) => ['mongodb', 'mongoose'].includes(k))) {
     results.push({
       provider: 'mongodb',
-      status: 'DETECTED',
+      status: 'DETECTED_IN_SOURCE',
       evidence: 'Phát hiện MongoDB driver trong dependencies.',
+      authMode: 'server_env',
+    });
+  }
+
+  // Redis / Upstash
+  if (keys.some((k) => ['redis', 'ioredis', '@upstash/redis'].includes(k)) || envKeys.some((k) => k.includes('REDIS_URL') || k.includes('UPSTASH_REDIS'))) {
+    results.push({
+      provider: 'redis',
+      status: 'DETECTED_IN_SOURCE',
+      evidence: 'Phát hiện Redis/Upstash trong dependencies hoặc env key names.',
+      authMode: 'server_env',
+    });
+  }
+
+  // External / generic DATABASE_URL
+  if (results.length === 0 && envKeys.some((k) => k === 'DATABASE_URL' || k.endsWith('_DATABASE_URL'))) {
+    results.push({
+      provider: 'external',
+      status: 'DETECTED_IN_SOURCE',
+      evidence: 'Phát hiện biến DATABASE_URL trong .env.example (chưa rõ loại database cụ thể).',
       authMode: 'server_env',
     });
   }
@@ -620,7 +809,7 @@ export function detectAiProvidersFromEvidence(params: {
   deps?: Record<string, unknown> | string[] | null;
   envKeyNames?: string[];
 }): Array<{
-  provider: 'gemini' | 'openai' | 'anthropic' | 'none' | 'unknown';
+  provider: 'gemini' | 'openai' | 'anthropic' | 'openai_compatible' | 'none' | 'unknown';
   mode: ProjectAiMode;
   evidence: string;
 }> {
@@ -631,7 +820,7 @@ export function detectAiProvidersFromEvidence(params: {
     : [];
   const envKeys = (params.envKeyNames || []).map((k) => k.toUpperCase());
   const out: Array<{
-    provider: 'gemini' | 'openai' | 'anthropic' | 'none' | 'unknown';
+    provider: 'gemini' | 'openai' | 'anthropic' | 'openai_compatible' | 'none' | 'unknown';
     mode: ProjectAiMode;
     evidence: string;
   }> = [];
@@ -640,7 +829,7 @@ export function detectAiProvidersFromEvidence(params: {
     out.push({
       provider: 'gemini',
       mode: 'detected_in_source',
-      evidence: 'Phát hiện SDK/env Gemini trong mã nguồn dự án (chưa xác minh runtime cấp dự án).',
+      evidence: 'Phát hiện SDK/env Gemini trong mã nguồn dự án (chưa xác minh runtime cấp dự án — không dùng key hệ thống).',
     });
   }
   if (keys.includes('openai') || envKeys.some((k) => k.includes('OPENAI_API_KEY'))) {
@@ -655,6 +844,13 @@ export function detectAiProvidersFromEvidence(params: {
       provider: 'anthropic',
       mode: 'detected_in_source',
       evidence: 'Phát hiện SDK/env Anthropic trong mã nguồn dự án.',
+    });
+  }
+  if (envKeys.some((k) => k.includes('OPENAI_BASE_URL') || k.includes('OPENAI_COMPATIBLE') || k.includes('OPENROUTER_API_KEY') || k.includes('GROQ_API_KEY'))) {
+    out.push({
+      provider: 'openai_compatible',
+      mode: 'detected_in_source',
+      evidence: 'Phát hiện biến môi trường OpenAI-compatible provider trong mã nguồn dự án.',
     });
   }
   if (out.length === 0) {
@@ -690,7 +886,10 @@ export async function discoverProjectFromRepository(params: {
 }): Promise<RepositoryDiscoveryReport> {
   const { project } = params;
   const repoFullName = params.repoFullName.trim();
-  const branch = (params.branch || project.resources?.github.branch || 'main').trim() || 'main';
+  let branch = (params.branch || project.resources?.github.branch || 'main').trim() || 'main';
+  let defaultBranch: string | null = project.resources?.github.defaultBranch || null;
+  let githubRepoId: number | null = project.resources?.github.githubRepoId ?? null;
+  let ciStatus: 'success' | 'failure' | 'pending' | 'unknown' = project.resources?.github.ciStatus || 'unknown';
   const fetcher = params.fetcher || fetch;
   const discoveredAt = new Date().toISOString();
 
@@ -712,10 +911,10 @@ export async function discoverProjectFromRepository(params: {
     }
   }
 
-  // Live GitHub discovery (reads metadata, package.json, config filenames, .env.example names only!)
+  // Live GitHub discovery (reads metadata, repoId, default_branch, CI status, package.json, config filenames, .env.example names only!)
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.4.2',
+    'User-Agent': 'TIM-TECH-HUB/3.5.0',
     ...(params.githubToken?.trim() ? { Authorization: `Bearer ${params.githubToken.trim()}` } : {}),
   };
 
@@ -728,6 +927,15 @@ export async function discoverProjectFromRepository(params: {
       });
       if (repoRes.ok) {
         evidenceLevel = 'live_api';
+        const repoJson = (await repoRes.json()) as { id?: number; default_branch?: string };
+        if (typeof repoJson.id === 'number' && Number.isFinite(repoJson.id)) {
+          githubRepoId = repoJson.id;
+        }
+        if (typeof repoJson.default_branch === 'string' && repoJson.default_branch.trim()) {
+          defaultBranch = repoJson.default_branch.trim();
+          if (!params.branch?.trim()) branch = defaultBranch;
+        }
+
         const contentsRes = await fetcher(
           `https://api.github.com/repos/${repoFullName}/contents?ref=${encodeURIComponent(branch)}`,
           { headers: ghHeaders, redirect: 'error', signal: AbortSignal.timeout(7_000) }
@@ -748,6 +956,27 @@ export async function discoverProjectFromRepository(params: {
         if (commitRes.ok) {
           const cJson = (await commitRes.json()) as { sha?: string };
           if (typeof cJson.sha === 'string') latestCommitSha = cJson.sha;
+        }
+
+        // CI status via GitHub Actions runs (metadata only, fail-soft)
+        try {
+          const ciRes = await fetcher(
+            `https://api.github.com/repos/${repoFullName}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=1`,
+            { headers: ghHeaders, redirect: 'error', signal: AbortSignal.timeout(5_000) }
+          );
+          if (ciRes.ok) {
+            const ciJson = (await ciRes.json()) as {
+              workflow_runs?: Array<{ status?: string; conclusion?: string | null }>;
+            };
+            const latestRun = ciJson.workflow_runs?.[0];
+            if (latestRun) {
+              if (latestRun.conclusion === 'success') ciStatus = 'success';
+              else if (latestRun.conclusion === 'failure' || latestRun.conclusion === 'timed_out') ciStatus = 'failure';
+              else if (latestRun.status === 'queued' || latestRun.status === 'in_progress') ciStatus = 'pending';
+            }
+          }
+        } catch {
+          // Keep existing/unknown CI status
         }
 
         const readJsonFile = async (filePath: string) => {
@@ -834,7 +1063,10 @@ export async function discoverProjectFromRepository(params: {
     vercelInventory.length > 0
       ? matchVercelProjectForRepo({
           inventory: vercelInventory,
+          githubRepoId,
           repoFullName,
+          commitSha: latestCommitSha,
+          branch,
           domain: project.resources?.vercel.domain || project.domain,
           projectNameHint: project.resources?.vercel.projectName,
         })
@@ -843,7 +1075,25 @@ export async function discoverProjectFromRepository(params: {
           project: null,
           candidates: [],
           reason: 'Chưa tải được Vercel Inventory (cần kiểm tra quyền VERCEL_TOKEN).',
+          matchRule: 'none' as VercelMatchRule,
+          confidence: 0,
+          autoLinkSafe: false,
         };
+
+  const deploymentVersion = vercelMatch.project?.latestDeploymentId || project.resources?.vercel.deploymentVersion || null;
+  const vStatus = computeVersionStatus({
+    ...project,
+    resources: project.resources
+      ? {
+          ...project.resources,
+          github: { ...project.resources.github, sourceVersion },
+          vercel: { ...project.resources.vercel, deploymentVersion },
+        }
+      : undefined,
+  });
+  const versionMismatch = Boolean(
+    sourceVersion && normalizeVersionToken(sourceVersion) !== normalizeVersionToken(project.version)
+  ) || vStatus.mismatch;
 
   const proposedServices = new Set<string>(['github']);
   if (vercelMatch.status === 'matched' || project.resources?.vercel.projectName) proposedServices.add('vercel');
@@ -862,10 +1112,15 @@ export async function discoverProjectFromRepository(params: {
     projectCode: project.code,
     repoFullName,
     branch,
+    defaultBranch,
+    githubRepoId,
     sourceVersion,
     profileVersion: project.version,
-    deploymentVersion: vercelMatch.project?.latestDeploymentId || project.resources?.vercel.deploymentVersion || null,
+    deploymentVersion,
+    versionMismatch,
+    versionMismatchNote: vStatus.note,
     latestCommitSha: vercelMatch.project?.latestCommitSha || latestCommitSha,
+    ciStatus,
     detectedStack: stackCheck.stack,
     databaseProviders: dbProviders,
     aiProviders,
@@ -882,10 +1137,11 @@ export async function discoverProjectFromRepository(params: {
 
 export function buildGlobalResourceInventory(
   store: HubStore,
-  vercelInventory?: UniversalVercelProjectEntry[]
+  vercelInventory?: UniversalVercelProjectEntry[],
+  vercelReport?: UniversalVercelDiscoveryReport | null
 ): GlobalInventoryReport {
   const activeProjects = store.projects.filter((p) => !p.isDeleted);
-  const vcList = vercelInventory || [];
+  const vcList = vercelInventory || vercelReport?.projects || [];
 
   const repoToProjects = new Map<string, string[]>();
   for (const p of activeProjects) {
@@ -911,9 +1167,13 @@ export function buildGlobalResourceInventory(
   });
 
   const vercelItems: GlobalInventoryReport['categories']['vercel'] = [];
-  const seenVc = new Set<string>();
+  const seenVcIds = new Set<string>();
+  const seenVcNames = new Set<string>();
   for (const v of vcList) {
-    seenVc.add(v.name.toLowerCase());
+    const idKey = (v.id || v.name).toLowerCase();
+    if (seenVcIds.has(idKey)) continue;
+    seenVcIds.add(idKey);
+    seenVcNames.add(v.name.toLowerCase());
     const codes = activeProjects
       .filter(
         (p) =>
@@ -932,7 +1192,9 @@ export function buildGlobalResourceInventory(
     });
   }
   for (const d of store.deployments) {
-    if (seenVc.has(d.vercelProjectName.toLowerCase())) continue;
+    const idKey = (d.vercelProjectId || d.vercelProjectName).toLowerCase();
+    if (seenVcIds.has(idKey) || seenVcNames.has(d.vercelProjectName.toLowerCase())) continue;
+    seenVcIds.add(idKey);
     const codes = activeProjects
       .filter((p) => p.id === d.projectId || p.resources?.vercel.projectName.toLowerCase() === d.vercelProjectName.toLowerCase())
       .map((p) => p.code);
@@ -1005,6 +1267,9 @@ export function buildGlobalResourceInventory(
     [...domainMap.values()].filter((c) => c.length > 0).length;
   const duplicateCount = githubItems.filter((i) => i.state === 'duplicate').length;
   const unlinkedCount = Math.max(0, allItemsCount - linkedCount - duplicateCount);
+  const accessDeniedScopes = vercelReport
+    ? vercelReport.teamsChecked.filter((t) => !t.accessible).length + (vercelReport.teamsApiError ? 1 : 0)
+    : 0;
 
   return {
     generatedAt: new Date().toISOString(),
@@ -1014,7 +1279,7 @@ export function buildGlobalResourceInventory(
       unlinked: unlinkedCount,
       ambiguous: 0,
       duplicate: duplicateCount,
-      accessDenied: 0,
+      accessDenied: accessDeniedScopes,
     },
     categories: {
       github: githubItems,

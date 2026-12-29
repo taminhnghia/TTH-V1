@@ -19,7 +19,7 @@ import type {
   VerificationLadderLevel,
 } from './src/types.ts';
 
-export const V340_SCHEMA_VERSION = '3.4.2';
+export const V340_SCHEMA_VERSION = '3.5.0';
 
 export const ONE_CLICK_PIPELINE_STAGES = [
   'DISCOVER',
@@ -829,7 +829,11 @@ export function syncProjectServicesFromResources(store: HubStore, project: Proje
   if (db && (db.provider === 'firebase_firestore' || db.provider === 'firebase_rtdb')) {
     const existingFb = store.projectServices.find((ps) => ps.projectId === project.id && ps.serviceId === 'firebase');
     const fbStatus: 'verified' | 'unconfigured' | 'awaiting_auth' =
-      db.status === 'VERIFIED' ? 'verified' : db.status === 'NEEDS_AUTHORIZATION' ? 'awaiting_auth' : 'unconfigured';
+      db.status === 'VERIFIED' || db.status === 'RUNTIME_VERIFIED'
+        ? 'verified'
+        : db.status === 'NEEDS_AUTHORIZATION'
+        ? 'awaiting_auth'
+        : 'unconfigured';
     if (existingFb) {
       if (existingFb.status !== fbStatus) {
         existingFb.status = fbStatus;
@@ -1079,8 +1083,11 @@ export function evaluateProjectGoLiveReadiness(params: {
   const dbIsNotRequired = dbProvider === 'none' || dbProvider === 'local_persistence';
   const dbVerified =
     dbProvider === 'supabase_postgres'
-      ? res?.supabase.status === 'verified' || (project.code.toUpperCase() === 'TIM001' && runtime.dbReady && runtime.dbHealthy && runtime.persistenceMode === 'supabase_postgres')
-      : res?.database?.status === 'VERIFIED';
+      ? res?.supabase.status === 'verified' ||
+        res?.database?.status === 'RUNTIME_VERIFIED' ||
+        res?.database?.status === 'VERIFIED' ||
+        (project.code.toUpperCase() === 'TIM001' && runtime.dbReady && runtime.dbHealthy && runtime.persistenceMode === 'supabase_postgres')
+      : res?.database?.status === 'VERIFIED' || res?.database?.status === 'RUNTIME_VERIFIED';
   const aiNotRequired = !res || res.aiMode === 'not_required' || res.gemini.provider === 'none';
 
   const checks: GoLiveReadinessReport['checks'] = [
@@ -1113,7 +1120,16 @@ export function evaluateProjectGoLiveReadiness(params: {
     {
       id: 'database',
       label: `Cơ sở dữ liệu (${dbProvider})`,
-      status: dbIsNotRequired ? 'not_required' : dbVerified ? 'pass' : res?.database?.status === 'DETECTED' ? 'warn' : 'unknown',
+      status: dbIsNotRequired
+        ? 'not_required'
+        : dbVerified
+        ? 'pass'
+        : res?.database?.status === 'DETECTED' ||
+          res?.database?.status === 'DETECTED_IN_SOURCE' ||
+          res?.database?.status === 'LINKED' ||
+          res?.database?.status === 'CONFIGURED'
+        ? 'warn'
+        : 'unknown',
       evidence: dbIsNotRequired
         ? 'Dự án không yêu cầu cơ sở dữ liệu Production.'
         : dbProvider === 'firebase_firestore' || dbProvider === 'firebase_rtdb'

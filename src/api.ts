@@ -549,6 +549,9 @@ export function runBatchSetup(payload: {
   projectIds: string[];
   services?: string[];
   dryRun?: boolean;
+  mode?: 'preview' | 'link_safe' | 'verify_and_sync';
+  verifyLive?: boolean;
+  concurrency?: number;
   repoOverrides?: Record<string, string>;
 }): Promise<{
   job: import('./types.ts').AutomationJob;
@@ -601,11 +604,13 @@ export function fetchServiceAccessCheck(): Promise<{
 
 export function discoverProjectFromRepo(
   projectId: string,
-  payload?: { repoFullName?: string; branch?: string; apply?: boolean }
+  payload?: { repoFullName?: string; branch?: string; apply?: boolean; syncProfileVersion?: boolean }
 ): Promise<{
   report: import('./types.ts').RepositoryDiscoveryReport;
   applied: boolean;
   persisted: boolean;
+  project?: Project | null;
+  resources?: ProjectResourceConfig | null;
 }> {
   return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/discover-from-repo`, {
     method: 'POST',
@@ -616,11 +621,14 @@ export function discoverProjectFromRepo(
 export function analyzeBatchSetup(payload: {
   projectIds?: string[];
   repoOverrides?: Record<string, string>;
+  includeLiveVercel?: boolean;
 }): Promise<{
   dryRun: boolean;
   total: number;
   counts: Record<string, number>;
   items: import('./types.ts').BatchResolutionItem[];
+  vercelInventoryCount?: number;
+  vercelDiagnosisCode?: string | null;
   analyzedAt: string;
 }> {
   return apiRequest('/api/batch/analyze', {

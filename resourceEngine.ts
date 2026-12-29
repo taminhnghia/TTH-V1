@@ -1,10 +1,13 @@
 import { redactSecrets, validatePublicHttpsTarget } from './security.ts';
 import { readWorkspacePackageEvidence, syncProjectServicesFromResources } from './ecosystemEngine.ts';
 import type {
+  AutomationCheckpoint,
   HubStore,
+  LifecycleStatus,
   Project,
   ProjectResourceConfig,
   ProjectResourceLinkState,
+  ProjectVersionStatus,
   SmartMappingCandidate,
   SmartMappingOption,
 } from './src/types.ts';
@@ -520,15 +523,16 @@ function normTokenStr(s: string): string {
 const KNOWN_ALIAS_RULES: Array<{ code: string; rx: RegExp; reason: string; boost: number }> = [
   { code: 'TIM001', rx: /^tth[-_]?v1$/i, reason: 'Khớp đích Owner xác nhận TTH-V1.', boost: 98 },
   { code: 'TIM002', rx: /nexo[-_]?erp/i, reason: 'Khớp tên NEXO ERP.', boost: 92 },
-  { code: 'TIM003', rx: /^vinaoffice/i, reason: 'Khớp tên VinaOffice.', boost: 88 },
+  { code: 'TIM003', rx: /^vinaoffice$/i, reason: 'Khớp chính xác VinaOffice.', boost: 90 },
   { code: 'TIM004', rx: /vinaoffice[-_]?suite|nexo[-_]?vinaoffice/i, reason: 'Khớp tên NEXO VinaOffice Suite.', boost: 92 },
-  { code: 'TIM005', rx: /nexo[-_]?one|nexoone[-_]?asia/i, reason: 'Khớp họ repository NEXO-One.', boost: 84 },
-  { code: 'TIM009', rx: /roar/i, reason: 'Khớp hệ sinh thái ROAR Coffee.', boost: 86 },
-  { code: 'TIM015', rx: /^nestra(?!.*pro)/i, reason: 'Khớp tên NESTRA.', boost: 88 },
-  { code: 'TIM016', rx: /nestra[-_]?pro/i, reason: 'Khớp tên NESTRA Pro.', boost: 92 },
-  { code: 'TIM017', rx: /^ntrip(?!.*pro)/i, reason: 'Khớp tên NTRIP.', boost: 88 },
-  { code: 'TIM018', rx: /ntrip[-_]?pro/i, reason: 'Khớp tên NTRIP Pro.', boost: 92 },
-  { code: 'TIM024', rx: /socialflow|socivi/i, reason: 'Khớp SOCIVI / SocialFlow.', boost: 86 },
+  { code: 'TIM005', rx: /^nexoone[-_]?asia$/i, reason: 'Khớp chính xác NEXOONE-ASIA.', boost: 96 },
+  { code: 'TIM006', rx: /^bizbox$/i, reason: 'Khớp chính xác BIZBOX.', boost: 90 },
+  { code: 'TIM009', rx: /^roar[-_]?coffee[-_]?v3$/i, reason: 'Ưu tiên phiên bản ROAR-Coffee-V3 mới nhất.', boost: 92 },
+  { code: 'TIM015', rx: /^nestra(?!.*pro)/i, reason: 'Khớp tên NESTRA.', boost: 84 },
+  { code: 'TIM016', rx: /nestra[-_]?pro/i, reason: 'Khớp tên NESTRA Pro.', boost: 88 },
+  { code: 'TIM017', rx: /^ntrip(?!.*pro)/i, reason: 'Khớp tên NTRIP.', boost: 84 },
+  { code: 'TIM018', rx: /ntrip[-_]?pro/i, reason: 'Khớp tên NTRIP Pro.', boost: 88 },
+  { code: 'TIM024', rx: /socialflow|socivi/i, reason: 'Khớp SOCIVI / SocialFlow.', boost: 84 },
   { code: 'TIM026', rx: /kairo[-_]?v1|imix/i, reason: 'Khớp iMix / Kairo-V1.', boost: 76 },
 ];
 
@@ -594,19 +598,36 @@ export function computeSmartAutoMappings(store: HubStore): {
       const rCompact = rNameNorm.replace(/\s+/g, '');
       const rDescNorm = normTokenStr(`${repo.description} ${repo.readmeSnippet}`);
 
-      // Exact match to project's already-configured repoFullName
+      // Priority 1: Immutable GitHub Repository ID already linked officially
+      if (res?.github.githubRepoId && repo.githubRepoId && res.github.githubRepoId === repo.githubRepoId) {
+        score = Math.max(score, 99);
+        reasons.push(`Khớp trực tiếp GitHub Repository ID (${repo.githubRepoId}).`);
+      }
+
+      // Priority 2: Exact match to project's already-configured repoFullName
       if (currentRepo && repo.fullName.toLowerCase() === currentRepo.toLowerCase()) {
         score = Math.max(score, 96);
         reasons.push('Khớp cấu hình repository hiện tại của dự án.');
       }
 
-      // Match from Vercel deployment link metadata
+      // Priority 3: Match from Vercel deployment link metadata
       if (linkedDeploymentRepos.has(repo.fullName.toLowerCase())) {
         score = Math.max(score, 94);
         reasons.push('Khớp repository được gắn trên Vercel deployment.');
       }
 
-      // Known Owner ecosystem rule
+      // Priority 4: Domain cross-check
+      if (projectDomains.some((dom) => dom.length >= 4 && rCompact.includes(dom.replace(/\s+/g, '')))) {
+        score = Math.max(score, 82);
+        reasons.push('Khớp domain đã liên kết của dự án.');
+      }
+
+      // Priority 5: Known Owner ecosystem rule (exact repo candidate only; never auto-pick legacy ROAR v1/v2!)
+      if (project.code.toUpperCase() === 'TIM009' && /roar/i.test(repo.name) && !/v3/i.test(repo.name)) {
+        // Legacy ROAR repos stay lower than V3 so V3 is not confused with older versions
+        score = Math.max(score, 68);
+        reasons.push('Repository ROAR phiên bản cũ — chỉ dùng tham chiếu, không tự chọn làm primary.');
+      }
       for (const rule of KNOWN_ALIAS_RULES) {
         if (rule.code === project.code.toUpperCase() && rule.rx.test(repo.name)) {
           score = Math.max(score, rule.boost);
@@ -614,13 +635,13 @@ export function computeSmartAutoMappings(store: HubStore): {
         }
       }
 
-      // Exact / strong compact name similarity
+      // Priority 6: Name similarity ONLY as suggestion signal (never >= 90 auto-link score!)
       if (pCompact.length >= 3 && rCompact === pCompact) {
-        score = Math.max(score, 93);
-        reasons.push('Tên repository trùng khớp hoàn toàn tên dự án.');
+        score = Math.max(score, 79);
+        reasons.push('Tên repository trùng tên dự án (chỉ dùng làm đề xuất, cần bằng chứng metadata).');
       } else if (pCompact.length >= 4 && (rCompact.includes(pCompact) || (rCompact.length >= 4 && pCompact.includes(rCompact)))) {
-        score = Math.max(score, 74);
-        reasons.push('Tên repository chứa tên dự án.');
+        score = Math.max(score, 72);
+        reasons.push('Tên repository chứa tên dự án (cần xác nhận Owner).');
       }
 
       // Token overlap against repo name/description
@@ -628,19 +649,16 @@ export function computeSmartAutoMappings(store: HubStore): {
         const hits = pTokens.filter((t) => rNameNorm.includes(t) || rDescNorm.includes(t)).length;
         const ratio = hits / pTokens.length;
         if (ratio >= 0.7) {
-          score = Math.max(score, 70 + Math.round(ratio * 15));
+          score = Math.max(score, 70 + Math.round(ratio * 8));
           reasons.push(`Khớp ${hits}/${pTokens.length} từ khóa metadata.`);
         }
       }
 
-      // Domain cross-check
-      if (projectDomains.some((dom) => dom.length >= 4 && rCompact.includes(dom.replace(/\s+/g, '')))) {
-        score = Math.max(score, 78);
-        reasons.push('Khớp domain đã liên kết của dự án.');
-      }
-
-      // Avoid suggesting stale TIM-TECH-HUB as primary for TIM001
+      // Avoid suggesting stale TIM-TECH-HUB as primary for TIM001 or legacy NEXO-One for TIM005
       if (project.code.toUpperCase() === 'TIM001' && /\/tim-tech-hub$/i.test(repo.fullName)) {
+        continue;
+      }
+      if (project.code.toUpperCase() === 'TIM005' && /\/nexo-one$/i.test(repo.fullName)) {
         continue;
       }
 
@@ -710,3 +728,149 @@ export function computeSmartAutoMappings(store: HubStore): {
 export function sanitizeResourceError(err: unknown): string {
   return redactSecrets(err instanceof Error ? err.message : String(err || 'Lỗi xác minh')).slice(0, 300);
 }
+
+// --- V3.5.0: Version Status, Profile Sync, Lifecycle Suggestion & Checkpoint Dedup ---
+
+const SEMVER_LIKE_RX = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/i;
+
+export function normalizeVersionToken(v?: string | null): string {
+  return String(v || '').trim().replace(/^v/i, '');
+}
+
+export function isDefaultPlaceholderVersion(v?: string | null): boolean {
+  const n = normalizeVersionToken(v).toLowerCase();
+  return !n || n === '0.1.0' || n === '0.1.0-exp' || n === '0.0.0' || n === 'unverified' || n === 'unknown';
+}
+
+export function computeVersionStatus(project: Project): ProjectVersionStatus {
+  const profileVersion = String(project.version || '').trim() || 'unverified';
+  const sourceVersion = project.resources?.github.sourceVersion?.trim() || null;
+  const deploymentVersion = project.resources?.vercel.deploymentVersion?.trim() || null;
+
+  const pNorm = normalizeVersionToken(profileVersion);
+  const sNorm = sourceVersion ? normalizeVersionToken(sourceVersion) : null;
+  const dNorm = deploymentVersion ? normalizeVersionToken(deploymentVersion) : null;
+
+  const notes: string[] = [];
+  let mismatch = false;
+  if (sNorm && pNorm !== sNorm) {
+    mismatch = true;
+    notes.push(`Hồ sơ (${profileVersion}) ≠ mã nguồn (${sourceVersion})`);
+  }
+  if (dNorm && sNorm && SEMVER_LIKE_RX.test(dNorm) && dNorm !== sNorm) {
+    mismatch = true;
+    notes.push(`Mã nguồn (${sourceVersion}) ≠ đang triển khai (${deploymentVersion})`);
+  }
+  if (dNorm && !sNorm && SEMVER_LIKE_RX.test(dNorm) && dNorm !== pNorm) {
+    mismatch = true;
+    notes.push(`Hồ sơ (${profileVersion}) ≠ đang triển khai (${deploymentVersion})`);
+  }
+  return {
+    profileVersion,
+    sourceVersion,
+    deploymentVersion,
+    mismatch,
+    note: notes.length > 0 ? notes.join(' · ') : null,
+    syncedAt: project.resources?.versionStatus?.syncedAt || null,
+  };
+}
+
+/**
+ * In TIM TECH HUB schema, `project.version` stores the application version recorded in the project profile
+ * (initialized as `0.1.0` / `0.1.0-exp` / `unverified` in seed data).
+ * Syncs `project.version` = `sourceVersion` after live/workspace source evidence is verified,
+ * recording the previous version in lifecycleHistory without ever overwriting arbitrary non-semver labels silently.
+ */
+export function syncProfileVersionFromSource(
+  project: Project,
+  sourceVersion: string | null | undefined,
+  options?: { actor?: string; evidenceVerified?: boolean; now?: string }
+): { updated: boolean; previousVersion: string; nextVersion: string } {
+  const prev = String(project.version || '').trim();
+  const cleanSource = String(sourceVersion || '').trim();
+  if (!cleanSource || !SEMVER_LIKE_RX.test(cleanSource)) {
+    return { updated: false, previousVersion: prev, nextVersion: prev };
+  }
+  const canSync =
+    isDefaultPlaceholderVersion(prev) ||
+    Boolean(options?.evidenceVerified && SEMVER_LIKE_RX.test(prev));
+  if (!canSync || normalizeVersionToken(prev) === normalizeVersionToken(cleanSource)) {
+    return { updated: false, previousVersion: prev, nextVersion: prev };
+  }
+  const now = options?.now || new Date().toISOString();
+  project.version = cleanSource;
+  if (project.resources) {
+    project.resources.versionStatus = {
+      profileVersion: cleanSource,
+      sourceVersion: cleanSource,
+      deploymentVersion: project.resources.vercel.deploymentVersion || null,
+      mismatch: false,
+      note: null,
+      syncedAt: now,
+    };
+  }
+  if (Array.isArray(project.lifecycleHistory)) {
+    project.lifecycleHistory.unshift({
+      from: project.status,
+      to: project.status,
+      at: now,
+      by: options?.actor || 'system-sync',
+      note: `Đồng bộ phiên bản hồ sơ từ mã nguồn: ${prev || 'unverified'} → ${cleanSource}`,
+    });
+    project.lifecycleHistory = project.lifecycleHistory.slice(0, 40);
+  }
+  return { updated: true, previousVersion: prev, nextVersion: cleanSource };
+}
+
+/**
+ * Proposes a lifecycle status purely from verified evidence & readiness gates.
+ * NEVER auto-upgrades to PRODUCTION (LIVE) just because a Vercel deployment exists!
+ */
+export function suggestLifecycleStatus(project: Project): LifecycleStatus {
+  const res = project.resources;
+  if (!res) return project.status;
+  const ghOk = res.github.status === 'verified';
+  const vcOk = res.vercel.status === 'verified';
+  const ciOk = res.github.ciStatus === 'success';
+  const healthOk = res.runtimeHealth?.status === 'healthy';
+  const dbOk =
+    res.database?.status === 'RUNTIME_VERIFIED' ||
+    res.database?.status === 'VERIFIED' ||
+    res.database?.status === 'NOT_REQUIRED' ||
+    res.supabase.status === 'verified';
+
+  if (ghOk && vcOk && ciOk && healthOk && dbOk) return 'TESTING';
+  if (ghOk && vcOk) return 'INTEGRATION';
+  if (ghOk) return 'DEVELOPMENT';
+  if (res.github.repoFullName || res.vercel.projectName) return 'EXPERIENCE';
+  return project.status === 'PRODUCTION' ? 'PRODUCTION' : 'NEEDS_REVIEW';
+}
+
+/**
+ * Deduplicates waiting_owner checkpoints by (projectId, provider, reason).
+ * Never creates duplicate checkpoints across repeated One-Click/Batch runs.
+ */
+export function upsertUniqueCheckpoint(
+  store: HubStore,
+  candidate: AutomationCheckpoint
+): { checkpoint: AutomationCheckpoint; created: boolean } {
+  if (!Array.isArray(store.automationCheckpoints)) store.automationCheckpoints = [];
+  const existing = store.automationCheckpoints.find(
+    (c) =>
+      c.status === 'waiting_owner' &&
+      c.projectId === candidate.projectId &&
+      c.provider === candidate.provider &&
+      c.reason === candidate.reason
+  );
+  if (existing) {
+    existing.title = candidate.title;
+    existing.instructions = candidate.instructions;
+    if (candidate.jobId) existing.jobId = candidate.jobId;
+    if (candidate.actionUrl) existing.actionUrl = candidate.actionUrl;
+    return { checkpoint: existing, created: false };
+  }
+  store.automationCheckpoints.unshift(candidate);
+  store.automationCheckpoints = store.automationCheckpoints.slice(0, 120);
+  return { checkpoint: candidate, created: true };
+}
+
