@@ -28,13 +28,16 @@ import { formatDateTime, tr } from '../i18n.ts';
 import {
   analyzeBatchSetup,
   apiRequest,
+  confirmBatchCandidates,
   fetchAutomationCheckpoints,
   fetchAutomationJobs,
   fetchCanonicalRegistry,
   fetchMappingChangeLog,
   fetchProjectResources,
+  investigateProjectVercel404,
   resolveAutomationCheckpoint,
   resumeAutomationJob,
+  reverseLookupVercelProject,
   rollbackMappingChange,
   runBatchSetup,
   runOneClickSetup,
@@ -158,7 +161,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
   const [runningBatch, setRunningBatch] = useState(false);
   const [analyzingBatch, setAnalyzingBatch] = useState(false);
   const [batchItems, setBatchItems] = useState<BatchResolutionItem[]>([]);
-  const [batchFilter, setBatchFilter] = useState<string>('ALL');
+  const [batchFilter, setBatchFilter] = useState<string>('ACTIVE_FIRST');
   const [repoOverrides, setRepoOverrides] = useState<Record<string, string>>({});
   const [batchReport, setBatchReport] = useState<
     Array<{ projectId: string; projectCode?: string; status: string; resolutionStatus?: string; message: string }>
@@ -169,6 +172,24 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
   const [canonicalCandidateCount, setCanonicalCandidateCount] = useState<number>(0);
   const [changeLogs, setChangeLogs] = useState<MappingChangeLogEntry[]>([]);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  // V3.5.2 Active Projects First & Bulk Confirm Priority Candidates state
+  const [activeSummary, setActiveSummary] = useState<{
+    activeTotal: number;
+    activeVerified: number;
+    activeReady: number;
+    activeNeedsOwner: number;
+    activeUnknown: number;
+    nonSoftwareCount: number;
+    historicalCount: number;
+    consolidatedCount: number;
+    noSourceCount: number;
+    notRequiredCount: number;
+  } | null>(null);
+  const [showBulkConfirm, setShowBulkConfirm] = useState(false);
+  const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
+  const [bulkPreview, setBulkPreview] = useState<Array<{ projectId: string; projectCode: string; repoFullName: string; action: string; reason: string }> | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [rowBusyId, setRowBusyId] = useState<string | null>(null);
 
   const project = activeProjects.find((p) => p.id === projectId) || activeProjects[0];
 
@@ -438,9 +459,10 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
       const res = await analyzeBatchSetup({
         projectIds: batchIds.length > 0 ? batchIds : [],
         repoOverrides,
-        includeLiveVercel: true,
+        includeLiveInventory: true,
       });
       setBatchItems(res.items || []);
+      setActiveSummary(res.activeSummary || null);
       setBatchVercelMeta({
         count: res.vercelInventoryCount,
         diagnosisCode: res.vercelDiagnosisCode ?? null,
@@ -449,11 +471,110 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
         typeof res.vercelInventoryCount === 'number'
           ? ` · Vercel inventory: ${res.vercelInventoryCount} project`
           : '';
-      onNotify(`Đã phân tích Dry-run ${res.total} dự án${vcInfo}.`);
+      const activeInfo = res.activeSummary ? ` · Active: ${res.activeSummary.activeTotal}` : '';
+      onNotify(`Đã làm mới tài nguyên ${res.total} dự án${activeInfo}${vcInfo}.`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Phân tích Batch thất bại', 'error');
+      onNotify(err instanceof Error ? err.message : 'Làm mới tài nguyên thất bại', 'error');
     } finally {
       setAnalyzingBatch(false);
+    }
+  };
+
+  const bulkCandidates = useMemo(
+    () =>
+      batchItems.filter(
+        (i) => Boolean(i.candidateRepo) && !i.preservedVerified && i.currentRepo.toLowerCase() !== i.candidateRepo?.toLowerCase()
+      ),
+    [batchItems]
+  );
+
+  const handleOpenBulkConfirm = async () => {
+    let items = batchItems;
+    if (items.length === 0) {
+      setAnalyzingBatch(true);
+      try {
+        const res = await analyzeBatchSetup({ projectIds: [], repoOverrides, includeLiveInventory: false });
+        items = res.items || [];
+        setBatchItems(items);
+        setActiveSummary(res.activeSummary || null);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'Không tải được danh sách ứng viên', 'error');
+        return;
+      } finally {
+        setAnalyzingBatch(false);
+      }
+    }
+    const eligible = items
+      .filter((i) => Boolean(i.candidateRepo) && !i.preservedVerified && i.currentRepo.toLowerCase() !== i.candidateRepo?.toLowerCase())
+      .map((i) => i.projectId);
+    setBulkSelectedIds(eligible);
+    setBulkPreview(null);
+    setShowBulkConfirm(true);
+  };
+
+  const handleRunBulkConfirm = async (isDryRun: boolean) => {
+    const confirmations = bulkCandidates
+      .filter((c) => bulkSelectedIds.includes(c.projectId) && c.candidateRepo)
+      .map((c) => ({ projectId: c.projectId, repoFullName: c.candidateRepo! }));
+    if (confirmations.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 ứng viên repository để xác nhận.', 'error');
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      const res = await confirmBatchCandidates({ confirmations, dryRun: isDryRun });
+      setBulkPreview(res.planned);
+      if (isDryRun) {
+        onNotify(`[Dry-run] Sẽ liên kết ${res.willLinkCount} repo · bỏ qua ${res.skippedCount} (không ghi dữ liệu).`);
+      } else {
+        onNotify(`Đã xác nhận liên kết ${res.appliedCount} repository ưu tiên (linked_unverified).`);
+        await Promise.all([loadAutomationState(), onRefresh(), handleAnalyzeBatch()]);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Xác nhận hàng loạt thất bại', 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleRowReverseLookup = async (item: BatchResolutionItem) => {
+    setRowBusyId(item.projectId);
+    try {
+      const res = await reverseLookupVercelProject(item.projectId, {
+        vercelProjectNameOrId: item.vercelReverseLookupHint || item.vercelProjectName || undefined,
+        apply: false,
+      });
+      onNotify(res.evidence, res.found ? 'info' : 'error');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Truy ngược Vercel thất bại', 'error');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const handleRowInvestigate404 = async (item: BatchResolutionItem) => {
+    setRowBusyId(item.projectId);
+    try {
+      const res = await investigateProjectVercel404(item.projectId);
+      onNotify(`[${res.causeCode}] ${res.diagnosis} ${res.remediation}`, res.matchedElsewhere ? 'info' : 'error');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Điều tra Vercel 404 thất bại', 'error');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const handleRowFreshCi = async (item: BatchResolutionItem) => {
+    setRowBusyId(item.projectId);
+    try {
+      const res = await verifyProjectResources(item.projectId, ['github'], { forceFreshCi: true });
+      const msg = res.results.github?.message || 'Đã kiểm tra CI mới.';
+      onNotify(msg, res.results.github?.ok ? 'info' : 'error');
+      await Promise.all([onRefresh(), handleAnalyzeBatch()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Kiểm tra CI mới thất bại', 'error');
+    } finally {
+      setRowBusyId(null);
     }
   };
 
@@ -494,19 +615,22 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
   const handleExportBatchReport = async () => {
     // Always export full 44-project snapshot regardless of active UI filter
     let exportItems = batchItems;
+    let exportActiveSummary = activeSummary;
     if (exportItems.length < activeProjects.length) {
       try {
-        const full = await analyzeBatchSetup({ projectIds: [], repoOverrides, includeLiveVercel: false });
+        const full = await analyzeBatchSetup({ projectIds: [], repoOverrides, includeLiveInventory: false });
         exportItems = full.items || batchItems;
+        exportActiveSummary = full.activeSummary || activeSummary;
       } catch {
         // Fallback to current batch items
       }
     }
     const payload = {
-      schemaVersion: '3.5.1',
+      schemaVersion: '3.5.2',
       exportedAt: new Date().toISOString(),
       job: lastBatchJob,
       canonicalClassCounts: canonicalCounts,
+      activeSummary: exportActiveSummary,
       totalItems: exportItems.length,
       items: exportItems,
       report: batchReport,
@@ -516,7 +640,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tth-v351-batch-report-${exportItems.length}-projects-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `tth-v352-batch-report-${exportItems.length}-projects-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -879,8 +1003,26 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                 disabled={analyzingBatch}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300 font-medium cursor-pointer disabled:opacity-50"
               >
-                {analyzingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                Phân tích tất cả ({activeProjects.length})
+                {analyzingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                Làm mới toàn bộ tài nguyên
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBatchRun('link_safe')}
+                disabled={runningBatch}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 font-medium cursor-pointer disabled:opacity-50"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Tự kết nối an toàn
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenBulkConfirm}
+                disabled={analyzingBatch || bulkBusy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-medium cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Xác nhận hàng loạt
               </button>
               <button
                 type="button"
@@ -888,15 +1030,107 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-medium cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                Xuất báo cáo JSON ({activeProjects.length} dự án)
+                Xuất JSON ({activeProjects.length})
               </button>
             </div>
           </div>
 
+          {activeSummary && (
+            <div className="rounded-lg border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/50 dark:bg-indigo-950/20 px-3.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-indigo-900 dark:text-indigo-200">
+                <span className="font-semibold">Active Projects First ({activeSummary.activeTotal}):</span>
+                <span className="font-mono">Đã xác minh: <strong>{activeSummary.activeVerified}</strong></span>
+                <span className="font-mono">Sẵn sàng: <strong>{activeSummary.activeReady}</strong></span>
+                <span className="font-mono">Chờ Owner: <strong>{activeSummary.activeNeedsOwner}</strong></span>
+                <span className="font-mono">Chưa rõ: <strong>{activeSummary.activeUnknown}</strong></span>
+              </div>
+              <span className="font-mono text-slate-600 dark:text-slate-400">
+                Không bắt buộc (phi PM/lịch sử): <strong>{activeSummary.notRequiredCount}</strong>
+              </span>
+            </div>
+          )}
+
+          {showBulkConfirm && (
+            <div className="rounded-lg border border-indigo-300 dark:border-indigo-800 bg-white dark:bg-slate-900 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-slate-900 dark:text-white text-xs">
+                    Xác nhận hàng loạt repository ưu tiên ({bulkSelectedIds.length}/{bulkCandidates.length})
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Mọi liên kết xác nhận được gắn trạng thái linked_unverified (source=owner_confirmed), không giả mạo VERIFIED và không ghi đè 5 liên kết đã xác minh.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkConfirm(false)}
+                  className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+              {bulkCandidates.length === 0 ? (
+                <p className="text-[11px] text-slate-500">Không có ứng viên ưu tiên mới nào cần xác nhận.</p>
+              ) : (
+                <>
+                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded border border-slate-200 dark:border-slate-800">
+                    {bulkCandidates.map((cand) => (
+                      <label key={cand.projectId} className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] cursor-pointer">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={bulkSelectedIds.includes(cand.projectId)}
+                            onChange={() =>
+                              setBulkSelectedIds((prev) =>
+                                prev.includes(cand.projectId) ? prev.filter((id) => id !== cand.projectId) : [...prev, cand.projectId]
+                              )
+                            }
+                            className="accent-indigo-700"
+                          />
+                          <span className="font-mono font-semibold">{cand.projectCode}</span>
+                          <span className="truncate text-slate-700 dark:text-slate-300">{cand.projectName}</span>
+                        </span>
+                        <span className="font-mono text-indigo-700 dark:text-indigo-300 shrink-0">{cand.candidateRepo}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleRunBulkConfirm(true)}
+                      disabled={bulkBusy}
+                      className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      Xem trước Dry-run
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRunBulkConfirm(false)}
+                      disabled={bulkBusy}
+                      className="px-3 py-1.5 rounded-md bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {bulkBusy ? 'Đang lưu...' : `Xác nhận liên kết (${bulkSelectedIds.length})`}
+                    </button>
+                  </div>
+                </>
+              )}
+              {bulkPreview && (
+                <div className="rounded bg-slate-50 dark:bg-slate-950/60 p-2 text-[11px] font-mono space-y-0.5 max-h-32 overflow-y-auto">
+                  {bulkPreview.map((p) => (
+                    <div key={`${p.projectId}-${p.repoFullName}`} className="flex justify-between gap-2">
+                      <span>{p.projectCode} → {p.repoFullName}</span>
+                      <span className={p.action === 'will_link' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}>{p.action}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {canonicalCounts && (
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30 px-3.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300">
-                <span className="font-semibold text-slate-800 dark:text-slate-100">Canonical Registry (44):</span>
+                <span className="font-semibold text-slate-800 dark:text-slate-100">Canonical Registry ({activeProjects.length}):</span>
                 {(['active', 'consolidated', 'historical', 'no_source', 'non_software'] as ProjectRegistryClass[]).map((cls) => (
                   <span key={cls} className="font-mono">
                     {REGISTRY_CLASS_LABEL[cls]}: <strong>{canonicalCounts[cls] ?? 0}</strong>
@@ -972,6 +1206,17 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
               <>
                 <button
                   type="button"
+                  onClick={() => setBatchFilter('ACTIVE_FIRST')}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                    batchFilter === 'ACTIVE_FIRST'
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300'
+                  }`}
+                >
+                  Active ưu tiên ({batchItems.filter((i) => i.registryClass === 'active').length})
+                </button>
+                <button
+                  type="button"
                   onClick={() => setBatchFilter('OWNER_ONLY')}
                   className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
                     batchFilter === 'OWNER_ONLY'
@@ -1014,7 +1259,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                 >
                   Bảo toàn ({batchItems.filter((i) => ['TIM001', 'TIM003', 'TIM005', 'TIM006', 'TIM009'].includes(i.projectCode.toUpperCase())).length})
                 </button>
-                {(['ALL', 'VERIFIED', 'READY_FOR_ONE_CLICK', 'NEEDS_OWNER_RESOLUTION', 'NEEDS_AUTHORIZATION', 'UNKNOWN'] as const).map((st) => {
+                {(['ALL', 'VERIFIED', 'READY_FOR_ONE_CLICK', 'NEEDS_OWNER_RESOLUTION', 'NEEDS_AUTHORIZATION', 'UNKNOWN', 'NOT_REQUIRED'] as const).map((st) => {
                   const count = st === 'ALL' ? batchItems.length : batchItems.filter((i) => i.status === st).length;
                   return (
                     <button
@@ -1045,6 +1290,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
               {batchItems
                 .filter((i) => {
                   if (batchFilter === 'ALL') return true;
+                  if (batchFilter === 'ACTIVE_FIRST') return i.registryClass === 'active';
                   if (batchFilter === 'OWNER_ONLY') {
                     return i.status === 'NEEDS_OWNER_RESOLUTION' || i.status === 'NEEDS_AUTHORIZATION' || i.status === 'UNKNOWN';
                   }
@@ -1066,6 +1312,8 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : item.status === 'READY_FOR_ONE_CLICK'
                       ? 'text-blue-700 dark:text-blue-400'
+                      : item.status === 'NOT_REQUIRED'
+                      ? 'text-slate-500 dark:text-slate-400'
                       : item.status === 'NEEDS_OWNER_RESOLUTION' || item.status === 'NEEDS_AUTHORIZATION'
                       ? 'text-amber-700 dark:text-amber-400'
                       : 'text-rose-700 dark:text-rose-400';
@@ -1115,6 +1363,11 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                                 Lệch phiên bản
                               </span>
                             )}
+                            {item.sharedPlatformWith && (
+                              <span className="text-[10px] font-medium text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 px-1.5 py-0.5 rounded">
+                                Dùng chung: {item.sharedPlatformWith}{item.sharedPlatformConfirmed ? ' (đã xác nhận)' : ' (gợi ý)'}
+                              </span>
+                            )}
                           </p>
                           <p className="text-[11px] text-slate-500">{item.incompleteReason || item.evidenceNote}</p>
                           <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 gap-y-0.5">
@@ -1136,8 +1389,38 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                           </p>
                         </div>
                       </label>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {(item.candidateRepos.length > 0 || item.status === 'UNKNOWN' || item.status === 'NEEDS_OWNER_RESOLUTION') && (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {item.vercelReverseLookupHint && (
+                          <button
+                            type="button"
+                            onClick={() => handleRowReverseLookup(item)}
+                            disabled={rowBusyId === item.projectId}
+                            className="px-2 py-1 rounded border border-violet-300 dark:border-violet-800 text-[10px] font-medium text-violet-800 dark:text-violet-300 cursor-pointer disabled:opacity-50"
+                          >
+                            Truy ngược Vercel
+                          </button>
+                        )}
+                        {(item.projectCode.toUpperCase() === 'TIM005' || /404/.test(item.accessError || '')) && (
+                          <button
+                            type="button"
+                            onClick={() => handleRowInvestigate404(item)}
+                            disabled={rowBusyId === item.projectId}
+                            className="px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-[10px] font-medium text-rose-700 dark:text-rose-300 cursor-pointer disabled:opacity-50"
+                          >
+                            Điều tra 404
+                          </button>
+                        )}
+                        {(item.projectCode.toUpperCase() === 'TIM003' || item.currentRepo) && (
+                          <button
+                            type="button"
+                            onClick={() => handleRowFreshCi(item)}
+                            disabled={rowBusyId === item.projectId}
+                            className="px-2 py-1 rounded border border-emerald-300 dark:border-emerald-800 text-[10px] font-medium text-emerald-800 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
+                          >
+                            CI mới
+                          </button>
+                        )}
+                        {item.status !== 'NOT_REQUIRED' && (item.candidateRepos.length > 0 || item.status === 'UNKNOWN' || item.status === 'NEEDS_OWNER_RESOLUTION') && (
                           <select
                             value={repoOverrides[item.projectId] || ''}
                             onChange={(e) =>
@@ -1201,7 +1484,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
             </div>
           )}
 
-          {/* V3.5.1 Mapping Change Log & Undo/Rollback */}
+          {/* V3.5.2 Mapping Change Log & Undo/Rollback */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-semibold text-slate-900 dark:text-white text-xs">

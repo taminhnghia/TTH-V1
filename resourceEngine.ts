@@ -66,20 +66,20 @@ export function isPreservedVerifiedProject(code?: string | null): boolean {
  * NESTRA (TIM015) and NTRIP (TIM017) prioritize Unified platform while preserving Pro profiles (TIM016/TIM018).
  */
 export const CANONICAL_PROJECT_REGISTRY: CanonicalProjectEntry[] = [
-  { code: 'TIM001', name: 'TIM TECH HUB', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/TTH-V1', domainHint: 'tth-v1.vercel.app', note: 'Nền tảng lõi điều phối hệ sinh thái TIM. Bảo toàn liên kết đã xác minh.' },
-  { code: 'TIM002', name: 'NEXO ERP', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Đang rà soát repository nguồn và Vercel project tương ứng.' },
-  { code: 'TIM003', name: 'VinaOffice', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/VinaOffice', note: 'Bảo toàn liên kết đã xác minh của VinaOffice.' },
-  { code: 'TIM004', name: 'NEXO VinaOffice Suite', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/NEXO-VinaOffice-Suite', note: 'Ứng viên ưu tiên — cần đối chiếu GitHub ID, Vercel Git Link & domain trước khi xác minh.' },
-  { code: 'TIM005', name: 'NEXO ONE', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/NEXOONE-ASIA', domainHint: 'nexoone.asia', note: 'Bảo toàn liên kết đã xác minh (Firebase/Firestore, không ép Supabase).' },
+  { code: 'TIM001', name: 'TIM TECH HUB', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/TTH-V1', domainHint: 'tth-v1.vercel.app', note: 'Nền tảng lõi điều phối hệ sinh thái TIM. Bảo toàn liên kết đã xác minh; tách riêng đồng bộ version, deployment SHA và runtime.' },
+  { code: 'TIM002', name: 'NEXO ERP', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, sharedPlatformWith: 'TIM004', note: 'Rà soát quan hệ dùng chung nền tảng với TIM004 (NEXO VinaOffice Suite) nếu Owner xác nhận. Không tự chọn nhầm repository legacy.' },
+  { code: 'TIM003', name: 'VinaOffice', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/VinaOffice', note: 'Bảo toàn liên kết đã xác minh của VinaOffice; hỗ trợ kiểm tra CI mới nhất không dùng cache cũ.' },
+  { code: 'TIM004', name: 'NEXO VinaOffice Suite', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/NEXO-VinaOffice-Suite', sharedPlatformWith: 'TIM002', note: 'Ứng viên ưu tiên — có thể xác nhận dùng chung nền tảng với TIM002 (NEXO ERP). Không tự chọn nhầm repository legacy.' },
+  { code: 'TIM005', name: 'NEXO ONE', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/NEXOONE-ASIA', domainHint: 'nexoone.asia', note: 'Bảo toàn liên kết đã xác minh (Firebase/Firestore, không ép Supabase). Hỗ trợ điều tra Vercel HTTP 404 theo Project ID / Team ID.' },
   { code: 'TIM006', name: 'BIZBOX', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/BIZBOX', note: 'Bảo toàn liên kết đã xác minh của BIZBOX.' },
   { code: 'TIM007', name: 'TIM BOS', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Cần Owner rà soát xem có mã nguồn độc lập hay thuộc hệ thống nội bộ.' },
-  { code: 'TIM008', name: 'TIM Investment Holdings', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Pháp nhân/đầu tư — không mặc định yêu cầu repository phần mềm.' },
+  { code: 'TIM008', name: 'TIM Investment Holdings', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Pháp nhân/đầu tư — không yêu cầu GitHub, Vercel hay database.' },
   { code: 'TIM009', name: 'ROAR Coffee', registryClass: 'active', platformPreference: 'standard', preservedVerified: true, candidateRepo: 'taminhnghia/ROAR-Coffee-V3', note: 'Bảo toàn liên kết đã xác minh ROAR-Coffee-V3 (giữ nguyên repo cũ để tham chiếu).' },
   { code: 'TIM010', name: 'BAKERA', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/BAKERA', note: 'Ứng viên ưu tiên — chưa mặc định xác minh, cần bằng chứng inventory.' },
   { code: 'TIM011', name: 'NEXA', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Ứng dụng AI đang kiểm thử — chờ đồng bộ GitHub/Vercel để xác định repo chính thức.' },
   { code: 'TIM012', name: 'VietSource', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/VietSource', note: 'Ứng viên ưu tiên — chưa mặc định xác minh, cần đối chiếu metadata.' },
   { code: 'TIM013', name: 'Mama Care 360', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Chưa xác nhận repository mã nguồn.' },
-  { code: 'TIM014', name: 'PureOils', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, domainHint: 'pure-global-360.vercel.app', note: 'Đối chiếu deployment pure-global-360.vercel.app với repository thực tế.' },
+  { code: 'TIM014', name: 'PureOils', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, domainHint: 'pure-global-360.vercel.app', note: 'Truy ngược Vercel project pure-global-360 (Git Link / deployment metadata) để xác định GitHub repository thực tế.' },
   { code: 'TIM015', name: 'NESTRA', registryClass: 'active', platformPreference: 'unified', preservedVerified: false, candidateRepo: 'taminhnghia/NESTRA', note: 'Ưu tiên nền tảng Unified (NESTRA). Ứng viên ưu tiên — giữ nguyên hồ sơ NESTRA Pro (TIM016).' },
   { code: 'TIM016', name: 'NESTRA Pro', registryClass: 'consolidated', platformPreference: 'pro_preserved', preservedVerified: false, candidateRepo: null, consolidatedInto: 'TIM015', note: 'Hồ sơ Pro được bảo toàn (không xóa dữ liệu/repo cũ), ưu tiên hợp nhất vận hành về NESTRA Unified (TIM015).' },
   { code: 'TIM017', name: 'NTRIP', registryClass: 'active', platformPreference: 'unified', preservedVerified: false, candidateRepo: 'taminhnghia/NTrip', note: 'Ưu tiên nền tảng Unified (NTrip). Ứng viên ưu tiên — giữ nguyên hồ sơ NTRIP Pro (TIM018).' },
@@ -91,25 +91,25 @@ export const CANONICAL_PROJECT_REGISTRY: CanonicalProjectEntry[] = [
   { code: 'TIM023', name: 'ViecAI', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/ViecAI', note: 'Ứng viên ưu tiên — chưa mặc định xác minh.' },
   { code: 'TIM024', name: 'SOCIVI', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/SOCIVI', note: 'Ứng viên ưu tiên — cần kiểm tra cả SOCIVI/SocialFlow trong inventory.' },
   { code: 'TIM025', name: 'VISTA24', registryClass: 'active', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/Tin-Moi-24h', note: 'Ứng viên ưu tiên Tin-Moi-24h — cần bằng chứng metadata trước khi xác minh.' },
-  { code: 'TIM026', name: 'iMix', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Ý tưởng ứng dụng di động — chưa xác nhận mã nguồn chính thức.' },
+  { code: 'TIM026', name: 'iMix', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: 'taminhnghia/iMix-', note: 'Ứng viên taminhnghia/iMix- — chỉ chuyển sang active khi xác minh live GitHub có đủ bằng chứng.' },
   { code: 'TIM027', name: 'Thông Tin Cà Phê', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Cần Owner phân loại nguồn nội dung/mã nguồn.' },
-  { code: 'TIM028', name: 'AG Invest', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Danh mục đầu tư/kinh doanh — phi phần mềm cho tới khi Owner gắn repo.' },
-  { code: 'TIM029', name: 'AG Capital Advisory', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Tư vấn tài chính — phi phần mềm.' },
-  { code: 'TIM030', name: 'AG', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Thương hiệu/đơn vị mẹ — chờ Owner rà soát nếu có cổng thông tin.' },
-  { code: 'TIM031', name: 'Pottery', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Dự án thương mại/sản phẩm vật lý — chưa có yêu cầu repo.' },
-  { code: 'TIM032', name: 'Sourcing', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Nghiệp vụ thu mua/nguồn hàng — chờ xác định công cụ số.' },
+  { code: 'TIM028', name: 'AG Invest', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Danh mục đầu tư/kinh doanh — không yêu cầu GitHub, Vercel hay database.' },
+  { code: 'TIM029', name: 'AG Capital Advisory', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Tư vấn tài chính — không yêu cầu GitHub, Vercel hay database.' },
+  { code: 'TIM030', name: 'AG', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Thương hiệu/đơn vị mẹ — không yêu cầu GitHub, Vercel hay database.' },
+  { code: 'TIM031', name: 'Pottery', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Dự án thương mại/sản phẩm vật lý — không yêu cầu repo.' },
+  { code: 'TIM032', name: 'Sourcing', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Nghiệp vụ thu mua/nguồn hàng — không yêu cầu GitHub/Vercel/DB.' },
   { code: 'TIM033', name: 'FrameCam', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Chưa phát hiện mã nguồn trong inventory hiện hữu.' },
   { code: 'TIM034', name: 'ARROW Cube Away', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Chưa phát hiện mã nguồn trong inventory hiện hữu.' },
-  { code: 'TIM035', name: 'Triệu Phú Trẻ', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Dự án lịch sử/chờ Owner quyết định lưu trữ hay kích hoạt lại.' },
+  { code: 'TIM035', name: 'Triệu Phú Trẻ', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Hồ sơ lịch sử được bảo toàn — không bắt buộc kết nối lại.' },
   { code: 'TIM036', name: 'Motion Studio', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Chưa phát hiện repository mã nguồn.' },
   { code: 'TIM037', name: 'Luma', registryClass: 'no_source', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Chưa phát hiện repository mã nguồn.' },
-  { code: 'TIM038', name: 'DOCMAC', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Hồ sơ lịch sử — chờ Owner rà soát.' },
-  { code: 'TIM039', name: 'CUBE', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Hồ sơ lịch sử — chờ Owner rà soát.' },
-  { code: 'TIM040', name: 'Nét Việt', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Thương hiệu/dự án sáng tạo — chưa mặc định có mã nguồn.' },
-  { code: 'TIM041', name: 'AgriGrow', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Dự án nông nghiệp/thương mại — chờ Owner gắn repo nếu triển khai số.' },
-  { code: 'TIM042', name: 'TPCN', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Danh mục thực phẩm chức năng — phi phần mềm.' },
+  { code: 'TIM038', name: 'DOCMAC', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Hồ sơ lịch sử được bảo toàn.' },
+  { code: 'TIM039', name: 'CUBE', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Hồ sơ lịch sử được bảo toàn.' },
+  { code: 'TIM040', name: 'Nét Việt', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Thương hiệu/dự án sáng tạo — không mặc định có mã nguồn.' },
+  { code: 'TIM041', name: 'AgriGrow', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Dự án nông nghiệp/thương mại — không mặc định có mã nguồn.' },
+  { code: 'TIM042', name: 'TPCN', registryClass: 'non_software', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Danh mục thực phẩm chức năng — không yêu cầu GitHub/Vercel/DB.' },
   { code: 'TIM043', name: 'CV-TMN', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Hồ sơ cá nhân/lịch sử — không ép liên kết triển khai.' },
-  { code: 'TIM044', name: 'Biệt Mã', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Hồ sơ lịch sử — chờ Owner phân loại.' },
+  { code: 'TIM044', name: 'Biệt Mã', registryClass: 'historical', platformPreference: 'standard', preservedVerified: false, candidateRepo: null, note: 'Hồ sơ lịch sử được bảo toàn.' },
 ];
 
 export const CANONICAL_REGISTRY_MAP = new Map<string, CanonicalProjectEntry>(
@@ -126,13 +126,13 @@ export function getCanonicalRegistryEntry(code?: string | null): CanonicalProjec
  * NOT hardcoded as verified — must be matched against live inventory or Owner confirmation!
  */
 export const KNOWN_ECOSYSTEM_REPO_CANDIDATES: Record<string, { repoCandidate: string; domainHint?: string; note: string }> = {
-  TIM003: { repoCandidate: 'taminhnghia/VinaOffice', note: 'Liên kết đã xác minh — bảo toàn, không tự ghi đè.' },
-  TIM004: { repoCandidate: 'taminhnghia/NEXO-VinaOffice-Suite', note: 'Ứng viên ưu tiên — cần đối chiếu inventory và Vercel Git Link trước khi xác nhận.' },
+  TIM003: { repoCandidate: 'taminhnghia/VinaOffice', note: 'Liên kết đã xác minh — bảo toàn, hỗ trợ kiểm tra lại CI mới nhất.' },
+  TIM004: { repoCandidate: 'taminhnghia/NEXO-VinaOffice-Suite', note: 'Ứng viên ưu tiên — hỗ trợ quan hệ dùng chung nền tảng với TIM002 nếu Owner xác nhận.' },
   TIM006: { repoCandidate: 'taminhnghia/BIZBOX', note: 'Liên kết đã xác minh — bảo toàn, không tự ghi đè.' },
   TIM009: { repoCandidate: 'taminhnghia/ROAR-Coffee-V3', note: 'Liên kết đã xác minh — bảo toàn ROAR-Coffee-V3.' },
   TIM010: { repoCandidate: 'taminhnghia/BAKERA', note: 'Ứng viên ưu tiên — không mặc định đã xác minh.' },
   TIM012: { repoCandidate: 'taminhnghia/VietSource', note: 'Ứng viên ưu tiên — không mặc định đã xác minh.' },
-  TIM014: { repoCandidate: '', domainHint: 'pure-global-360.vercel.app', note: 'Đối chiếu deployment pure-global-360.vercel.app với repository thực tế.' },
+  TIM014: { repoCandidate: '', domainHint: 'pure-global-360.vercel.app', note: 'Truy ngược Vercel pure-global-360 để xác định GitHub repository thực tế.' },
   TIM015: { repoCandidate: 'taminhnghia/NESTRA', note: 'Ứng viên ưu tiên (Unified) — giữ nguyên hồ sơ NESTRA Pro (TIM016).' },
   TIM017: { repoCandidate: 'taminhnghia/NTrip', note: 'Ứng viên ưu tiên (Unified) — giữ nguyên hồ sơ NTRIP Pro (TIM018).' },
   TIM019: { repoCandidate: 'taminhnghia/Malay-House', note: 'Ứng viên ưu tiên — không mặc định đã xác minh.' },
@@ -142,6 +142,7 @@ export const KNOWN_ECOSYSTEM_REPO_CANDIDATES: Record<string, { repoCandidate: st
   TIM023: { repoCandidate: 'taminhnghia/ViecAI', note: 'Ứng viên ưu tiên — không mặc định đã xác minh.' },
   TIM024: { repoCandidate: 'taminhnghia/SOCIVI', note: 'Ứng viên ưu tiên — đối chiếu inventory trước khi xác nhận.' },
   TIM025: { repoCandidate: 'taminhnghia/Tin-Moi-24h', note: 'Ứng viên ưu tiên — không mặc định đã xác minh.' },
+  TIM026: { repoCandidate: 'taminhnghia/iMix-', note: 'Ứng viên taminhnghia/iMix- — chỉ chuyển sang active khi xác minh live GitHub.' },
 };
 
 export function createEmptyResourceConfig(actor = 'system'): ProjectResourceConfig {
@@ -436,14 +437,21 @@ export function ensureProjectResourceDefaults(store: HubStore): { updatedCount: 
         };
         changed = true;
       }
-      // TH68: Sync actual sourceVersion & verifiedStack from workspace package.json (fix v0.1.0 & Next.js bugs!)
+      // TH68 & V3.5.2: Sync actual sourceVersion & verifiedStack from workspace package.json (fix v0.1.0 / stale 3.4.x / 3.5.0 / 3.5.1!)
+      // Deployment SHA & runtimeHealth remain strictly independent.
       const wsEvidence = readWorkspacePackageEvidence();
-      if (wsEvidence.sourceVersion && r.github.sourceVersion !== wsEvidence.sourceVersion) {
-        r.github.sourceVersion = wsEvidence.sourceVersion;
-        if (project.version === '0.1.0' || !project.version) {
-          project.version = wsEvidence.sourceVersion;
+      if (wsEvidence.sourceVersion) {
+        if (r.github.sourceVersion !== wsEvidence.sourceVersion) {
+          r.github.sourceVersion = wsEvidence.sourceVersion;
+          changed = true;
         }
-        changed = true;
+        const staleTim001Versions = new Set(['', '0.1.0', '3.4.0', '3.4.1', '3.4.2', '3.5.0', '3.5.1']);
+        if (!project.version || staleTim001Versions.has(project.version.trim())) {
+          if (project.version !== wsEvidence.sourceVersion) {
+            project.version = wsEvidence.sourceVersion;
+            changed = true;
+          }
+        }
       }
       if (wsEvidence.detectedStack.length > 0 && (!r.github.verifiedStack || r.github.verifiedStack.length === 0)) {
         r.github.verifiedStack = wsEvidence.detectedStack;
@@ -1237,6 +1245,102 @@ export function applyMappingRollback(
 
   return { ok: true, project, rollbackEntry, originalEntry: target };
 }
+
+// --- V3.5.2: Active Projects First Summary, Shared Platform Relation & Evidence-Based Reclassification ---
+
+export const REGISTRY_CLASS_SORT_ORDER: Record<string, number> = {
+  active: 0,
+  consolidated: 1,
+  no_source: 2,
+  historical: 3,
+  non_software: 4,
+};
+
+export function sortBatchItemsActiveFirst<T extends { registryClass?: string; preservedVerified?: boolean; projectCode: string }>(
+  items: T[]
+): T[] {
+  return [...items].sort((a, b) => {
+    const ra = REGISTRY_CLASS_SORT_ORDER[a.registryClass || 'no_source'] ?? 9;
+    const rb = REGISTRY_CLASS_SORT_ORDER[b.registryClass || 'no_source'] ?? 9;
+    if (ra !== rb) return ra - rb;
+    const pa = a.preservedVerified ? 0 : 1;
+    const pb = b.preservedVerified ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    return a.projectCode.localeCompare(b.projectCode);
+  });
+}
+
+export function computeActivePortfolioSummary<T extends { registryClass?: string; status: string; verificationMatrix?: ProjectVerificationMatrix }>(
+  items: T[]
+): {
+  total: number;
+  activeTotal: number;
+  activeCounts: Record<string, number>;
+  activeVerified: number;
+  activeReady: number;
+  activeNeedsOwner: number;
+  activeUnknown: number;
+  nonSoftwareCount: number;
+  historicalCount: number;
+  consolidatedCount: number;
+  noSourceCount: number;
+  notRequiredCount: number;
+  nonSoftwareNotRequired: number;
+  historicalNotRequired: number;
+  activeRepoVerified: number;
+  activeDeployVerified: number;
+  activeFullyVerified7: number;
+} {
+  const activeItems = items.filter((i) => i.registryClass === 'active');
+  const activeCounts: Record<string, number> = {};
+  for (const item of activeItems) {
+    activeCounts[item.status] = (activeCounts[item.status] || 0) + 1;
+  }
+  const nonSoftwareCount = items.filter((i) => i.registryClass === 'non_software').length;
+  const historicalCount = items.filter((i) => i.registryClass === 'historical').length;
+  const consolidatedCount = items.filter((i) => i.registryClass === 'consolidated').length;
+  const noSourceCount = items.filter((i) => i.registryClass === 'no_source').length;
+  const notRequiredCount = items.filter((i) => i.status === 'NOT_REQUIRED').length;
+  return {
+    total: items.length,
+    activeTotal: activeItems.length,
+    activeCounts,
+    activeVerified: activeCounts.VERIFIED || 0,
+    activeReady: activeCounts.READY_FOR_ONE_CLICK || 0,
+    activeNeedsOwner: (activeCounts.NEEDS_OWNER_RESOLUTION || 0) + (activeCounts.NEEDS_AUTHORIZATION || 0),
+    activeUnknown: activeCounts.UNKNOWN || 0,
+    nonSoftwareCount,
+    historicalCount,
+    consolidatedCount,
+    noSourceCount,
+    notRequiredCount,
+    nonSoftwareNotRequired: nonSoftwareCount,
+    historicalNotRequired: historicalCount,
+    activeRepoVerified: activeItems.filter((i) => i.verificationMatrix?.repository.status === 'VERIFIED').length,
+    activeDeployVerified: activeItems.filter((i) => i.verificationMatrix?.deployment.status === 'VERIFIED').length,
+    activeFullyVerified7: activeItems.filter((i) => (i.verificationMatrix?.verifiedDimensionCount ?? 0) === 7).length,
+  };
+}
+
+/**
+ * Only promotes a `no_source` profile (e.g. TIM026 iMix with candidate taminhnghia/iMix-)
+ * to `active` when REAL live GitHub evidence confirms the repository exists.
+ */
+export function maybeReclassifyFromLiveEvidence(
+  project: Project,
+  evidenceLevel: 'live_api' | 'local_workspace' | 'snapshot_only' | 'unknown'
+): { reclassified: boolean; from: string; to: string } {
+  const entry = getCanonicalRegistryEntry(project.code);
+  const current = project.resources?.registryClass || entry?.registryClass || 'no_source';
+  if (current === 'no_source' && evidenceLevel === 'live_api' && project.resources?.github.status === 'verified') {
+    if (project.resources) {
+      project.resources.registryClass = 'active';
+    }
+    return { reclassified: true, from: current, to: 'active' };
+  }
+  return { reclassified: false, from: current, to: current };
+}
+
 
 
 

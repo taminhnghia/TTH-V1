@@ -51,8 +51,10 @@ import {
   discoverProjectFromRepository,
   discoverVercelAllTeamsAndProjects,
   extractEnvKeyNamesFromExample,
+  investigateVercel404ForProject,
   matchVercelProjectForRepo,
   normalizeVercelProjectItem,
+  reverseLookupRepoFromVercelProject,
 } from '../discoveryEngine.ts';
 import {
   FACTORY_PIPELINE_STAGES,
@@ -63,9 +65,12 @@ import {
 } from '../contextEngine.ts';
 import {
   TIM001_CANONICAL_RESOURCES,
+  computeActivePortfolioSummary,
   computeSmartAutoMappings,
   computeVersionStatus,
   ensureProjectResourceDefaults,
+  maybeReclassifyFromLiveEvidence,
+  sortBatchItemsActiveFirst,
   syncProfileVersionFromSource,
   upsertUniqueCheckpoint,
   validateOptionalHttpsUrl,
@@ -508,7 +513,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.5.1');
+    assert.equal(live.version, '3.5.2');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1011,7 +1016,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.5.1');
+      assert.equal(statusJson.schemaVersion, '3.5.2');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1574,7 +1579,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.5.1');
+  assert.equal(ev.sourceVersion, '3.5.2');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1673,7 +1678,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.5.1');
+  assert.equal(tim001.resources.github.sourceVersion, '3.5.2');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1787,7 +1792,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.5.1');
+      assert.equal(gwHealth.hubVersion, '3.5.2');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2728,7 +2733,7 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
       const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
       assert.equal(regRes.status, 200);
       const regJson = await regRes.json();
-      assert.equal(regJson.schemaVersion, '3.5.1');
+      assert.equal(regJson.schemaVersion, '3.5.2');
       assert.equal(regJson.total, 44);
       assert.equal(regJson.preservedVerifiedCodes.length, 5);
       assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
@@ -2796,6 +2801,281 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// --- V3.5.2: ONE-CLICK SETUP FINAL ---
+
+test('V3.5.2 Unit: Active Projects First, TIM001 version sync 3.4.0->3.5.2, TIM014 reverse lookup, TIM026 live-only promotion, TIM003 fresh CI & TIM005 404 investigation', async () => {
+  const seed = createSeedStore();
+  // 1. TIM001 stale profile version 3.4.0 syncs to workspace sourceVersion 3.5.2 without faking runtimeHealth
+  const tim001 = seed.projects.find((p) => p.code === 'TIM001');
+  tim001.version = '3.4.0';
+  ensureProjectResourceDefaults(seed);
+  assert.equal(tim001.version, '3.5.2');
+  assert.equal(tim001.resources.github.sourceVersion, '3.5.2');
+  assert.notEqual(tim001.resources.runtimeHealth?.status, 'healthy', 'Must not fake runtimeHealth on sync');
+
+  // 2. TIM026 candidate taminhnghia/iMix- stays no_source without live proof, promotes only with live_api + verified
+  const tim026 = seed.projects.find((p) => p.code === 'TIM026');
+  assert.equal(tim026.resources.registryClass, 'no_source');
+  assert.equal(maybeReclassifyFromLiveEvidence(tim026, 'inventory_only').reclassified, false);
+  assert.equal(tim026.resources.registryClass, 'no_source');
+  tim026.resources.github.repoFullName = 'taminhnghia/iMix-';
+  tim026.resources.github.status = 'linked_unverified';
+  assert.equal(maybeReclassifyFromLiveEvidence(tim026, 'live_api').reclassified, false);
+  tim026.resources.github.status = 'verified';
+  const promo = maybeReclassifyFromLiveEvidence(tim026, 'live_api');
+  assert.equal(promo.reclassified, true);
+  assert.equal(promo.from, 'no_source');
+  assert.equal(promo.to, 'active');
+  assert.equal(tim026.resources.registryClass, 'active');
+
+  // 3. Active Projects First sorting & summary
+  const sorted = sortBatchItemsActiveFirst([
+    { projectCode: 'TIM040', registryClass: 'non_software', status: 'NOT_REQUIRED' },
+    { projectCode: 'TIM035', registryClass: 'historical', status: 'NOT_REQUIRED' },
+    { projectCode: 'TIM001', registryClass: 'active', status: 'VERIFIED' },
+    { projectCode: 'TIM010', registryClass: 'active', status: 'NEEDS_OWNER_RESOLUTION' },
+  ]);
+  assert.equal(sorted[0].registryClass, 'active');
+  assert.equal(sorted[1].registryClass, 'active');
+  assert.equal(sorted[sorted.length - 1].registryClass, 'non_software');
+  const activeSum = computeActivePortfolioSummary(sorted);
+  assert.equal(activeSum.activeTotal, 2);
+  assert.equal(activeSum.activeVerified, 1);
+  assert.equal(activeSum.activeNeedsOwner, 1);
+  assert.equal(activeSum.notRequiredCount, 2);
+
+  // 4. TIM014 reverse lookup from Vercel project pure-global-360
+  const lookup = await reverseLookupRepoFromVercelProject({
+    vercelProjectNameOrId: 'pure-global-360',
+    vercelInventory: [
+      {
+        id: 'prj_pure360',
+        name: 'pure-global-360',
+        teamId: 'team_abc',
+        teamSlug: 'tim-team',
+        repoFullName: 'taminhnghia/PureOils-Web',
+        sourceRepoFullName: null,
+        githubRepoId: 987654321,
+        branch: 'main',
+        domains: ['pureoils.vn'],
+        productionUrl: 'https://pureoils.vn',
+        readyState: 'READY',
+        latestDeploymentId: 'dpl_1',
+        latestCommitSha: 'abc1234',
+        framework: 'vite',
+      },
+    ],
+  });
+  assert.equal(lookup.found, true);
+  assert.equal(lookup.repoFullName, 'taminhnghia/PureOils-Web');
+  assert.equal(lookup.githubRepoId, 987654321);
+  assert.equal(lookup.source, 'vercel_git_link');
+
+  // 5. TIM003 forceFreshCi sends Cache-Control: no-cache and timestamp query param
+  const capturedUrls = [];
+  const capturedHeaders = [];
+  const fakeGhFetch = async (url, init) => {
+    const s = String(url);
+    capturedUrls.push(s);
+    capturedHeaders.push(init?.headers || {});
+    if (s.includes('/actions/runs')) {
+      return new Response(JSON.stringify({ workflow_runs: [{ status: 'completed', conclusion: 'success' }] }), { status: 200 });
+    }
+    if (s.includes('/contents/package.json')) {
+      return new Response(JSON.stringify({ version: '1.0.0', dependencies: { react: '^19.0.0' } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ default_branch: 'main', id: 111222 }), { status: 200 });
+  };
+  const tim003 = seed.projects.find((p) => p.code === 'TIM003');
+  const disc = await discoverProjectFromRepository({
+    project: tim003,
+    repoFullName: 'taminhnghia/VinaOffice',
+    githubToken: 'ghp_test_dummy_token',
+    forceFreshCi: true,
+    fetcher: fakeGhFetch,
+  });
+  assert.equal(disc.ciStatus, 'success');
+  const ciIdx = capturedUrls.findIndex((u) => u.includes('/actions/runs'));
+  assert.ok(ciIdx >= 0, 'Must call GitHub Actions runs endpoint');
+  assert.ok(capturedUrls[ciIdx].includes('_ts='), 'forceFreshCi must include cache-busting _ts param');
+  assert.equal(capturedHeaders[ciIdx]['Cache-Control'], 'no-cache');
+
+  // 6. TIM005 Vercel 404 investigation surfaces FOUND_IN_OTHER_SCOPE without leaking tokens
+  const tim005 = seed.projects.find((p) => p.code === 'TIM005');
+  tim005.resources.vercel.projectName = 'nexoone-asia';
+  tim005.resources.vercel.teamId = 'team_wrong';
+  const secretToken = 'vc_super_secret_token_value_999';
+  const fakeVcFetch = async (url) => {
+    const s = String(url);
+    if (s.includes('/v2/user')) {
+      return new Response(JSON.stringify({ user: { id: 'usr_1', username: 'taminhnghia' } }), { status: 200 });
+    }
+    if (s.includes('/v2/teams')) {
+      return new Response(JSON.stringify({ teams: [{ id: 'team_real', slug: 'nexo-team' }] }), { status: 200 });
+    }
+    if (s.includes('/projects') && s.includes('teamId=team_real')) {
+      return new Response(
+        JSON.stringify({
+          projects: [
+            {
+              id: 'prj_nexoone',
+              name: 'nexoone-asia',
+              link: { type: 'github', org: 'taminhnghia', repo: 'NEXOONE-ASIA', repoId: 555666 },
+              targets: { production: { alias: ['nexoone.asia'], readyState: 'READY' } },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ projects: [] }), { status: 200 });
+  };
+  const inv = await investigateVercel404ForProject({
+    project: tim005,
+    vercelToken: secretToken,
+    env: { VERCEL_TEAM_ID: 'team_wrong' },
+    fetcher: fakeVcFetch,
+  });
+  assert.equal(inv.causeCode, 'FOUND_IN_OTHER_SCOPE');
+  assert.equal(inv.matchedElsewhere?.id, 'prj_nexoone');
+  assert.ok(!JSON.stringify(inv).includes(secretToken), 'Investigation must never leak token');
+});
+
+test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/apply/undo/RBAC 403/verified guard, TIM002<->TIM004 shared platform & independent GitHub', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v352-'));
+  const prevAppMode = process.env.APP_MODE;
+  process.env.APP_MODE = 'experience_demo';
+  try {
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    const tim003 = seed.projects.find((p) => p.code === 'TIM003');
+    tim003.resources = {
+      github: { repoFullName: 'taminhnghia/VinaOffice', branch: 'main', status: 'verified', verifiedAt: '2026-12-29T00:00:00.000Z', source: 'github_api' },
+      vercel: { projectName: 'vinaoffice', productionUrl: 'https://vinaoffice.vercel.app', domain: 'vinaoffice.vercel.app', status: 'verified', verifiedAt: '2026-12-29T00:00:00.000Z', source: 'vercel_api', lastDeploymentStatus: 'ready' },
+      supabase: { projectRef: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+      gemini: { provider: 'none', model: '', status: 'unlinked', verifiedAt: null, source: 'manual' },
+      updatedAt: '2026-12-29T00:00:00.000Z',
+      updatedBy: 'owner',
+    };
+    const tim002 = seed.projects.find((p) => p.code === 'TIM002');
+    const tim010 = seed.projects.find((p) => p.code === 'TIM010');
+    const tim026 = seed.projects.find((p) => p.code === 'TIM026');
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+      const viewerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'viewer' };
+
+      // 1. Batch analyze returns Active Projects First + activeSummary + NOT_REQUIRED for non-software with empty missingRequired
+      const analyzeRes = await fetch(`${baseUrl}/api/batch/analyze`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ includeLiveInventory: false }),
+      });
+      assert.equal(analyzeRes.status, 200);
+      const analyzeJson = await analyzeRes.json();
+      assert.equal(analyzeJson.schemaVersion, '3.5.2');
+      assert.equal(analyzeJson.total, 44);
+      assert.equal(analyzeJson.items[0].registryClass, 'active');
+      assert.equal(analyzeJson.activeSummary.activeTotal, 20);
+      const nonSw = analyzeJson.items.find((i) => i.registryClass === 'non_software');
+      assert.equal(nonSw.status, 'NOT_REQUIRED');
+      assert.deepEqual(nonSw.missingRequired, []);
+      const row014 = analyzeJson.items.find((i) => i.projectCode === 'TIM014');
+      assert.equal(row014.vercelReverseLookupHint, 'pure-global-360');
+      const row026 = analyzeJson.items.find((i) => i.projectCode === 'TIM026');
+      assert.equal(row026.candidateRepo, 'taminhnghia/iMix-');
+      assert.equal(row026.registryClass, 'no_source');
+
+      // 2. Bulk Confirm: viewer gets 403; dry-run is read-only; apply skips verified TIM003 and links TIM010/TIM026 as linked_unverified
+      const viewerBulk = await fetch(`${baseUrl}/api/batch/confirm-candidates`, {
+        method: 'POST',
+        headers: viewerHeaders,
+        body: JSON.stringify({ confirmations: [{ projectId: tim010.id, repoFullName: 'taminhnghia/BAKERA' }], dryRun: true }),
+      });
+      assert.equal(viewerBulk.status, 403);
+
+      const dryBulk = await fetch(`${baseUrl}/api/batch/confirm-candidates`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          dryRun: true,
+          confirmations: [
+            { projectId: tim003.id, repoFullName: 'taminhnghia/WRONG-REPO' },
+            { projectId: tim010.id, repoFullName: 'taminhnghia/BAKERA' },
+            { projectId: tim026.id, repoFullName: 'taminhnghia/iMix-' },
+          ],
+        }),
+      });
+      assert.equal(dryBulk.status, 200);
+      const dryJson = await dryBulk.json();
+      assert.equal(dryJson.dryRun, true);
+      assert.equal(dryJson.willLinkCount, 2);
+      assert.equal(dryJson.skippedCount, 1);
+      assert.equal(dryJson.appliedCount, 0);
+
+      const applyBulk = await fetch(`${baseUrl}/api/batch/confirm-candidates`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          dryRun: false,
+          confirmations: [
+            { projectId: tim003.id, repoFullName: 'taminhnghia/WRONG-REPO' },
+            { projectId: tim010.id, repoFullName: 'taminhnghia/BAKERA' },
+          ],
+        }),
+      });
+      assert.equal(applyBulk.status, 200);
+      const applyJson = await applyBulk.json();
+      assert.equal(applyJson.appliedCount, 1);
+      assert.equal(applyJson.changelogEntries.length, 1);
+      const logEntry = applyJson.changelogEntries[0];
+      assert.equal(logEntry.action, 'bulk_confirm_candidate');
+
+      // Undo works without deadlock
+      const rbRes = await fetch(`${baseUrl}/api/mapping/changelog/${logEntry.id}/rollback`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      });
+      assert.equal(rbRes.status, 200);
+      const rbJson = await rbRes.json();
+      assert.equal(rbJson.project.resources.github.repoFullName, '');
+
+      // 3. TIM002 <-> TIM004 shared platform confirmation
+      const spRes = await fetch(`${baseUrl}/api/projects/${tim002.id}/shared-platform`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ sharedPlatformWith: 'TIM004', confirmed: true }),
+      });
+      assert.equal(spRes.status, 200);
+      const spJson = await spRes.json();
+      assert.equal(spJson.sharedPlatformWith, 'TIM004');
+      assert.equal(spJson.sharedPlatformConfirmed, true);
+
+      // 4. TIM005 404 investigation endpoint returns TOKEN_MISSING honestly in sandbox (no fake success)
+      const tim005 = seed.projects.find((p) => p.code === 'TIM005');
+      const prevVc = process.env.VERCEL_TOKEN;
+      delete process.env.VERCEL_TOKEN;
+      try {
+        const invRes = await fetch(`${baseUrl}/api/projects/${tim005.id}/vercel/investigate-404`, {
+          method: 'POST',
+          headers: ownerHeaders,
+        });
+        assert.equal(invRes.status, 200);
+        const invJson = await invRes.json();
+        assert.equal(invJson.causeCode, 'TOKEN_MISSING');
+      } finally {
+        if (prevVc !== undefined) process.env.VERCEL_TOKEN = prevVc;
+      }
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

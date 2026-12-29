@@ -145,7 +145,7 @@ export interface ProjectGithubResource {
   verifiedStack?: string[];
   lastSyncedAt?: string | null;
   lastError?: string | null;
-  source: 'manual' | 'github_api' | 'owner_confirmed';
+  source: 'manual' | 'github_api' | 'owner_confirmed' | 'vercel_reverse_lookup';
 }
 
 export interface ProjectVercelResource {
@@ -273,6 +273,7 @@ export interface CanonicalProjectEntry {
   candidateRepo: string | null;
   domainHint?: string | null;
   consolidatedInto?: string | null;
+  sharedPlatformWith?: string | null;
   note: string;
 }
 
@@ -332,7 +333,7 @@ export interface MappingChangeLogEntry {
   projectId: string;
   projectCode: string;
   projectName: string;
-  action: 'batch_apply' | 'discover_apply' | 'manual_link' | 'rollback';
+  action: 'batch_apply' | 'discover_apply' | 'manual_link' | 'bulk_confirm_candidate' | 'vercel_reverse_lookup' | 'rollback';
   actor: string;
   reason: string;
   before: MappingResourceSnapshot;
@@ -356,6 +357,8 @@ export interface ProjectResourceConfig {
   verificationMatrix?: ProjectVerificationMatrix;
   registryClass?: ProjectRegistryClass;
   platformPreference?: PlatformPreference;
+  sharedPlatformWith?: string | null;
+  sharedPlatformConfirmed?: boolean;
   suggestedLifecycle?: LifecycleStatus | null;
   updatedAt: string;
   updatedBy: string;
@@ -1841,6 +1844,12 @@ export interface BatchResolutionItem {
   paymentStatus?: PaymentProviderDetection['status'];
   verificationMatrix?: ProjectVerificationMatrix;
   incompleteReason?: string | null;
+  // V3.5.2 Active Projects First & One-Click Setup Final
+  sharedPlatformWith?: string | null;
+  sharedPlatformConfirmed?: boolean;
+  vercelReverseLookupHint?: string | null;
+  independentGithubAllowed?: boolean;
+  forceFreshCiSupported?: boolean;
 }
 
 export interface ServiceAccessCheckItem {

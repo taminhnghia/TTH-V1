@@ -51,11 +51,14 @@ import {
   fetchProjectConfigDiff,
   fetchProjectGoLiveReadiness,
   fetchProjectResources,
+  investigateProjectVercel404,
   resumeAutomationJob,
+  reverseLookupVercelProject,
   runOneClickSetup,
   saveProjectResources,
   syncProjectResources,
   unlinkProjectResource,
+  updateProjectSharedPlatform,
   verifyProjectResources,
   type ProjectSystemAdapterSummary,
 } from '../api.ts';
@@ -521,22 +524,72 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
     }
   };
 
-  const handleVerifyResources = async (targets?: Array<'github' | 'vercel' | 'supabase' | 'gemini'>) => {
+  const handleVerifyResources = async (
+    targets?: Array<'github' | 'vercel' | 'supabase' | 'gemini'>,
+    options?: { forceFreshCi?: boolean }
+  ) => {
     setVerifying(true);
     setVerifyMsg(null);
     try {
-      const res = await verifyProjectResources(project.id, targets);
+      const res = await verifyProjectResources(project.id, targets, options);
       setSysStatus(res.systemStatus);
       const summary = Object.entries(res.results)
         .map(([k, v]) => `${k.toUpperCase()}: ${v.ok ? 'OK' : v.status} — ${v.message}`)
         .join(' | ');
-      setVerifyMsg(summary || 'Không có tài nguyên nào để xác minh.');
+      const diagExtra = res.vercel404Investigation
+        ? ` | [404: ${res.vercel404Investigation.causeCode}] ${res.vercel404Investigation.remediation}`
+        : '';
+      setVerifyMsg((summary || 'Không có tài nguyên nào để xác minh.') + diagExtra);
       await onRefresh();
-      onNotify(summary || 'Đã hoàn tất kiểm tra.', Object.values(res.results).every((r) => r.ok) ? 'info' : 'error');
+      onNotify(
+        (summary || 'Đã hoàn tất kiểm tra.') + diagExtra,
+        Object.values(res.results).every((r) => r.ok) ? 'info' : 'error'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Xác minh thất bại';
       setVerifyMsg(msg);
       onNotify(msg, 'error');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleInvestigate404 = async () => {
+    setVerifying(true);
+    try {
+      const res = await investigateProjectVercel404(project.id);
+      const msg = `[${res.causeCode}] ${res.diagnosis} ${res.remediation}`;
+      setVerifyMsg(msg);
+      onNotify(msg, res.matchedElsewhere ? 'info' : 'error');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Điều tra Vercel 404 thất bại', 'error');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleReverseLookupVercel = async () => {
+    setVerifying(true);
+    try {
+      const hint = project.code.toUpperCase() === 'TIM014' ? 'pure-global-360' : undefined;
+      const res = await reverseLookupVercelProject(project.id, { vercelProjectNameOrId: hint, apply: false });
+      setVerifyMsg(res.evidence);
+      onNotify(res.evidence, res.found ? 'info' : 'error');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Truy ngược Vercel thất bại', 'error');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleConfirmSharedPlatform = async (partnerCode: string) => {
+    setVerifying(true);
+    try {
+      await updateProjectSharedPlatform(project.id, { sharedPlatformWith: partnerCode, confirmed: true });
+      await onRefresh();
+      onNotify(`Đã xác nhận dùng chung nền tảng với ${partnerCode}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Cập nhật nền tảng dùng chung thất bại', 'error');
     } finally {
       setVerifying(false);
     }
@@ -900,6 +953,44 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => handleVerifyResources(['github'], { forceFreshCi: true })}
+            disabled={!canMutate || verifying}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 disabled:opacity-50 cursor-pointer"
+          >
+            {tr(lang, 'Kiểm tra CI mới', 'Fresh CI')}
+          </button>
+          <button
+            type="button"
+            onClick={handleReverseLookupVercel}
+            disabled={!canMutate || verifying}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-900 text-xs font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-50 disabled:opacity-50 cursor-pointer"
+          >
+            {tr(lang, 'Truy ngược repo từ Vercel', 'Reverse Lookup Vercel')}
+          </button>
+          <button
+            type="button"
+            onClick={handleInvestigate404}
+            disabled={!canMutate || verifying}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+          >
+            {tr(lang, 'Điều tra Vercel 404', 'Investigate 404')}
+          </button>
+          {(project.code.toUpperCase() === 'TIM002' || project.code.toUpperCase() === 'TIM004') && (
+            <button
+              type="button"
+              onClick={() => handleConfirmSharedPlatform(project.code.toUpperCase() === 'TIM002' ? 'TIM004' : 'TIM002')}
+              disabled={!canMutate || verifying}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-xs font-medium text-amber-800 dark:text-amber-300 disabled:opacity-50 cursor-pointer"
+            >
+              {tr(
+                lang,
+                `Xác nhận dùng chung ${project.code.toUpperCase() === 'TIM002' ? 'TIM004' : 'TIM002'}`,
+                `Confirm Shared Platform`
+              )}
+            </button>
+          )}
+          <button
+            type="button"
             data-testid="project360-diff-btn"
             onClick={handleToggleConfigDiff}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
@@ -1208,7 +1299,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                   <input
                     value={editVersion}
                     onChange={(e) => setEditVersion(e.target.value)}
-                    placeholder="3.5.1"
+                    placeholder="3.5.2"
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
                   />
                 </label>

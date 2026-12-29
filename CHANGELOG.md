@@ -1,5 +1,24 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.5.2 (2026-12-29) — One-Click Setup Final
+
+### Added & Fixed
+- **Active Projects First (`resourceEngine.ts`, `server.ts`, `src/components/SetupWizardView.tsx`)**:
+  - Sorted Batch Setup items with `active` projects first via `sortBatchItemsActiveFirst()` and exposed separate `activeSummary` statistics alongside full 44-profile totals.
+  - Marked `non_software` and unlinked `historical` profiles as `NOT_REQUIRED` with `missingRequired: []` so they do not require GitHub, Vercel, or database setup.
+- **Bulk Confirm Priority Repositories (`server.ts`, `src/api.ts`, `src/components/SetupWizardView.tsx`)**:
+  - Added `POST /api/batch/confirm-candidates` with RBAC checks, `dryRun` preview, changelog snapshots, undo/rollback support, and strict protection for the 5 verified links (`TIM001`, `TIM003`, `TIM005`, `TIM006`, `TIM009`). Confirmed links are saved as `linked_unverified` (`source: 'owner_confirmed'`), never faked as `VERIFIED`.
+  - Added 3 prominent Vietnamese Batch Setup action buttons: **Làm mới toàn bộ tài nguyên**, **Tự kết nối an toàn**, **Xác nhận hàng loạt** with inline candidate confirmation panel.
+- **Targeted Ecosystem Fixes (`discoveryEngine.ts`, `resourceEngine.ts`, `server.ts`, `src/components/ProjectModals.tsx`)**:
+  - **TIM001 (`TIM TECH HUB`)**: Synced stale profile versions (`0.1.0`, `3.4.0–3.5.1`) up to verified workspace `sourceVersion` (`3.5.2`) while keeping `deploymentVersion` and `runtimeHealth` independent.
+  - **TIM002 & TIM004**: Added `sharedPlatformWith` / `sharedPlatformConfirmed` and `POST /api/projects/:id/shared-platform` for Owner-confirmed shared-platform relation without auto-selecting legacy repos.
+  - **TIM003 (`VinaOffice`)**: Added `forceFreshCi: true` sending `Cache-Control: no-cache`, `Pragma: no-cache`, and cache-busting `_ts` query param on GitHub Actions `/actions/runs`.
+  - **TIM005 (`NEXO ONE`)**: Added `investigateVercel404ForProject()` and `POST /api/projects/:id/vercel/investigate-404` reporting structured root cause (`MISSING_TEAM_SCOPE`, `TEAM_MISMATCH`, `FOUND_IN_OTHER_SCOPE`, `WRONG_IDENTIFIER`, `TOKEN_MISSING`, `TOKEN_INVALID`) without leaking secrets.
+  - **TIM014 (`PureOils`)**: Added `reverseLookupRepoFromVercelProject()` and `POST /api/projects/:id/reverse-lookup-vercel` defaulting to `pure-global-360`.
+  - **TIM026 (`iMix`)**: Registered unverified candidate `taminhnghia/iMix-`; stays `no_source` until live GitHub API proof promotes it via `maybeReclassifyFromLiveEvidence()`.
+  - **Independent GitHub Verification**: GitHub verification runs independently without blocking on missing Vercel or unconfigured database.
+- **Mutex Safety**: Added `/batch/confirm-candidates`, `/reverse-lookup-vercel`, `/vercel/investigate-404`, and `/shared-platform` to `isExternalNonStoreMutation()` in `server.ts`.
+
 ## V3.5.1 (2026-12-29) — Smart Auto Mapping & Bulk Resolution
 
 ### Added & Fixed

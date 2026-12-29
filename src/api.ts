@@ -451,17 +451,28 @@ export function unlinkProjectResource(
 
 export function verifyProjectResources(
   projectId: string,
-  targets?: Array<'github' | 'vercel' | 'supabase' | 'gemini'>
+  targets?: Array<'github' | 'vercel' | 'supabase' | 'gemini'>,
+  options?: { forceFreshCi?: boolean }
 ): Promise<{
   projectId: string;
   resources: ProjectResourceConfig;
-  results: Record<string, { ok: boolean; status: string; message: string }>;
+  results: Record<string, { ok: boolean; status: string; message: string; freshCi?: boolean }>;
+  forceFreshCi?: boolean;
+  vercel404Investigation?: {
+    projectCode: string;
+    causeCode: string;
+    scopesChecked: number;
+    projectsDiscovered: number;
+    matchedElsewhere: import('./types.ts').UniversalVercelProjectEntry | null;
+    diagnosis: string;
+    remediation: string;
+  } | null;
   persisted: boolean;
   systemStatus: ProjectSystemAdapterSummary;
 }> {
   return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/resources/verify`, {
     method: 'POST',
-    body: JSON.stringify({ targets }),
+    body: JSON.stringify({ targets, forceFreshCi: options?.forceFreshCi === true }),
   });
 }
 
@@ -621,11 +632,24 @@ export function discoverProjectFromRepo(
 export function analyzeBatchSetup(payload: {
   projectIds?: string[];
   repoOverrides?: Record<string, string>;
-  includeLiveVercel?: boolean;
+  includeLiveInventory?: boolean;
 }): Promise<{
+  schemaVersion?: string;
   dryRun: boolean;
   total: number;
   counts: Record<string, number>;
+  activeSummary?: {
+    activeTotal: number;
+    activeVerified: number;
+    activeReady: number;
+    activeNeedsOwner: number;
+    activeUnknown: number;
+    nonSoftwareCount: number;
+    historicalCount: number;
+    consolidatedCount: number;
+    noSourceCount: number;
+    notRequiredCount: number;
+  };
   items: import('./types.ts').BatchResolutionItem[];
   vercelInventoryCount?: number;
   vercelDiagnosisCode?: string | null;
@@ -696,3 +720,89 @@ export function rollbackMappingChange(logId: string): Promise<{
   });
 }
 
+// --- V3.5.2 Helpers ---
+export function confirmBatchCandidates(payload: {
+  confirmations: Array<{ projectId: string; repoFullName: string }>;
+  dryRun?: boolean;
+}): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted?: boolean;
+  planned: Array<{
+    projectId: string;
+    projectCode: string;
+    repoFullName: string;
+    action: 'will_link' | 'skip_verified' | 'skip_invalid' | 'skip_not_found' | 'skip_same';
+    reason: string;
+  }>;
+  willLinkCount: number;
+  appliedCount: number;
+  skippedCount: number;
+  changelogEntries: import('./types.ts').MappingChangeLogEntry[];
+}> {
+  return apiRequest('/api/batch/confirm-candidates', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function reverseLookupVercelProject(
+  projectId: string,
+  payload?: { vercelProjectNameOrId?: string; apply?: boolean }
+): Promise<{
+  ok: boolean;
+  projectId: string;
+  projectCode: string;
+  query: string;
+  found: boolean;
+  applied: boolean;
+  vercelProject: import('./types.ts').UniversalVercelProjectEntry | null;
+  repoFullName: string | null;
+  githubRepoId: number | null;
+  source: 'vercel_git_link' | 'prod_deploy_source' | 'inventory_none' | 'api_error';
+  evidence: string;
+  changelogEntry: import('./types.ts').MappingChangeLogEntry | null;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/reverse-lookup-vercel`, {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export function investigateProjectVercel404(projectId: string): Promise<{
+  ok: boolean;
+  projectId: string;
+  projectCode: string;
+  queriedProjectId: string | null;
+  queriedProjectName: string | null;
+  projectTeamId: string | null;
+  projectTeamSlug: string | null;
+  configuredTeamId: string | null;
+  configuredTeamSlug: string | null;
+  causeCode: string;
+  scopesChecked: number;
+  projectsDiscovered: number;
+  matchedElsewhere: import('./types.ts').UniversalVercelProjectEntry | null;
+  diagnosis: string;
+  remediation: string;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/vercel/investigate-404`, {
+    method: 'POST',
+  });
+}
+
+export function updateProjectSharedPlatform(
+  projectId: string,
+  payload: { sharedPlatformWith: string | null; confirmed?: boolean }
+): Promise<{
+  ok: boolean;
+  persisted: boolean;
+  project: Project;
+  sharedPlatformWith: string | null;
+  sharedPlatformConfirmed: boolean;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/shared-platform`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

@@ -956,6 +956,239 @@ export function diagnoseVercelHttp404(params: {
   };
 }
 
+// --- V3.5.2: Reverse Lookup GitHub Repo from Vercel Project (e.g. TIM014 pure-global-360) & Deep 404 Investigation ---
+
+export async function reverseLookupRepoFromVercelProject(params: {
+  vercelProjectNameOrId: string;
+  vercelInventory?: UniversalVercelProjectEntry[];
+  vercelToken?: string;
+  teamId?: string | null;
+  teamSlug?: string | null;
+  fetcher?: FetchLike;
+}): Promise<{
+  found: boolean;
+  vercelProject: UniversalVercelProjectEntry | null;
+  repoFullName: string | null;
+  githubRepoId: number | null;
+  source: 'vercel_git_link' | 'prod_deploy_source' | 'inventory_none' | 'api_error';
+  evidence: string;
+}> {
+  const query = String(params.vercelProjectNameOrId || '').trim().toLowerCase();
+  if (!query) {
+    return {
+      found: false,
+      vercelProject: null,
+      repoFullName: null,
+      githubRepoId: null,
+      source: 'inventory_none',
+      evidence: 'Chưa cung cấp tên hoặc Project ID Vercel để truy ngược.',
+    };
+  }
+  const inv = params.vercelInventory || [];
+  let entry = inv.find((p) => p.id.toLowerCase() === query || p.name.toLowerCase() === query) || null;
+  if (!entry) {
+    const partial = inv.filter((p) => p.name.toLowerCase().includes(query) || p.domains.some((d) => d.toLowerCase().includes(query)));
+    if (partial.length === 1) entry = partial[0];
+  }
+
+  // Fallback to direct Vercel API query by ID/name with explicit team scope when token available
+  if (!entry && params.vercelToken?.trim()) {
+    const fetcher = params.fetcher || fetch;
+    const url = new URL(`https://api.vercel.com/v9/projects/${encodeURIComponent(params.vercelProjectNameOrId.trim())}`);
+    if (params.teamId?.trim()) url.searchParams.set('teamId', params.teamId.trim());
+    else if (params.teamSlug?.trim()) url.searchParams.set('slug', params.teamSlug.trim());
+    try {
+      const res = await fetcher(url, {
+        headers: { Authorization: `Bearer ${params.vercelToken.trim()}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (res.ok) {
+        const raw = (await res.json()) as Record<string, unknown>;
+        entry = normalizeVercelProjectItem(raw, params.teamId?.trim() || null, params.teamSlug?.trim() || null);
+      } else {
+        return {
+          found: false,
+          vercelProject: null,
+          repoFullName: null,
+          githubRepoId: null,
+          source: 'api_error',
+          evidence: `Vercel trả HTTP ${res.status} khi truy ngược "${params.vercelProjectNameOrId}".`,
+        };
+      }
+    } catch (err) {
+      return {
+        found: false,
+        vercelProject: null,
+        repoFullName: null,
+        githubRepoId: null,
+        source: 'api_error',
+        evidence: redactSecrets(err instanceof Error ? err.message : String(err)),
+      };
+    }
+  }
+
+  if (!entry) {
+    return {
+      found: false,
+      vercelProject: null,
+      repoFullName: null,
+      githubRepoId: null,
+      source: 'inventory_none',
+      evidence: `Không tìm thấy Vercel project "${params.vercelProjectNameOrId}" trong phạm vi được cấp quyền.`,
+    };
+  }
+  if (entry.repoFullName) {
+    return {
+      found: true,
+      vercelProject: entry,
+      repoFullName: entry.repoFullName,
+      githubRepoId: entry.githubRepoId ?? null,
+      source: 'vercel_git_link',
+      evidence: `Truy ngược từ Vercel Git Link của ${entry.name}${entry.githubRepoId ? ` (GitHub ID #${entry.githubRepoId})` : ''}: ${entry.repoFullName}.`,
+    };
+  }
+  if (entry.sourceRepoFullName) {
+    return {
+      found: true,
+      vercelProject: entry,
+      repoFullName: entry.sourceRepoFullName,
+      githubRepoId: entry.githubRepoId ?? null,
+      source: 'prod_deploy_source',
+      evidence: `Truy ngược từ Production deployment metadata của ${entry.name}: ${entry.sourceRepoFullName}.`,
+    };
+  }
+  return {
+    found: true,
+    vercelProject: entry,
+    repoFullName: null,
+    githubRepoId: null,
+    source: 'inventory_none',
+    evidence: `Đã tìm thấy Vercel project "${entry.name}" (${entry.id}) nhưng không có Git Link hoặc commit repo metadata.`,
+  };
+}
+
+export async function investigateVercel404ForProject(params: {
+  project: Project;
+  vercelToken?: string;
+  env?: NodeJS.ProcessEnv;
+  fetcher?: FetchLike;
+}): Promise<{
+  projectCode: string;
+  queriedProjectId: string | null;
+  queriedProjectName: string | null;
+  projectTeamId: string | null;
+  projectTeamSlug: string | null;
+  configuredTeamId: string | null;
+  configuredTeamSlug: string | null;
+  causeCode: 'MISSING_TEAM_SCOPE' | 'TEAM_MISMATCH' | 'WRONG_IDENTIFIER' | 'FOUND_IN_OTHER_SCOPE' | 'TOKEN_MISSING' | 'TOKEN_INVALID' | 'UNKNOWN_404';
+  scopesChecked: number;
+  projectsDiscovered: number;
+  matchedElsewhere: UniversalVercelProjectEntry | null;
+  diagnosis: string;
+  remediation: string;
+}> {
+  const env = params.env ?? process.env;
+  const resCfg = params.project.resources;
+  const queriedProjectId = resCfg?.vercel.vercelProjectId || null;
+  const queriedProjectName = resCfg?.vercel.projectName || null;
+  const projectTeamId = resCfg?.vercel.teamId || null;
+  const projectTeamSlug = resCfg?.vercel.teamSlug || null;
+  const configuredTeamId = env.VERCEL_TEAM_ID?.trim() || null;
+  const configuredTeamSlug = env.VERCEL_TEAM_SLUG?.trim() || null;
+  const token = (params.vercelToken ?? env.VERCEL_TOKEN ?? '').trim();
+
+  if (!token) {
+    return {
+      projectCode: params.project.code,
+      queriedProjectId,
+      queriedProjectName,
+      projectTeamId,
+      projectTeamSlug,
+      configuredTeamId,
+      configuredTeamSlug,
+      causeCode: 'TOKEN_MISSING',
+      scopesChecked: 0,
+      projectsDiscovered: 0,
+      matchedElsewhere: null,
+      diagnosis: 'Chưa cấu hình VERCEL_TOKEN phía server nên không thể điều tra trực tiếp HTTP 404.',
+      remediation: 'Cấu hình VERCEL_TOKEN có quyền đọc User/Teams/Projects rồi chạy lại điều tra.',
+    };
+  }
+
+  const universal = await discoverVercelAllTeamsAndProjects(token, { env, fetcher: params.fetcher });
+  if (universal.diagnosisCode === 'TOKEN_INVALID') {
+    return {
+      projectCode: params.project.code,
+      queriedProjectId,
+      queriedProjectName,
+      projectTeamId,
+      projectTeamSlug,
+      configuredTeamId,
+      configuredTeamSlug,
+      causeCode: 'TOKEN_INVALID',
+      scopesChecked: universal.teamsChecked.length,
+      projectsDiscovered: 0,
+      matchedElsewhere: null,
+      diagnosis: universal.diagnosis,
+      remediation: universal.checkpointReason || 'Gia hạn hoặc cấp lại VERCEL_TOKEN hợp lệ.',
+    };
+  }
+
+  const match = matchVercelProjectForRepo({
+    inventory: universal.projects,
+    githubRepoId: resCfg?.github.githubRepoId,
+    repoFullName: resCfg?.github.repoFullName || params.project.repository,
+    commitSha: resCfg?.github.latestCommitSha,
+    branch: resCfg?.github.branch,
+    domain: resCfg?.vercel.domain || params.project.domain,
+    projectNameHint: queriedProjectName || params.project.name,
+  });
+
+  if (match.project) {
+    return {
+      projectCode: params.project.code,
+      queriedProjectId,
+      queriedProjectName,
+      projectTeamId,
+      projectTeamSlug,
+      configuredTeamId,
+      configuredTeamSlug,
+      causeCode: 'FOUND_IN_OTHER_SCOPE',
+      scopesChecked: universal.teamsChecked.length,
+      projectsDiscovered: universal.projects.length,
+      matchedElsewhere: match.project,
+      diagnosis: `Đã tìm thấy "${match.project.name}" (${match.project.id}) tại phạm vi ${match.project.teamId || match.project.teamSlug || 'personal'} bằng quy tắc ${match.matchRule}.`,
+      remediation: 'Cập nhật lại Project ID và Team ID trên hồ sơ dự án để tránh lỗi HTTP 404.',
+    };
+  }
+
+  const diag = diagnoseVercelHttp404({
+    projectName: queriedProjectName,
+    projectId: queriedProjectId,
+    teamId: projectTeamId,
+    teamSlug: projectTeamSlug,
+    configuredTeamId,
+    configuredTeamSlug,
+  });
+
+  return {
+    projectCode: params.project.code,
+    queriedProjectId,
+    queriedProjectName,
+    projectTeamId,
+    projectTeamSlug,
+    configuredTeamId,
+    configuredTeamSlug,
+    causeCode: diag.code,
+    scopesChecked: universal.teamsChecked.length,
+    projectsDiscovered: universal.projects.length,
+    matchedElsewhere: null,
+    diagnosis: `${diag.message} (Đã quét ${universal.teamsChecked.length} phạm vi, ${universal.projects.length} project.)`,
+    remediation: diag.remediation,
+  };
+}
+
 // --- TH77: Repository-First Auto Discovery ---
 
 export function extractEnvKeyNamesFromExample(rawContent: string): string[] {
@@ -975,6 +1208,7 @@ export async function discoverProjectFromRepository(params: {
   branch?: string;
   githubToken?: string;
   vercelInventory?: UniversalVercelProjectEntry[];
+  forceFreshCi?: boolean;
   fetcher?: FetchLike;
 }): Promise<RepositoryDiscoveryReport> {
   const { project } = params;
@@ -1007,7 +1241,8 @@ export async function discoverProjectFromRepository(params: {
   // Live GitHub discovery (reads metadata, repoId, default_branch, CI status, package.json, config filenames, .env.example names only!)
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.5.1',
+    'User-Agent': 'TIM-TECH-HUB/3.5.2',
+    ...(params.forceFreshCi ? { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } : {}),
     ...(params.githubToken?.trim() ? { Authorization: `Bearer ${params.githubToken.trim()}` } : {}),
   };
 
@@ -1051,10 +1286,11 @@ export async function discoverProjectFromRepository(params: {
           if (typeof cJson.sha === 'string') latestCommitSha = cJson.sha;
         }
 
-        // CI status via GitHub Actions runs (metadata only, fail-soft)
+        // CI status via GitHub Actions runs (metadata only, fail-soft; supports cache-bypass for TIM003 fresh check)
         try {
+          const ciBust = params.forceFreshCi ? `&_ts=${Date.now()}` : '';
           const ciRes = await fetcher(
-            `https://api.github.com/repos/${repoFullName}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=1`,
+            `https://api.github.com/repos/${repoFullName}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=1${ciBust}`,
             { headers: ghHeaders, redirect: 'error', signal: AbortSignal.timeout(5_000) }
           );
           if (ciRes.ok) {
