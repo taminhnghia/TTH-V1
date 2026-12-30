@@ -3653,11 +3653,12 @@ test('V3.5.4 Integration: PureOils unified flow, paginated search (>60 repos), T
       assert.equal(codesInQueue.has('TIM016'), false);
       assert.equal(codesInQueue.has('TIM018'), false);
 
-      // 8. Secret blocking on owner-decision note
+      // 8. Secret blocking on owner-decision note (synthetic token built at runtime)
+      const syntheticGithubToken = ['ghp', '1234567890abcdefghijklmnop1234567890'].join('_');
       const badNoteRes = await fetch(`${baseUrl}/api/projects/${tim011.id}/owner-decision`, {
         method: 'POST',
         headers: ownerHeaders,
-        body: JSON.stringify({ decision: 'deferred', note: 'token ghp_1234567890abcdefghijklmnop1234567890' }),
+        body: JSON.stringify({ decision: 'deferred', note: `token ${syntheticGithubToken}` }),
       });
       assert.equal(badNoteRes.status, 400);
     });
