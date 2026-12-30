@@ -1014,3 +1014,130 @@ export function confirmVercelProject(
     body: JSON.stringify(payload),
   });
 }
+
+// --- V3.6.0 Autonomous Project Operations Helpers ---
+export function fetchOpsOverview(): Promise<import('./types.ts').OpsDashboardResponse> {
+  return apiRequest('/api/ops/overview');
+}
+
+export function fetchOwnerFinalization(): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  total: number;
+  pendingCount: number;
+  proPreservationCount: number;
+  deferredCandidateCount: number;
+  records: import('./types.ts').OwnerFinalizationRecord[];
+  generatedAt: string;
+}> {
+  return apiRequest('/api/ops/owner-finalization');
+}
+
+export function confirmOwnerFinalization(payload: {
+  dryRun?: boolean;
+  decisions: Array<{
+    projectCode: string;
+    action: import('./types.ts').OwnerFinalizationAction;
+    note?: string;
+    confirmPermanentNoSource?: boolean;
+  }>;
+}): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted: boolean;
+  schemaVersion: string;
+  plannedCount?: number;
+  appliedCount?: number;
+  resolvedCheckpoints?: number;
+  auditEntriesTotal?: number;
+  message?: string;
+  records?: import('./types.ts').OwnerFinalizationRecord[];
+}> {
+  return apiRequest('/api/ops/owner-finalization/confirm', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runOpsHealthCheck(payload?: {
+  projectIds?: string[];
+  probeLive?: boolean;
+  dryRun?: boolean;
+  force?: boolean;
+}): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  schemaVersion: string;
+  checkedCount: number;
+  healthyCount: number;
+  degradedCount: number;
+  newIncidentsCount: number;
+  durationMs: number;
+  findings: Array<{ projectCode: string; status: string; issue?: string }>;
+  config: import('./types.ts').HealthMonitorConfig;
+}> {
+  return apiRequest('/api/ops/health-check', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export function updateOpsHealthMonitorConfig(payload: {
+  pollingIntervalMinutes?: number;
+  paused?: boolean;
+  enabled?: boolean;
+}): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  config: import('./types.ts').HealthMonitorConfig;
+}> {
+  return apiRequest('/api/ops/health-monitor/config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function transitionOpsIncident(
+  incidentId: string,
+  payload: {
+    approve?: boolean;
+    nextStage?: import('./types.ts').OpsIncidentWorkflowStage;
+    resolve?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  incident: import('./types.ts').OpsIncident;
+}> {
+  return apiRequest(`/api/ops/incidents/${encodeURIComponent(incidentId)}/transition`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function dispatchOpsAgentTask(
+  agentId: string,
+  payload: { projectId?: string; taskTitle?: string }
+): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  task: import('./types.ts').AgentRoleTaskEntry;
+}> {
+  return apiRequest(`/api/ops/agents/${encodeURIComponent(agentId)}/run-task`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchProjectSetupChecklist(projectId: string): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  checklist: import('./types.ts').ProjectSetupChecklist;
+}> {
+  return apiRequest(`/api/ops/setup-checklist/${encodeURIComponent(projectId)}`);
+}
+
+export function fetchOperationalExport(): Promise<Record<string, unknown>> {
+  return apiRequest('/api/ops/export');
+}
+

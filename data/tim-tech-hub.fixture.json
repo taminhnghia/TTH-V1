@@ -11334,7 +11334,7 @@
   "meta": {
     "initializedAt": "2026-12-25T04:30:00.000Z",
     "mode": "experience_demo",
-    "schemaVersion": "3.5.4",
+    "schemaVersion": "3.6.0",
     "fixture": true
   }
 }

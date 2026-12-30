@@ -1,5 +1,30 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.6.0 (2026-12-30) — Autonomous Project Operations (Customer Zero)
+
+### Added & Upgraded
+- **Autonomous Operations Center (`src/components/OperationsCenterView.tsx`, `src/navigation.ts`, `src/App.tsx`)**:
+  - Added **Trung tâm Vận hành** (`ops_center`) inside the existing **Vận hành** group (preserving exactly **8** Level-1 navigation groups) as default landing view.
+  - Responsive Vietnamese-first desktop table + mobile card interface across 6 tabs: Overview, Owner 9 Finalization, Health & Incidents, 18 Logical Roles, `TIM001` Pilot & Setup Checklist, and Sync Governance.
+  - Strictly distinguishes **Xác minh liên kết** (`linkVerified`) from **Nghiệm thu vận hành đầy đủ** (`X/7 chiều`).
+- **Owner Checkpoint Finalization for Remaining 9 Records (`operationsEngine.ts`, `server.ts`)**:
+  - Added `GET /api/ops/owner-finalization` and `POST /api/ops/owner-finalization/confirm` with strict `dryRun`, RBAC (`403` for viewer), and secret blocking (`400`).
+  - `TIM016` (`NESTRA Pro`) and `TIM018` (`NTRIP Pro`) recommend **independent preservation** (never auto-merged with `TIM015`/`TIM017`; separate repo/deployment/DB identities preserved).
+  - `TIM007`, `TIM013`, `TIM027`, `TIM033`, `TIM034`, `TIM036`, `TIM037` recommend **deferred connection** (blocked from permanent `no_source` without explicit `confirmPermanentNoSource: true`; deferred projects stay visible without blocking active projects).
+- **18 Logical AI Agent Roles, Approval Policy & Incident Workflow (`operationsEngine.ts`, `server.ts`)**:
+  - Defined all 18 roles (`01 PD` … `18 INC`) honestly marked `executionMode: 'logical_role'` with scoped permissions and task logging (`POST /api/ops/agents/:id/run-task`).
+  - Added 10 explicit approval policy rules separating `auto_permitted` low-risk reads/dry-runs from `owner_approval_required` mutations.
+  - Added incident deduplication (`dedupeAndUpsertIncident`) and `DETECT → DIAGNOSE → PROPOSE → REVIEW → EXECUTE → VERIFY → REPORT` workflow with server-side Owner approval gate before `EXECUTE`.
+- **Intelligent Health Monitoring & Deep Readiness (`server.ts`, `operationsEngine.ts`)**:
+  - Added `GET/PUT /api/ops/health-monitor/config` and `POST /api/ops/health-check` with honest `manual_or_external_cron` serverless trigger note, duplicate-run `409` lock, pause guard (`409`), and bounded concurrency (`3`).
+  - Enriched `GET /api/health/ready` with `deepReadiness` (`dbLatencyMs`, `auditLogCount`, `totalProjectsCount`, canonical `activeProjectsCount`, `jobsCount`, `incidentsOpenCount`, `commercialEnabled: false`).
+- **One-Time Setup Checklist, Sync Governance & Operational Export**:
+  - Added `GET /api/ops/setup-checklist/:projectId` (6 providers; never forces Firebase↔Supabase migration; hides secret values).
+  - Added `GET /api/ops/sync-governance`, `GET /api/ops/tim001-pilot` (including read-only `TIM005` 404 guidance), and `GET /api/ops/export` (`schemaVersion: "3.6.0"`, consistent `exportedAt`, preserves `TIM002 → TIM004` inheritance).
+- **Version Bump & Docs**:
+  - Bumped version to `3.6.0` across `package.json`, `package-lock.json`, `server.ts`, `ecosystemEngine.ts`, `discoveryEngine.ts`, `src/seedData.ts`, `data/tim-tech-hub.fixture.json`, UI components, and tests.
+  - Added `ARCHITECTURE_V36.md` and updated `TEST_REPORT.md` (**16/16** smoke + **36/36** reliability tests passing).
+
 ## V3.5.4 (2026-12-29) — Smart Resolution & Owner Checkpoint Final
 
 ### Added & Fixed

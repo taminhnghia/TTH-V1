@@ -1418,6 +1418,10 @@ export interface HubStore {
   connectEvents?: ConnectEventRecord[];
   // V3.5.1 Mapping Change Log & Undo/Rollback
   mappingChangeLog?: MappingChangeLogEntry[];
+  // V3.6.0 Autonomous Project Operations optional collections
+  healthMonitorConfig?: HealthMonitorConfig;
+  opsIncidents?: OpsIncident[];
+  agentTaskLogs?: AgentRoleTaskEntry[];
 }
 
 export interface PersistedAdapterVerification {
@@ -1527,6 +1531,7 @@ export type ModuleId =
   | 'ai_ops'
   | 'approvals'
   | 'costs'
+  | 'ops_center'
   | 'socivi'
   | 'testing'
   | 'readiness'
@@ -2037,5 +2042,263 @@ export interface GlobalInventoryReport {
     externalServices: Array<{ id: string; name: string; state: string; category: string }>;
   };
 }
+
+// --- V3.6.0 Autonomous Project Operations Types ---
+
+export type EvidenceFreshness = 'fresh' | 'aging' | 'stale' | 'missing';
+
+export type OpsIncidentWorkflowStage =
+  | 'DETECT'
+  | 'DIAGNOSE'
+  | 'PROPOSE'
+  | 'REVIEW'
+  | 'EXECUTE'
+  | 'VERIFY'
+  | 'REPORT';
+
+export type OpsIncidentSeverity = 'critical' | 'high' | 'medium' | 'low';
+
+export interface OpsIncident {
+  id: string;
+  fingerprint: string;
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  dimension: 'repository' | 'deployment' | 'runtime' | 'database' | 'authentication' | 'ci' | 'commercialReadiness' | 'sync';
+  severity: OpsIncidentSeverity;
+  stage: OpsIncidentWorkflowStage;
+  status: 'open' | 'paused' | 'resolved' | 'dismissed';
+  title: string;
+  evidence: string;
+  diagnosis: string;
+  repairProposal: string;
+  aisPrompt: string;
+  ownerApproved: boolean;
+  ownerApprovedBy: string | null;
+  ownerApprovedAt: string | null;
+  draftPrCapable: boolean;
+  executionHonestyNote: string;
+  occurrences: number;
+  firstDetectedAt: string;
+  lastDetectedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface HealthMonitorConfig {
+  enabled: boolean;
+  paused: boolean;
+  pollingIntervalMinutes: number;
+  triggerMode: 'manual_or_external_cron';
+  serverlessNote: string;
+  lastRunAt: string | null;
+  lastRunStatus: 'ok' | 'partial' | 'failed' | 'never';
+  lastRunDurationMs: number | null;
+  lastRunCheckedCount: number;
+  consecutiveFailures: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface OpsAgentRoleDef {
+  id: string;
+  index: number;
+  code: string;
+  nameVi: string;
+  nameEn: string;
+  executionMode: 'logical_role' | 'gemini_assisted';
+  executionStatusNote: string;
+  permissionScope: string;
+  allowedActions: string[];
+  approvalRequiredFor: string[];
+  descriptionVi: string;
+  evidenceOutputs: string[];
+  primaryDimensions: string[];
+}
+
+export interface AgentRoleTaskEntry {
+  id: string;
+  agentId: string;
+  agentCode: string;
+  agentNameVi: string;
+  projectId: string | null;
+  projectCode: string | null;
+  taskTitle: string;
+  executionMode: 'logical_role' | 'gemini_assisted';
+  status: 'completed_proposal' | 'queued' | 'blocked_policy' | 'failed';
+  summary: string;
+  evidenceUsed: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export type OwnerFinalizationAction =
+  | 'independent_preservation'
+  | 'deferred'
+  | 'no_source'
+  | 'pending'
+  | 'keep_current';
+
+export interface OwnerFinalizationRecord {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  registryClass: ProjectRegistryClass;
+  platformPreference: PlatformPreference;
+  group: 'pro_preservation' | 'deferred_candidate';
+  recommendedAction: OwnerFinalizationAction;
+  recommendedLabelVi: string;
+  rationaleVi: string;
+  currentDecision: OwnerDecisionKind;
+  currentDecisionNote: string | null;
+  currentDecisionAt: string | null;
+  currentRepo: string;
+  vercelProjectName: string | null;
+  databaseProvider: string;
+  neverAutoMergeWith: string | null;
+  preservedIdentities: string[];
+  blocksActiveProjects: boolean;
+  requiresExplicitNoSourceConfirm: boolean;
+}
+
+export interface ProjectSetupChecklistItem {
+  provider: 'github' | 'vercel' | 'supabase' | 'firebase' | 'gemini' | 'payos';
+  label: string;
+  required: boolean;
+  status: 'verified' | 'configured' | 'detected' | 'missing' | 'not_required' | 'approval_required';
+  envKeysPresent: string[];
+  envKeysMissing: string[];
+  note: string;
+  ownerAction: string;
+}
+
+export interface ProjectSetupChecklist {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  principle: 'CODE_FIRST_SERVICES_LAST_ONE_TIME_SETUP_GO_LIVE';
+  preferredDatabase: string;
+  neverForceDbMigration: boolean;
+  items: ProjectSetupChecklistItem[];
+  envTemplateSnippet: string;
+  generatedAt: string;
+}
+
+export interface OpsProjectSnapshot {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  registryClass: ProjectRegistryClass;
+  platformPreference: PlatformPreference;
+  ownerDecision: OwnerDecisionKind;
+  sharedPlatformWith: string | null;
+  sharedPlatformConfirmed: boolean;
+  inheritedFrom: string | null;
+  repoFullName: string;
+  branch: string;
+  latestCommitSha: string | null;
+  ciStatus: string;
+  vercelProjectName: string | null;
+  productionUrl: string | null;
+  domain: string | null;
+  vercelDeploymentSha: string | null;
+  shaMismatch: boolean;
+  runtimeStatus: string;
+  databaseProvider: string;
+  databaseStatus: string;
+  authStatus: string;
+  commercialStatus: string;
+  linkVerified: boolean;
+  fullOperationalVerified: boolean;
+  applicableDimensions: number;
+  verifiedApplicableDimensions: number;
+  applicableReadinessPct: number;
+  matrix: ProjectVerificationMatrix;
+  evidenceFreshness: EvidenceFreshness;
+  lastVerifiedAt: string | null;
+  openIncidentsCount: number;
+  blockers: string[];
+  nextActions: string[];
+}
+
+export interface ApprovalPolicyRule {
+  id: string;
+  action: string;
+  labelVi: string;
+  riskLevel: 'low' | 'high' | 'critical';
+  mode: 'auto_permitted' | 'owner_approval_required';
+  noteVi: string;
+}
+
+export interface SyncGovernanceStatus {
+  canonicalSource: string;
+  canonicalBranch: string;
+  productionUrl: string;
+  hubVersion: string;
+  githubTokenConfigured: boolean;
+  vercelTokenConfigured: boolean;
+  latestKnownMainSha: string | null;
+  productionDeploymentSha: string | null;
+  shaReconciled: boolean | null;
+  openPrCheckStatus: 'live_checked' | 'requires_token';
+  rollbackReference: string;
+  syncStepsVi: string[];
+  checkedAt: string;
+}
+
+export interface Tim001PilotReport {
+  projectCode: string;
+  version: string;
+  verifiedDimensions: number;
+  totalDimensions: number;
+  applicableDimensions: number;
+  matrix: ProjectVerificationMatrix;
+  priorities: Array<{
+    id: string;
+    labelVi: string;
+    status: 'VERIFIED' | 'PARTIAL' | 'PENDING' | 'CONFIGURED' | 'UNKNOWN';
+    evidence: string;
+    nextAction: string;
+  }>;
+  commercialEnabled: boolean;
+  nexoOne404Summary: {
+    projectCode: string;
+    vercelProjectName: string;
+    verifiedMappingPreserved: boolean;
+    causeCode: string;
+    diagnosis: string;
+    remediation: string;
+  };
+  generatedAt: string;
+}
+
+export interface OpsDashboardResponse {
+  schemaVersion: string;
+  generatedAt: string;
+  portfolioSummary: {
+    totalProjects: number;
+    activeProjects: number;
+    consolidatedPro: number;
+    historical: number;
+    noSource: number;
+    nonSoftware: number;
+    verifiedLinks: number;
+    eligibleLinks: number;
+    notRequiredLinks: number;
+    ownerCheckpointsPending: number;
+    deferredProjects: number;
+    fullOperational7of7: number;
+    openIncidents: number;
+    auditEntriesPreserved: number;
+  };
+  healthMonitor: HealthMonitorConfig;
+  syncGovernance: SyncGovernanceStatus;
+  approvalPolicies: ApprovalPolicyRule[];
+  agentRoles: OpsAgentRoleDef[];
+  recentAgentTasks: AgentRoleTaskEntry[];
+  projects: OpsProjectSnapshot[];
+  incidents: OpsIncident[];
+  tim001Pilot: Tim001PilotReport;
+}
+
 
 

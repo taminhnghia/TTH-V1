@@ -107,6 +107,18 @@ import {
   reverseLookupRepoFromVercelProject,
 } from './discoveryEngine.ts';
 import {
+  OPS_AGENT_ROLES_18,
+  buildOperationalExport,
+  buildOpsDashboardResponse,
+  buildOwnerFinalizationRecords,
+  buildProjectSetupChecklist,
+  buildSyncGovernanceStatus,
+  buildTim001PilotReport,
+  canTransitionIncidentStage,
+  dedupeAndUpsertIncident,
+  getDefaultHealthMonitorConfig,
+} from './operationsEngine.ts';
+import {
   ECOSYSTEM_PRIORITY_CONTRACTS,
   ONE_CLICK_PIPELINE_STAGES,
   SOCIVI_CONTRACT,
@@ -208,7 +220,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.5.4';
+const SCHEMA_VERSION = '3.6.0';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -932,9 +944,11 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     });
   });
 
-  // Readiness probe — actively probes storage and reloads committed snapshot on recovery
+  // Readiness probe — actively probes storage, measures latency, and reports deep operational readiness
   app.get('/api/health/ready', async (req: Request, res: Response) => {
+    const probeStartedAt = Date.now();
     const probe = await storageAdapter.probeHealth(false);
+    const dbLatencyMs = Date.now() - probeStartedAt;
     if (probe.healthy) {
       const info = storageAdapter.getRuntimeInfo();
       if (!info.dbInitialized || !info.snapshotLoaded) {
@@ -962,6 +976,17 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       ok: ready,
       status: ready ? 'ready' : 'unavailable',
       ...runtime,
+      deepReadiness: {
+        dbLatencyMs,
+        auditLogCount: (store.auditLogs || []).length,
+        totalProjectsCount: store.projects.filter((p) => !p.isDeleted).length,
+        activeProjectsCount: store.projects.filter(
+          (p) => !p.isDeleted && getCanonicalRegistryEntry(p.code)?.registryClass === 'active'
+        ).length,
+        jobsCount: (store.automationJobs || []).length,
+        incidentsOpenCount: (store.opsIncidents || []).filter((i) => i.status === 'open').length,
+        commercialEnabled: false,
+      },
       timestamp: new Date().toISOString(),
     });
   });
@@ -1025,6 +1050,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     reqPath === '/inventory/vercel/discover' ||
     reqPath === '/inventory/github/lookup-by-id' ||
     reqPath === '/owner/resolution-queue' ||
+    reqPath.startsWith('/ops/') ||
     reqPath.startsWith('/jobs/') ||
     reqPath === '/smp05/deployments/probe' ||
     reqPath === '/factory/one-command' ||
@@ -2015,7 +2041,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.5.4',
+          'User-Agent': 'TIM-TECH-HUB/3.6.0',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2428,7 +2454,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.5.4',
+              'User-Agent': 'TIM-TECH-HUB/3.6.0',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -4200,6 +4226,615 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       items: queue,
       generatedAt: new Date().toISOString(),
     });
+  });
+
+  // --- V3.6.0 AUTONOMOUS PROJECT OPERATIONS APIS ---
+  let activeOpsHealthCheckRunning = false;
+
+  app.get('/api/ops/overview', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const runtime = buildRuntimeMetadata(storageAdapter);
+    res.json(
+      buildOpsDashboardResponse({
+        store,
+        version: SCHEMA_VERSION,
+        dbReady: runtime.dbReady,
+        dbHealthy: runtime.dbHealthy,
+        env: process.env,
+      })
+    );
+  });
+
+  app.get('/api/ops/owner-finalization', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const records = buildOwnerFinalizationRecords(store);
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      total: records.length,
+      pendingCount: records.filter((r) => r.currentDecision === 'pending').length,
+      proPreservationCount: records.filter((r) => r.group === 'pro_preservation').length,
+      deferredCandidateCount: records.filter((r) => r.group === 'deferred_candidate').length,
+      records,
+      generatedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/ops/owner-finalization/confirm', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chốt quyết định Owner.` });
+      return;
+    }
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const dryRun = req.body?.dryRun !== false;
+    const rawDecisions = Array.isArray(req.body?.decisions) ? req.body.decisions : [];
+    const allowedMap = new Map(buildOwnerFinalizationRecords(store).map((r) => [r.projectCode.toUpperCase(), r]));
+
+    if (rawDecisions.length === 0) {
+      res.status(400).json({ error: 'Vui lòng chọn ít nhất một hồ sơ để xác nhận.' });
+      return;
+    }
+
+    const plan: Array<{
+      projectId: string;
+      projectCode: string;
+      projectName: string;
+      action: string;
+      note: string;
+      group: string;
+    }> = [];
+
+    for (const d of rawDecisions) {
+      const code = String(d?.projectCode || '').trim().toUpperCase();
+      const rec = allowedMap.get(code);
+      if (!rec) continue;
+      const requestedAction = String(d?.action || rec.recommendedAction).trim();
+      const rawNote = String(d?.note || '').trim().slice(0, 300);
+      if (containsPlaintextSecret(rawNote)) {
+        res.status(400).json({ error: `Bị chặn: Ghi chú của ${code} chứa chuỗi giống secret.` });
+        return;
+      }
+      // Guardrail: never allow permanent no_source on deferred_candidate unless explicitly passed
+      if (requestedAction === 'no_source' && d?.confirmPermanentNoSource !== true) {
+        res.status(400).json({
+          error: `${code}: Không thể đánh dấu vĩnh viễn no-source khi chưa có xác nhận tường minh.`,
+        });
+        return;
+      }
+      // Guardrail: Pro profiles (TIM016/TIM018) preserve independent identities — never merge
+      const safeAction =
+        rec.group === 'pro_preservation' && requestedAction !== 'deferred' && requestedAction !== 'pending'
+          ? 'independent_preservation'
+          : requestedAction;
+
+      const defaultNote =
+        safeAction === 'independent_preservation'
+          ? `Owner chốt bảo toàn độc lập ${rec.projectCode} (${rec.projectName}) — giữ nguyên repo, deployment & DB riêng, không hợp nhất với ${rec.neverAutoMergeWith || 'bản consumer'}.`
+          : safeAction === 'deferred'
+          ? `Owner chốt tạm hoãn kết nối ${rec.projectCode} (${rec.projectName}) — không chặn dự án active, không đánh dấu vĩnh viễn mất mã nguồn.`
+          : safeAction === 'no_source'
+          ? `Owner xác nhận tường minh ${rec.projectCode} hiện chưa có mã nguồn.`
+          : `Owner cập nhật trạng thái ${rec.projectCode}: ${safeAction}.`;
+
+      plan.push({
+        projectId: rec.projectId,
+        projectCode: rec.projectCode,
+        projectName: rec.projectName,
+        action: safeAction,
+        note: redactSecrets(rawNote || defaultNote),
+        group: rec.group,
+      });
+    }
+
+    if (dryRun) {
+      res.json({
+        ok: true,
+        dryRun: true,
+        persisted: false,
+        schemaVersion: SCHEMA_VERSION,
+        plannedCount: plan.length,
+        plan,
+        message: `[Dry-run · chưa ghi] Sẽ cập nhật ${plan.length} quyết định Owner và bảo toàn toàn bộ tài nguyên riêng của TIM016/TIM018.`,
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const box: { applied: number; resolvedCheckpoints: number; auditBefore: number } = {
+      applied: 0,
+      resolvedCheckpoints: 0,
+      auditBefore: (store.auditLogs || []).length,
+    };
+
+    const persisted = await commitStorePatch(() => {
+      for (const item of plan) {
+        const target = store.projects.find((p) => p.id === item.projectId && !p.isDeleted);
+        if (!target) continue;
+        if (!target.resources) target.resources = createEmptyResourceConfig(actor);
+        const before = snapshotMappingResources(target);
+        const mappedDecision: import('./src/types.ts').OwnerDecisionKind =
+          item.action === 'independent_preservation' || item.action === 'deferred'
+            ? 'deferred'
+            : item.action === 'no_source'
+            ? 'no_source'
+            : item.action === 'pending'
+            ? 'pending'
+            : target.resources.ownerDecision || 'pending';
+
+        target.resources.ownerDecision = mappedDecision;
+        target.resources.ownerDecisionAt = now;
+        target.resources.ownerDecisionBy = actor;
+        target.resources.ownerDecisionNote = item.note;
+        target.resources.updatedAt = now;
+        target.resources.updatedBy = actor;
+        target.updatedAt = now;
+
+        const after = snapshotMappingResources(target);
+        recordMappingChangeLog(store, {
+          projectId: target.id,
+          projectCode: target.code,
+          projectName: target.name,
+          actor,
+          action:
+            mappedDecision === 'no_source'
+              ? 'owner_decision_no_source'
+              : mappedDecision === 'pending'
+              ? 'owner_decision_reopen'
+              : 'owner_decision_defer',
+          before,
+          after,
+          reason: item.note,
+          at: now,
+        });
+
+        if (mappedDecision === 'deferred' || mappedDecision === 'no_source') {
+          for (const chk of store.automationCheckpoints || []) {
+            if (chk.projectId === target.id && chk.status === 'waiting_owner') {
+              chk.status = 'approved';
+              chk.resolvedBy = actor;
+              chk.resolvedAt = now;
+              chk.resolutionNote = item.note;
+              box.resolvedCheckpoints += 1;
+            }
+          }
+        }
+        box.applied += 1;
+      }
+
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'ops.owner_finalization_confirmed',
+        resourceType: 'system',
+        resourceId: 'owner-finalization-9',
+        resourceName: `Chốt ${box.applied} hồ sơ checkpoint Owner`,
+        detail: `Đã chốt ${box.applied} hồ sơ (${plan.map((p) => `${p.projectCode}:${p.action}`).join(', ')}). Bảo toàn Pro riêng biệt & ${box.auditBefore} bản ghi audit cũ.`,
+        severity: 'info',
+      });
+    });
+
+    clearProjectContextCache();
+    res.json({
+      ok: true,
+      dryRun: false,
+      persisted,
+      schemaVersion: SCHEMA_VERSION,
+      appliedCount: box.applied,
+      resolvedCheckpoints: box.resolvedCheckpoints,
+      auditEntriesTotal: (store.auditLogs || []).length,
+      records: buildOwnerFinalizationRecords(store),
+    });
+  });
+
+  app.get('/api/ops/health-monitor/config', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      config: store.healthMonitorConfig || getDefaultHealthMonitorConfig(),
+    });
+  });
+
+  app.put('/api/ops/health-monitor/config', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chỉnh cấu hình giám sát.` });
+      return;
+    }
+    await syncStoreForRead();
+    const now = new Date().toISOString();
+    const rawInterval = Number(req.body?.pollingIntervalMinutes);
+    const interval = Number.isFinite(rawInterval) ? Math.min(1440, Math.max(5, Math.round(rawInterval))) : undefined;
+    const paused = typeof req.body?.paused === 'boolean' ? req.body.paused : undefined;
+    const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined;
+
+    await commitStorePatch(() => {
+      const cfg = store.healthMonitorConfig || getDefaultHealthMonitorConfig(now);
+      if (interval !== undefined) cfg.pollingIntervalMinutes = interval;
+      if (paused !== undefined) cfg.paused = paused;
+      if (enabled !== undefined) cfg.enabled = enabled;
+      cfg.updatedAt = now;
+      cfg.updatedBy = actor;
+      store.healthMonitorConfig = cfg;
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'ops.health_monitor_configured',
+        resourceType: 'system',
+        resourceId: 'health-monitor',
+        resourceName: 'Cấu hình giám sát sức khỏe',
+        detail: `enabled=${cfg.enabled}, paused=${cfg.paused}, interval=${cfg.pollingIntervalMinutes}m`,
+        severity: 'info',
+      });
+    });
+
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      config: store.healthMonitorConfig,
+    });
+  });
+
+  app.post('/api/ops/health-check', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy kiểm tra sức khỏe.` });
+      return;
+    }
+    if (activeOpsHealthCheckRunning) {
+      res.status(409).json({
+        error: 'Đang có đợt kiểm tra sức khỏe chạy. Đã chặn chạy trùng để bảo vệ rate limit.',
+        duplicatePrevented: true,
+      });
+      return;
+    }
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const dryRun = req.body?.dryRun === true;
+    const cfgCurrent = store.healthMonitorConfig || getDefaultHealthMonitorConfig();
+    if (cfgCurrent.paused && req.body?.force !== true) {
+      res.status(409).json({
+        error: 'Giám sát đang tạm dừng. Tiếp tục giám sát hoặc gửi force=true để chạy thủ công.',
+        paused: true,
+      });
+      return;
+    }
+
+    activeOpsHealthCheckRunning = true;
+    const startedMs = Date.now();
+    const nowIso = new Date().toISOString();
+    const ghTokenConfigured = Boolean((process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim());
+    try {
+      const targetIds = Array.isArray(req.body?.projectIds) && req.body.projectIds.length > 0
+        ? new Set(req.body.projectIds.map((x: unknown) => String(x)))
+        : null;
+      const targets = store.projects.filter((p) => {
+        if (p.isDeleted) return false;
+        if (targetIds) return targetIds.has(p.id) || targetIds.has(p.code);
+        const entry = getCanonicalRegistryEntry(p.code);
+        return entry?.registryClass === 'active';
+      });
+
+      const findings: Array<{ projectCode: string; status: string; issue?: string }> = [];
+      let healthyCount = 0;
+      let degradedCount = 0;
+      const createdIncidents: import('./src/types.ts').OpsIncident[] = [];
+
+      // Bounded rate-limit-aware probe across public URLs (max 3 concurrent)
+      const batchSize = 3;
+      const probeLive = req.body?.probeLive === true;
+      for (let i = 0; i < targets.length; i += batchSize) {
+        const chunk = targets.slice(i, i + batchSize);
+        await Promise.all(
+          chunk.map(async (p) => {
+            const url = p.resources?.vercel.productionUrl || p.deploymentUrl || '';
+            if (probeLive && url) {
+              const health = await checkPublicRuntimeHealth(url);
+              if (health.status === 'healthy') {
+                healthyCount += 1;
+                findings.push({ projectCode: p.code, status: 'healthy' });
+              } else {
+                degradedCount += 1;
+                findings.push({ projectCode: p.code, status: health.status, issue: health.note || `HTTP ${health.httpStatus}` });
+              }
+            } else {
+              const repo = p.resources?.github.repoFullName || p.repository || '';
+              const ci = p.resources?.github.ciStatus || 'unknown';
+              if (ci === 'failure') {
+                degradedCount += 1;
+                findings.push({ projectCode: p.code, status: 'ci_failure', issue: `CI thất bại trên ${repo || p.code}` });
+              } else if (p.resources?.vercel.lastError) {
+                degradedCount += 1;
+                findings.push({ projectCode: p.code, status: 'vercel_error', issue: p.resources.vercel.lastError });
+              } else {
+                healthyCount += 1;
+                findings.push({ projectCode: p.code, status: repo ? 'linked_ok' : 'needs_link' });
+              }
+            }
+          })
+        );
+      }
+
+      const durationMs = Date.now() - startedMs;
+      if (!dryRun) {
+        await commitStorePatch(() => {
+          const list = [...(store.opsIncidents || [])];
+          for (const f of findings) {
+            if (!f.issue) continue;
+            const proj = store.projects.find((p) => !p.isDeleted && p.code === f.projectCode);
+            if (!proj) continue;
+            const dim: import('./src/types.ts').OpsIncident['dimension'] =
+              f.status === 'ci_failure'
+                ? 'ci'
+                : f.status === 'vercel_error'
+                ? 'deployment'
+                : 'runtime';
+            const resInc = dedupeAndUpsertIncident(list, {
+              projectId: proj.id,
+              projectCode: proj.code,
+              projectName: proj.name,
+              repoFullName: proj.resources?.github.repoFullName || proj.repository || '',
+              dimension: dim,
+              severity: f.status === 'vercel_error' || f.status === 'ci_failure' ? 'high' : 'medium',
+              title: `${proj.code}: ${f.status}`,
+              evidence: f.issue,
+              githubTokenConfigured: ghTokenConfigured,
+              nowIso,
+            });
+            if (resInc.created) createdIncidents.push(resInc.incident);
+          }
+          store.opsIncidents = list.slice(0, 120);
+          const cfg = store.healthMonitorConfig || getDefaultHealthMonitorConfig(nowIso);
+          cfg.lastRunAt = nowIso;
+          cfg.lastRunDurationMs = durationMs;
+          cfg.lastRunCheckedCount = targets.length;
+          cfg.lastRunStatus = degradedCount > 0 ? 'partial' : 'ok';
+          cfg.consecutiveFailures = degradedCount > 0 ? cfg.consecutiveFailures + 1 : 0;
+          cfg.updatedAt = nowIso;
+          cfg.updatedBy = actor;
+          store.healthMonitorConfig = cfg;
+
+          appendAudit(store, {
+            actor,
+            role,
+            action: 'ops.health_check_executed',
+            resourceType: 'system',
+            resourceId: 'health-monitor',
+            resourceName: `Kiểm tra sức khỏe (${targets.length} dự án)`,
+            detail: `probeLive=${probeLive}, ok=${healthyCount}, degraded=${degradedCount}, newIncidents=${createdIncidents.length}, duration=${durationMs}ms`,
+            severity: degradedCount > 0 ? 'warning' : 'info',
+          });
+        });
+      }
+
+      res.json({
+        ok: true,
+        dryRun,
+        schemaVersion: SCHEMA_VERSION,
+        checkedCount: targets.length,
+        healthyCount,
+        degradedCount,
+        newIncidentsCount: createdIncidents.length,
+        durationMs,
+        findings,
+        config: store.healthMonitorConfig || getDefaultHealthMonitorConfig(nowIso),
+      });
+    } finally {
+      activeOpsHealthCheckRunning = false;
+    }
+  });
+
+  app.get('/api/ops/incidents', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      incidents: store.opsIncidents || [],
+    });
+  });
+
+  app.post('/api/ops/incidents/:id/transition', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chuyển trạng thái sự cố.` });
+      return;
+    }
+    await syncStoreForRead();
+    const incident = (store.opsIncidents || []).find((i) => i.id === req.params.id);
+    if (!incident) {
+      res.status(404).json({ error: 'Không tìm thấy sự cố.' });
+      return;
+    }
+    const approve = req.body?.approve === true;
+    const nextStage = req.body?.nextStage as import('./src/types.ts').OpsIncidentWorkflowStage | undefined;
+    const resolve = req.body?.resolve === true;
+    const now = new Date().toISOString();
+
+    if (nextStage && !approve) {
+      const check = canTransitionIncidentStage(incident, nextStage);
+      if (!check.ok) {
+        res.status(409).json({ error: check.error });
+        return;
+      }
+    }
+
+    await commitStorePatch(() => {
+      const target = (store.opsIncidents || []).find((i) => i.id === incident.id);
+      if (!target) return;
+      if (approve) {
+        target.ownerApproved = true;
+        target.ownerApprovedBy = actor;
+        target.ownerApprovedAt = now;
+        if (target.stage === 'PROPOSE') target.stage = 'REVIEW';
+      }
+      if (nextStage) {
+        target.stage = nextStage;
+      }
+      if (resolve) {
+        target.status = 'resolved';
+        target.stage = 'REPORT';
+        target.resolvedAt = now;
+      }
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'ops.incident_transitioned',
+        resourceType: 'system',
+        resourceId: target.id,
+        resourceName: `${target.projectCode} incident`,
+        detail: `stage=${target.stage}, approved=${target.ownerApproved}, status=${target.status}`,
+        severity: 'info',
+      });
+    });
+
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      incident: (store.opsIncidents || []).find((i) => i.id === incident.id),
+    });
+  });
+
+  app.get('/api/ops/agents', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      total: OPS_AGENT_ROLES_18.length,
+      geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      honestyNotice:
+        '18 vai trò AI là định nghĩa logic có phạm vi quyền và audit history riêng — không chạy nền độc lập khi chưa cấu hình worker/cron.',
+      roles: OPS_AGENT_ROLES_18,
+      recentTasks: (store.agentTaskLogs || []).slice(0, 40),
+    });
+  });
+
+  app.post('/api/ops/agents/:id/run-task', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền giao tác vụ cho vai trò AI.` });
+      return;
+    }
+    await syncStoreForRead();
+    const agent = OPS_AGENT_ROLES_18.find((a) => a.id === req.params.id || a.code === req.params.id);
+    if (!agent) {
+      res.status(404).json({ error: 'Không tìm thấy vai trò AI.' });
+      return;
+    }
+    const rawTitle = String(req.body?.taskTitle || '').trim().slice(0, 200);
+    if (containsPlaintextSecret(rawTitle)) {
+      res.status(400).json({ error: 'Bị chặn: Không nhập secret vào mô tả tác vụ.' });
+      return;
+    }
+    const projectRef = String(req.body?.projectId || 'TIM001').trim();
+    const project = store.projects.find(
+      (p) => !p.isDeleted && (p.id === projectRef || p.code.toUpperCase() === projectRef.toUpperCase())
+    );
+    const now = new Date().toISOString();
+    const taskTitle = redactSecrets(rawTitle || `Rà soát bằng chứng cho ${project?.code || 'hệ sinh thái'}`);
+    const entry: import('./src/types.ts').AgentRoleTaskEntry = {
+      id: makeId('atask'),
+      agentId: agent.id,
+      agentCode: agent.code,
+      agentNameVi: agent.nameVi,
+      projectId: project?.id || null,
+      projectCode: project?.code || null,
+      taskTitle,
+      executionMode: 'logical_role',
+      status: 'completed_proposal',
+      summary: `[Vai trò logic ${agent.code}] Đã tạo ghi nhận & đề xuất rà soát dựa trên dữ liệu hiện có (chưa tự động sửa mã hoặc triển khai Production).`,
+      evidenceUsed: [
+        `project=${project?.code || 'all'}`,
+        `scope=${agent.permissionScope}`,
+        `geminiConfigured=${Boolean((process.env.GEMINI_API_KEY || '').trim())}`,
+      ],
+      createdBy: actor,
+      createdAt: now,
+    };
+
+    await commitStorePatch(() => {
+      store.agentTaskLogs = [entry, ...(store.agentTaskLogs || [])].slice(0, 100);
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'ops.agent_task_logged',
+        resourceType: 'system',
+        resourceId: entry.id,
+        resourceName: `${agent.code} ${agent.nameVi}`,
+        detail: `${taskTitle} (${project?.code || 'portfolio'})`,
+        severity: 'info',
+      });
+    });
+
+    res.status(201).json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      task: entry,
+    });
+  });
+
+  app.get('/api/ops/setup-checklist/:projectId', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const key = String(req.params.projectId || '').trim();
+    const project = store.projects.find(
+      (p) => !p.isDeleted && (p.id === key || p.code.toUpperCase() === key.toUpperCase())
+    );
+    if (!project) {
+      res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      checklist: buildProjectSetupChecklist(project, process.env),
+    });
+  });
+
+  app.get('/api/ops/tim001-pilot', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const runtime = buildRuntimeMetadata(storageAdapter);
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      pilot: buildTim001PilotReport({
+        store,
+        version: SCHEMA_VERSION,
+        dbReady: runtime.dbReady,
+        dbHealthy: runtime.dbHealthy,
+        auditCount: (store.auditLogs || []).length,
+        jobsCount: (store.automationJobs || []).length,
+        nowIso: new Date().toISOString(),
+      }),
+    });
+  });
+
+  app.get('/api/ops/sync-governance', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      syncGovernance: buildSyncGovernanceStatus(store, SCHEMA_VERSION, process.env),
+    });
+  });
+
+  app.get('/api/ops/export', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const runtime = buildRuntimeMetadata(storageAdapter);
+    res.json(
+      buildOperationalExport({
+        store,
+        version: SCHEMA_VERSION,
+        dbReady: runtime.dbReady,
+        dbHealthy: runtime.dbHealthy,
+        env: process.env,
+      })
+    );
   });
 
   // --- V3.5.3: Ecosystem Priority Contracts Registry & Validator ---
@@ -11044,7 +11679,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.5.4',
+            'User-Agent': 'TIM-TECH-HUB/3.6.0',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),

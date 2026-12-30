@@ -124,6 +124,11 @@ const SociviOrchestratorView = lazy(() =>
 const PortfolioView = lazy(() =>
   import('./components/PortfolioView.tsx').then((m) => ({ default: m.PortfolioView }))
 );
+const OperationsCenterView = lazy(() =>
+  import('./components/OperationsCenterView.tsx').then((m) => ({
+    default: m.OperationsCenterView,
+  }))
+);
 
 const ModuleFallback: React.FC = () => (
   <div className="space-y-3" aria-busy="true">
@@ -146,7 +151,7 @@ function getInitialModuleFromHash(): ModuleId {
   } catch {
     // ignore
   }
-  return 'overview';
+  return 'ops_center';
 }
 
 export default function App() {
@@ -1262,6 +1267,21 @@ export default function App() {
                   lang={lang}
                   role={role}
                   onRefresh={loadStore}
+                  onNotify={notify}
+                />
+              )}
+              {module === 'ops_center' && (
+                <OperationsCenterView
+                  store={store}
+                  lang={lang}
+                  role={role}
+                  onRefresh={loadStore}
+                  onOpenProject={(projectId) => {
+                    const p = store.projects.find(
+                      (x) => x.id === projectId || x.code.toUpperCase() === projectId.toUpperCase()
+                    );
+                    if (p) openProject(p);
+                  }}
                   onNotify={notify}
                 />
               )}

@@ -93,6 +93,7 @@ export const MODULE_META: Record<
   database: { vi: 'Cơ sở dữ liệu', en: 'Database', groupVi: 'Dịch vụ', groupEn: 'Services' },
   payments: { vi: 'Thanh toán', en: 'Payments', groupVi: 'Dịch vụ', groupEn: 'Services' },
   wizard: { vi: 'Thiết lập hệ thống', en: 'System Setup', groupVi: 'Dịch vụ', groupEn: 'Services' },
+  ops_center: { vi: 'Trung tâm Vận hành', en: 'Operations Center', groupVi: 'Vận hành', groupEn: 'Operations' },
   socivi: { vi: 'Nội dung & Truyền thông', en: 'Content & Social', groupVi: 'Vận hành', groupEn: 'Operations' },
   costs: { vi: 'Chi phí & Hạn mức', en: 'Costs & Quotas', groupVi: 'Vận hành', groupEn: 'Operations' },
   audit: { vi: 'Nhật ký kiểm toán', en: 'Audit Log', groupVi: 'Vận hành', groupEn: 'Operations' },

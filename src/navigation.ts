@@ -134,8 +134,9 @@ export const NAV_GROUPS_8: NavGroupDef[] = [
     labelVi: 'Vận hành',
     labelEn: 'Operations',
     icon: Activity,
-    defaultModule: 'costs',
+    defaultModule: 'ops_center',
     items: [
+      { id: 'ops_center', icon: Activity },
       { id: 'socivi', icon: Share2 },
       { id: 'costs', icon: Wallet },
       { id: 'audit', icon: ScrollText },
