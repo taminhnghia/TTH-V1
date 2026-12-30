@@ -1,5 +1,39 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.8.2.1 (2026-12-30) — Unified Release: Arcade Dashboard, Resource Cleanup, Export Hotfix & Owner Approval
+
+### Added & Upgraded
+- **Arcade Dashboard & 10-Center Navigation (`src/components/ui/HubUiKit.tsx`, `src/navigation.ts`, `src/App.tsx`, `src/i18n.ts`, `src/components/OverviewView.tsx`)**:
+  - Created 11 shared UI components (`CenterCard`, `AccordionSidebar`, `CenterLayout`, `StatusSummary`, `DataTable`, `FilterBar`, `BulkActionBar`, `DetailDrawer`, `LoadingState`, `EmptyState`, `ErrorState`) following Navy (`#0B1E3B`) + light theme, Vietnamese-first.
+  - Reorganized all 30 existing routes into 10 functional Level-1 centers (`01`–`10`) with Accordion Sidebar, breadcrumbs (`Trang chủ / <Center> / <Module>`), Back navigation history, persisted state, and responsive 3–4 col desktop / 2 col tablet / 1 col mobile grid. Retained `NAV_GROUPS_8` alias for backward compatibility.
+  - Streamlined homepage (`overview`) into a clean Arcade Dashboard displaying One Command bar, KPI summary, critical alerts strip, pending TIM approvals strip, and 10 `CenterCard`s.
+- **Resource Cleanup Center & Hard Protections (`cleanupEngine.ts`, `server.ts`, `src/components/ResourceCleanupPanel.tsx`, `src/types.ts`, `src/api.ts`)**:
+  - Expanded classifications to 8 values by adding explicit **`PRO_PROTECTED`** for `TIM016` (NESTRA Pro) and `TIM018` (NTRIP Pro).
+  - Hard-protected `TTH-V1`, `TIM001`, `ROAR-Coffee-V3`, Vercel `roar-coffee-v3`, `roarcoffee.vn` / `*.roarcoffee.vn`, ALL Active projects, `TIM002` & `TIM004`, `TIM016`, `TIM018`, Supabase, Neon, Firebase, and resources with unverified dependencies across both frontend and backend.
+  - Added read-only **Deep Evidence Scan** (`POST /api/v38/cleanup/deep-scan`) with per-dimension tags (`VERIFIED | INFERRED | UNKNOWN | STALE | NOT_APPLICABLE`) — never converts `UNKNOWN` to `FALSE` or relies on `STALE`.
+  - Added **Dry-Run Preview Engine** (`POST /api/v38/cleanup/dry-run`, default ON) returning exact ID, planned action, evidence, risk, dependencies, expected impact, backup/rollback plan, missing conditions, and honest `actualMonthlyCostUsd: null` when provider billing API is unavailable.
+  - Added sticky **`BulkActionBar`** (visible whenever ≥1 row selected, including protected/unknown rows for read-only Deep Scan & export while restricting approval strictly to eligible rows) and **`DetailDrawer`** with Deep Scan dimensions and Dry-Run preview.
+- **Owner Approval TTL & Safe Execution Engine (`cleanupEngine.ts`, `server.ts`, `src/types.ts`)**:
+  - Enforced **24-hour TTL (`expiresAt`)** on cleanup proposals and approvals; blocks expired approvals with `409 APPROVAL_EXPIRED`, changed evidence with `409 STALE_APPROVAL_EVIDENCE`, duplicate executions with `409 DUPLICATE_EXECUTION_BLOCKED`, non-owner with `403`, and AI Agent with `403 AI_EXECUTION_FORBIDDEN`.
+  - Added injectable `cleanupEngineOptions.now` clock support for deterministic TTL expiry testing.
+  - Added GitHub **`unarchive_repo`** (`PATCH { archived: false }` + `GET` post-check) alongside `archive_repo`.
+  - Added honest Vercel `pause_vercel` / `resume_vercel` manual fallback guidance (`manualStepsVi`) when API returns failure/`403`/`404` — never fakes success or calls Delete.
+  - **Delete disabled** strictly in V3.8.2.1 (`400 DELETE_DISABLED_IN_V3821`).
+- **Export Hotfix & Secret Redaction (`cleanupEngine.ts`, `server.ts`, `storage.ts`, `src/api.ts`, `src/components/ResourceCleanupPanel.tsx`)**:
+  - Replaced plain `<a>` export links with authenticated `fetch` → Blob auto-download (`Xuất báo cáo JSON` & `Xuất báo cáo CSV`) across 6 scopes: `all`, `filtered`, `selected`, `dry_run`, `unknown_evidence`, `logs`.
+  - Added `sanitizeExportString` inside `stripSecretsDeep` and strengthened `redactErrorMessage` in `storage.ts` to redact GitHub (`ghp_`/`gho_`/`github_pat_`), OpenAI (`sk-`), Vercel (`vcp_`), Google (`AIza`), Bearer, apikey, JWT, and PostgreSQL DSN secrets without truncating valid export text. Neutralizes CSV formulas.
+- **Multi-Project Audit Helper & Bug Fix (`src/components/FactoryView.tsx`, `src/components/OverviewView.tsx`)**:
+  - Added `"Chọn tất cả Active"` helper button alongside existing checkbox/search/reverify/export controls in `FactoryView.tsx`.
+  - Fixed `OverviewView.tsx` Knowledge Center card count to read `store.knowledgeBase.length` (was `store.docs.length`).
+- **Tests & Global Version Bump (`3.8.2.1`)**:
+  - Updated `tests/smoke.test.mjs` navigation assertion to verify 10 Level-1 centers covering all 30 routes.
+  - Added **Test 46** (V3.8.2.1 Unit: `ROAR-Coffee-V3`/`roarcoffee.vn` protection, `PRO_PROTECTED`, Deep Scan, Dry-Run, 6 export modes + token redaction, 10-center nav integrity) and **Test 47** (V3.8.2.1 Integration: Customer Zero `roar-coffee-201126-v1-4-1` safe flow, `400 DELETE_DISABLED_IN_V3821`, GitHub `unarchive_repo`, Vercel pause 403 manual fallback, `409 APPROVAL_EXPIRED`).
+  - Bumped global version from `3.8.2` → `3.8.2.1` across `package.json`, `package-lock.json`, `server.ts`, engines, seed/data files, UI labels, and tests.
+
+### Rollback & Acceptance Notes
+- **Acceptance**: Sync V3.8.2.1 to `taminhnghia/TTH-V1`, deploy to `https://tth-v1.vercel.app/`, verify 10 centers in Arcade Dashboard, run read-only Deep Scan & Dry-Run preview on `roar-coffee-201126-v1-4-1`, and test 6-scope JSON/CSV export. **Zero real archive/pause/unarchive/delete until Owner explicitly approves.**
+- **Rollback**: Redeploy previous V3.8.2 commit on Vercel. All new fields (`PRO_PROTECTED`, `expiresAt`, `approvalTtlHours`, `'expired'`) are backward-compatible; Supabase primary DB, Neon LAB, 44 Project 360 records, and 18 AI agents remain untouched.
+
 ## V3.8.2 (2026-12-30) — Resource Cleanup Center, Cost Control & One Command 2.0 Hotfix
 
 ### Added & Fixed

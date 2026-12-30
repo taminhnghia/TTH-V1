@@ -3191,7 +3191,7 @@ export interface DatabaseProviderRecommendation {
 }
 
 // ============================================================
-// V3.8.2 — Resource Cleanup Center & Cost Control
+// V3.8.2.1 — Resource Cleanup Center & Cost Control (Unified)
 // ============================================================
 
 export type CleanupResourceKind = 'github_repo' | 'vercel_project';
@@ -3199,6 +3199,7 @@ export type CleanupResourceKind = 'github_repo' | 'vercel_project';
 export type CleanupClassification =
   | 'ACTIVE_PROTECTED'
   | 'SHARED_PROTECTED'
+  | 'PRO_PROTECTED'
   | 'HISTORICAL_ARCHIVE'
   | 'DUPLICATE_CANDIDATE'
   | 'TEST_CANDIDATE'
@@ -3208,12 +3209,105 @@ export type CleanupClassification =
 export type CleanupActionType =
   | 'none_protected'
   | 'archive_repo'
+  | 'unarchive_repo'
   | 'pause_vercel'
+  | 'resume_vercel'
   | 'delete_repo'
   | 'delete_vercel'
   | 'review_manual';
 
 export type CleanupRiskLevel = 'none' | 'low' | 'medium' | 'high' | 'critical';
+
+export type CleanupEvidenceState =
+  | 'VERIFIED'
+  | 'INFERRED'
+  | 'UNKNOWN'
+  | 'STALE'
+  | 'NOT_APPLICABLE';
+
+export interface CleanupDeepScanDimension {
+  key: string;
+  labelVi: string;
+  state: CleanupEvidenceState;
+  value: string;
+  detailVi: string;
+}
+
+export interface CleanupDeepScanItem {
+  resourceId: string;
+  exactId: string;
+  name: string;
+  kind: CleanupResourceKind;
+  classification: CleanupClassification;
+  checkedAt: string;
+  dimensions: CleanupDeepScanDimension[];
+  canProceedSafeAction: boolean;
+  blockingReasonsVi: string[];
+  evidenceFingerprint: string;
+}
+
+export interface CleanupDeepScanResult {
+  scanId: string;
+  schemaVersion: string;
+  deepScannedAt: string;
+  readOnly: true;
+  requestedIds: string[];
+  items: CleanupDeepScanItem[];
+  summary: {
+    verifiedCount: number;
+    inferredCount: number;
+    unknownCount: number;
+    staleCount: number;
+    notApplicableCount: number;
+  };
+}
+
+export interface CleanupDryRunPreviewItem {
+  resourceId: string;
+  exactId: string;
+  name: string;
+  kind: CleanupResourceKind;
+  classification: CleanupClassification;
+  plannedAction: CleanupActionType;
+  riskLevel: CleanupRiskLevel;
+  dependencies: {
+    matchedProjectCodes: string[];
+    domains: string[];
+    aliases: string[];
+    webhooksCount: number | null;
+    workflowsCount: number | null;
+    cronJobsCount: number | null;
+    hasDatabaseDependency: boolean | 'unknown';
+  };
+  evidenceSummary: string;
+  expectedImpactVi: string;
+  backupPlanVi: string;
+  rollbackPlanVi: string;
+  missingConditionsVi: string[];
+  actualMonthlyCostUsd: number | null;
+  eligibleForApproval: boolean;
+  evidenceFingerprint: string;
+}
+
+export interface CleanupDryRunPreview {
+  previewId: string;
+  schemaVersion: string;
+  generatedAt: string;
+  dryRun: true;
+  sourceScanId: string;
+  items: CleanupDryRunPreviewItem[];
+  blockedIds: string[];
+  deleteDisabledNoteVi: string;
+  costNoteVi: string;
+}
+
+export type CleanupExportScope =
+  | 'all'
+  | 'filtered'
+  | 'selected'
+  | 'dry_run'
+  | 'unknown_evidence'
+  | 'logs';
 
 export interface CleanupDependencyEvidence {
   exactId: string;
@@ -3298,7 +3392,7 @@ export interface CleanupApprovalProposal {
   createdAt: string;
   createdBy: string;
   createdRole: RoleId;
-  status: 'pending_owner_approval' | 'approved' | 'executed' | 'rejected' | 'invalidated_changed';
+  status: 'pending_owner_approval' | 'approved' | 'executed' | 'rejected' | 'invalidated_changed' | 'expired';
   dryRunDefault: true;
   resourceIds: string[];
   actionByResourceId: Record<string, CleanupActionType>;
@@ -3306,6 +3400,8 @@ export interface CleanupApprovalProposal {
   reasonVi: string;
   ownerApprovedBy: string | null;
   ownerApprovedAt: string | null;
+  expiresAt: string | null;
+  approvalTtlHours?: number;
   rejectedReason: string | null;
   executedAt: string | null;
   executionSummary: string | null;
@@ -3317,7 +3413,19 @@ export interface CleanupAuditLogEntry {
   at: string;
   actor: string;
   role: RoleId;
-  action: 'scan' | 'propose' | 'approve' | 'reject' | 'execute_dry_run' | 'execute_live' | 'blocked';
+  action:
+    | 'scan'
+    | 'deep_scan'
+    | 'dry_run'
+    | 'export'
+    | 'propose'
+    | 'approve'
+    | 'reject'
+    | 'execute_dry_run'
+    | 'execute_live'
+    | 'unarchive'
+    | 'resume'
+    | 'blocked';
   dryRun: boolean;
   targetIds: string[];
   resultSummary: string;

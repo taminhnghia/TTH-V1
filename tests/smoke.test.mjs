@@ -21,7 +21,7 @@ async function withServer(app, fn) {
 
 test('Master seed V3.0.0 contains 44 TIM001-TIM044 profiles, 18 agents, and Anthropic/OpenAI/Gemini gateways', () => {
   const store = createSeedStore();
-  assert.equal(store.meta.schemaVersion, '3.8.2');
+  assert.equal(store.meta.schemaVersion, '3.8.2.1');
   const timProjects = store.projects.filter((p) => /^TIM\d{3}$/.test(p.code));
   assert.equal(timProjects.length, 44);
   assert.equal(store.factoryAgents.length, 18);
@@ -70,7 +70,7 @@ test('Core Experience Mode API endpoints, workflow states, testing matrix, adapt
     assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
     const healthJson = await health.json();
     assert.equal(healthJson.ok, true);
-    assert.equal(healthJson.schemaVersion, '3.8.2');
+    assert.equal(healthJson.schemaVersion, '3.8.2.1');
     assert.equal(healthJson.projectsCount, 44);
     assert.equal(healthJson.agentsCount, 18);
 
@@ -89,13 +89,13 @@ test('Core Experience Mode API endpoints, workflow states, testing matrix, adapt
     const adpRes = await fetch(`${base}/api/adapters/status`);
     assert.equal(adpRes.status, 200);
     const adpJson = await adpRes.json();
-    assert.equal(adpJson.schemaVersion, '3.8.2');
+    assert.equal(adpJson.schemaVersion, '3.8.2.1');
     assert.ok(adpJson.adapters.some((a) => a.id === 'google_ai_studio' && a.state === 'MANUAL_HANDOFF'));
 
     const matrixRes = await fetch(`${base}/api/testing/matrix`);
     assert.equal(matrixRes.status, 200);
     const matrixJson = await matrixRes.json();
-    assert.equal(matrixJson.schemaVersion, '3.8.2');
+    assert.equal(matrixJson.schemaVersion, '3.8.2.1');
     assert.ok(matrixJson.checks.some((c) => c.id === 'playwright_e2e' && c.status === 'NOT_RUN'));
     assert.ok(matrixJson.checks.some((c) => c.id === 'live_vercel_preview' && c.status === 'BLOCKED'));
 
@@ -251,7 +251,7 @@ test('Production mode blocks unauthenticated reads/writes, blocks reset-demo unc
       const hJson = await health.json();
       assert.equal(hJson.ok, true);
       assert.equal(hJson.status, 'ok');
-      assert.equal(hJson.version, '3.8.2');
+      assert.equal(hJson.version, '3.8.2.1');
       assert.equal(hJson.projectsCount, undefined);
       assert.equal(hJson.persistenceMode, undefined);
     });
@@ -351,19 +351,19 @@ test('Store sanitization never leaks passcodeHash or passcodeSalt to client', as
     const store = await res.json();
     assert.equal(store.ownerIdentity.passcodeHash, null);
     assert.equal(store.ownerIdentity.passcodeSalt, null);
-    assert.equal(store.runtime.schemaVersion, '3.8.2');
+    assert.equal(store.runtime.schemaVersion, '3.8.2.1');
   });
 });
 
-test('SMP03-UI navigation defines exactly 8 Level-1 groups with full route coverage and clean labels', async () => {
-  const { NAV_GROUPS_8, findGroupByModule } = await import('../src/navigation.ts');
+test('V3.8.2.1 navigation defines exactly 10 Level-1 centers with full 30-route coverage and clean labels', async () => {
+  const { NAV_GROUPS_10, findGroupByModule } = await import('../src/navigation.ts');
   const { MODULE_META } = await import('../src/i18n.ts');
-  assert.equal(NAV_GROUPS_8.length, 8);
-  const mappedIds = NAV_GROUPS_8.flatMap((g) => g.items.map((i) => i.id));
+  assert.equal(NAV_GROUPS_10.length, 10);
+  const mappedIds = NAV_GROUPS_10.flatMap((g) => g.items.map((i) => i.id));
   const metaIds = Object.keys(MODULE_META);
   assert.equal(mappedIds.length, metaIds.length);
   for (const id of metaIds) {
-    assert.ok(mappedIds.includes(id), `Route ${id} must be mapped in NAV_GROUPS_8`);
+    assert.ok(mappedIds.includes(id), `Route ${id} must be mapped in NAV_GROUPS_10`);
     assert.ok(findGroupByModule(id), `findGroupByModule(${id}) must resolve a group`);
     const label = MODULE_META[id].vi;
     assert.doesNotMatch(label, /TH\d{2}/, `Nav label "${label}" must not contain THxx codes`);
@@ -463,7 +463,7 @@ test('V3.0 Drive Registry, SOCIVI Orchestrator HOLD guards, and Customer Zero ho
     const sumRes = await fetch(`${base}/api/v3/customer-zero/summary`);
     assert.equal(sumRes.status, 200);
     const sum = await sumRes.json();
-    assert.equal(sum.schemaVersion, '3.8.2');
+    assert.equal(sum.schemaVersion, '3.8.2.1');
     assert.equal(sum.metrics.status, 'NOT_AVAILABLE');
     assert.equal(sum.metrics.intakeToPreviewLeadTimeMin, null);
 

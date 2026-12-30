@@ -179,6 +179,7 @@ export function redactErrorMessage(err: unknown): string {
     .replace(/apikey[=:]\s*[^\s&]+/gi, 'apikey=[REDACTED]')
     .replace(/postgres(ql)?:\/\/[^/\s]+:[^@\s]+@/gi, 'postgresql://[REDACTED]@')
     .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[REDACTED_JWT]')
+    .replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|vcp_[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED_TOKEN]')
     .slice(0, 260);
 }
 

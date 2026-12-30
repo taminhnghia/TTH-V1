@@ -128,10 +128,13 @@ import {
 } from './neonAdapter.ts';
 import {
   V382_VERSION,
+  buildDryRunPreview,
   checkMainWebsiteHealth,
   createCleanupLogEntry,
   createCleanupProposal,
+  formatCleanupExportPayload,
   formatCleanupReportCsv,
+  runDeepEvidenceScan,
   runResourceCleanupScan,
   type CleanupEngineOptions,
 } from './cleanupEngine.ts';
@@ -275,7 +278,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.8.2';
+const SCHEMA_VERSION = '3.8.2.1';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -2104,7 +2107,7 @@ export function createApp(options?: {
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.8.2',
+          'User-Agent': 'TIM-TECH-HUB/3.8.2.1',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2517,7 +2520,7 @@ export function createApp(options?: {
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.8.2',
+              'User-Agent': 'TIM-TECH-HUB/3.8.2.1',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -12770,7 +12773,7 @@ export function createApp(options?: {
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.8.2',
+            'User-Agent': 'TIM-TECH-HUB/3.8.2.1',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),
@@ -13597,11 +13600,80 @@ export function createApp(options?: {
     res.json({ schemaVersion: SCHEMA_VERSION, report, log: logEntry });
   });
 
+  // --- V3.8.2.1 Deep Evidence Scan (read-only; supports protected & unknown resources too) ---
+  app.post('/api/v38/cleanup/deep-scan', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy Deep Evidence Scan.` });
+      return;
+    }
+    const lastScan = store.cleanupState?.lastScan;
+    if (!lastScan) {
+      res.status(400).json({ error: 'Chưa có báo cáo quét tài nguyên. Vui lòng chạy "Quét toàn bộ" trước.' });
+      return;
+    }
+    const resourceIds = Array.isArray(req.body?.resourceIds) ? req.body.resourceIds.map(String) : [];
+    const result = runDeepEvidenceScan({ scan: lastScan, resourceIds });
+    const logEntry = createCleanupLogEntry({
+      actor,
+      role,
+      action: 'deep_scan',
+      dryRun: true,
+      targetIds: result.items.map((i) => i.resourceId),
+      resultSummary: `Deep Evidence Scan (chỉ đọc) cho ${result.items.length} tài nguyên: VERIFIED=${result.summary.verifiedCount}, UNKNOWN=${result.summary.unknownCount}, STALE=${result.summary.staleCount}.`,
+    });
+    await commitStorePatch(() => {
+      store.cleanupState = {
+        lastScan,
+        proposals: store.cleanupState?.proposals || [],
+        logs: [logEntry, ...(store.cleanupState?.logs || [])].slice(0, 120),
+      };
+    });
+    res.json({ schemaVersion: SCHEMA_VERSION, result, log: logEntry });
+  });
+
+  // --- V3.8.2.1 Dry-Run Preview Engine (read-only, default ON) ---
+  app.post('/api/v38/cleanup/dry-run', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy Dry-run preview.` });
+      return;
+    }
+    const lastScan = store.cleanupState?.lastScan;
+    if (!lastScan) {
+      res.status(400).json({ error: 'Chưa có báo cáo quét tài nguyên. Vui lòng chạy "Quét toàn bộ" trước.' });
+      return;
+    }
+    const resourceIds = Array.isArray(req.body?.resourceIds) ? req.body.resourceIds.map(String) : [];
+    const actionOverrides = req.body?.actionOverrides && typeof req.body.actionOverrides === 'object'
+      ? req.body.actionOverrides
+      : undefined;
+    const preview = buildDryRunPreview({ scan: lastScan, resourceIds, actionOverrides });
+    const logEntry = createCleanupLogEntry({
+      actor,
+      role,
+      action: 'dry_run',
+      dryRun: true,
+      targetIds: preview.items.map((i) => i.resourceId),
+      resultSummary: `Dry-Run preview cho ${preview.items.length} tài nguyên (${preview.blockedIds.length} bị chặn, không thay đổi thật).`,
+    });
+    await commitStorePatch(() => {
+      store.cleanupState = {
+        lastScan,
+        proposals: store.cleanupState?.proposals || [],
+        logs: [logEntry, ...(store.cleanupState?.logs || [])].slice(0, 120),
+      };
+    });
+    res.json({ schemaVersion: SCHEMA_VERSION, preview, log: logEntry });
+  });
+
   app.post('/api/v38/cleanup/proposals', async (req: Request, res: Response) => {
     await syncStoreForRead();
     const { actor, role } = getActor(req);
     if (role === 'ai_agent') {
-      res.status(403).json({ error: 'AI Agent không được tự tạo đề xuất xóa tài nguyên.' });
+      res.status(403).json({ error: 'AI Agent không được tự tạo đề xuất tác động tài nguyên.', code: 'AI_EXECUTION_FORBIDDEN' });
       return;
     }
     if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
@@ -13626,6 +13698,7 @@ export function createApp(options?: {
       reasonVi,
       actor,
       role,
+      now: cleanupEngineOptions.now ? cleanupEngineOptions.now() : undefined,
     });
     if (!result.ok) {
       const blockedLog = createCleanupLogEntry({
@@ -13643,7 +13716,7 @@ export function createApp(options?: {
           logs: [blockedLog, ...(store.cleanupState?.logs || [])].slice(0, 120),
         };
       });
-      res.status(400).json({ error: result.error, blockedIds: result.blockedIds || [] });
+      res.status(400).json({ error: result.error, code: result.code || 'PROPOSAL_BLOCKED', blockedIds: result.blockedIds || [] });
       return;
     }
 
@@ -13653,7 +13726,7 @@ export function createApp(options?: {
       action: 'propose',
       dryRun: true,
       targetIds: result.proposal.resourceIds,
-      resultSummary: `Tạo đề xuất ${result.proposal.id} cho ${result.proposal.resourceIds.length} tài nguyên (chờ Owner phê duyệt).`,
+      resultSummary: `Tạo đề xuất ${result.proposal.id} cho ${result.proposal.resourceIds.length} tài nguyên (chờ Owner phê duyệt, hạn 24h).`,
     });
     await commitStorePatch(() => {
       store.cleanupState = {
@@ -13687,22 +13760,37 @@ export function createApp(options?: {
       res.status(404).json({ error: 'Không tìm thấy đề xuất dọn dẹp.' });
       return;
     }
+    const nowMs = cleanupEngineOptions.now ? cleanupEngineOptions.now().getTime() : Date.now();
+    if (proposal.expiresAt && new Date(proposal.expiresAt).getTime() <= nowMs) {
+      await commitStorePatch(() => {
+        proposal.status = 'expired';
+      });
+      res.status(409).json({
+        error: 'Đề xuất đã hết hạn phê duyệt (TTL 24 giờ). Vui lòng tạo đề xuất mới.',
+        code: 'APPROVAL_EXPIRED',
+      });
+      return;
+    }
     if (proposal.status !== 'pending_owner_approval') {
       res.status(409).json({ error: `Đề xuất đang ở trạng thái "${proposal.status}", không thể phê duyệt lại.` });
       return;
     }
+    const approvedAt = new Date(nowMs);
+    const expiresAt = new Date(approvedAt.getTime() + 24 * 60 * 60 * 1000);
     const logEntry = createCleanupLogEntry({
       actor,
       role,
       action: 'approve',
       dryRun: true,
       targetIds: proposal.resourceIds,
-      resultSummary: `Owner phê duyệt đề xuất ${proposal.id} (${proposal.resourceIds.length} ID chính xác).`,
+      resultSummary: `Owner phê duyệt đề xuất ${proposal.id} (${proposal.resourceIds.length} ID chính xác, hiệu lực đến ${expiresAt.toISOString()}).`,
     });
     await commitStorePatch(() => {
       proposal.status = 'approved';
       proposal.ownerApprovedBy = actor;
-      proposal.ownerApprovedAt = new Date().toISOString();
+      proposal.ownerApprovedAt = approvedAt.toISOString();
+      proposal.expiresAt = expiresAt.toISOString();
+      proposal.approvalTtlHours = 24;
       store.cleanupState = {
         lastScan: store.cleanupState?.lastScan || null,
         proposals: store.cleanupState?.proposals || [],
@@ -13758,7 +13846,6 @@ export function createApp(options?: {
   app.post('/api/v38/cleanup/proposals/:id/execute', async (req: Request, res: Response) => {
     await syncStoreForRead();
     const { actor, role } = getActor(req);
-    // Block Gemini / AI agents strictly from executing destructive cleanup commands
     if (role === 'ai_agent') {
       res.status(403).json({
         error: 'Bị chặn: AI Agent / Gemini tuyệt đối không được trực tiếp thực thi lệnh dọn dẹp/xóa tài nguyên.',
@@ -13817,7 +13904,20 @@ export function createApp(options?: {
       return;
     }
 
-    // Live execution requires explicit approval + exact ID confirmation + re-verified dependency fingerprints!
+    // Reject expired approvals strictly
+    const execNowMs = cleanupEngineOptions.now ? cleanupEngineOptions.now().getTime() : Date.now();
+    if (proposal.expiresAt && new Date(proposal.expiresAt).getTime() <= execNowMs) {
+      await commitStorePatch(() => {
+        proposal.status = 'expired';
+      });
+      res.status(409).json({
+        error: 'Phê duyệt đã hết hạn (TTL 24 giờ). Vui lòng tạo đề xuất mới và phê duyệt lại.',
+        code: 'APPROVAL_EXPIRED',
+      });
+      return;
+    }
+
+    // Live execution requires explicit approval
     if (proposal.status !== 'approved') {
       res.status(403).json({
         error: 'Đề xuất chưa được Owner phê duyệt (chỉ cho phép Dry-Run).',
@@ -13825,6 +13925,20 @@ export function createApp(options?: {
       });
       return;
     }
+
+    // V3.8.2.1 strictly disables DELETE actions
+    const hasDeleteAction = proposal.resourceIds.some((id) => {
+      const a = proposal.actionByResourceId[id];
+      return a === 'delete_repo' || a === 'delete_vercel';
+    });
+    if (hasDeleteAction) {
+      res.status(400).json({
+        error: 'Chức năng Delete GitHub/Vercel bị vô hiệu hóa hoàn toàn trong V3.8.2.1.',
+        code: 'DELETE_DISABLED_IN_V3821',
+      });
+      return;
+    }
+
     const confirmExactIds = Array.isArray(req.body?.confirmExactIds)
       ? [...new Set(req.body.confirmExactIds.map((x: unknown) => String(x || '').trim()))].sort()
       : [];
@@ -13846,10 +13960,18 @@ export function createApp(options?: {
     const staleReasons: string[] = [];
     for (const id of proposal.resourceIds) {
       const freshItem = freshById.get(id);
+      const act = proposal.actionByResourceId[id];
+      const isUnarchive = act === 'unarchive_repo';
       if (!freshItem) {
         staleReasons.push(`${id}: không còn tồn tại trong lần quét lại.`);
-      } else if (!freshItem.canDelete) {
-        staleReasons.push(`${id}: hiện bị bảo vệ hoặc thiếu bằng chứng (${freshItem.classification}).`);
+      } else if (
+        freshItem.classification === 'ACTIVE_PROTECTED' ||
+        freshItem.classification === 'SHARED_PROTECTED' ||
+        freshItem.classification === 'PRO_PROTECTED'
+      ) {
+        staleReasons.push(`${id}: hiện bị bảo vệ (${freshItem.classification}).`);
+      } else if (!isUnarchive && !freshItem.canDelete) {
+        staleReasons.push(`${id}: hiện bị chặn hoặc thiếu bằng chứng (${freshItem.classification}).`);
       } else if (freshItem.evidenceFingerprint !== proposal.fingerprintByResourceId[id]) {
         staleReasons.push(`${id}: bằng chứng phụ thuộc đã thay đổi sau thời điểm phê duyệt.`);
       }
@@ -13879,9 +14001,9 @@ export function createApp(options?: {
       return;
     }
 
-    // Perform safe live actions (prefers Archive / Pause; requires live tokens)
+    // Perform safe live actions: GitHub archive/unarchive, honest Vercel pause/resume capability check
     const warnings: string[] = [];
-    const results: Array<{ id: string; action: string; ok: boolean; detail: string }> = [];
+    const results: Array<{ id: string; action: string; ok: boolean; detail: string; manualStepsVi?: string }> = [];
     const ghToken = (cleanupEngineOptions.githubToken ?? process.env.GITHUB_TOKEN ?? '').trim();
     const vcToken = (cleanupEngineOptions.vercelToken ?? process.env.VERCEL_TOKEN ?? '').trim();
     const fetcher = cleanupEngineOptions.fetcher || fetch;
@@ -13891,12 +14013,13 @@ export function createApp(options?: {
       const action = proposal.actionByResourceId[id];
       if (freshItem.kind === 'github_repo') {
         if (!ghToken) {
-          results.push({ id, action, ok: false, detail: 'Thiếu GITHUB_TOKEN — chưa thể thực thi Archive/Delete.' });
+          results.push({ id, action, ok: false, detail: 'Thiếu GITHUB_TOKEN — chưa thể thực thi Archive/Unarchive.' });
           warnings.push(`${id}: thiếu GITHUB_TOKEN.`);
           continue;
         }
         const ghBase = (cleanupEngineOptions.githubApiBaseUrl || 'https://api.github.com').replace(/\/+$/, '');
-        if (action === 'archive_repo') {
+        if (action === 'archive_repo' || action === 'unarchive_repo') {
+          const targetArchived = action === 'archive_repo';
           const r = await fetcher(`${ghBase}/repos/${freshItem.name}`, {
             method: 'PATCH',
             headers: {
@@ -13905,29 +14028,75 @@ export function createApp(options?: {
               'Content-Type': 'application/json',
               'User-Agent': `TIM-TECH-HUB/${V382_VERSION}`,
             },
-            body: JSON.stringify({ archived: true }),
+            body: JSON.stringify({ archived: targetArchived }),
             signal: AbortSignal.timeout(8_000),
           }).catch(() => null);
-          results.push({ id, action, ok: Boolean(r?.ok), detail: r ? `GitHub Archive HTTP ${r.status}` : 'Lỗi mạng GitHub' });
+          const ok = Boolean(r?.ok);
+          let postVerified = false;
+          if (ok) {
+            const verifyRes = await fetcher(`${ghBase}/repos/${freshItem.name}`, {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${ghToken}`,
+                Accept: 'application/vnd.github+json',
+                'User-Agent': `TIM-TECH-HUB/${V382_VERSION}`,
+              },
+              signal: AbortSignal.timeout(8_000),
+            }).catch(() => null);
+            if (verifyRes?.ok) {
+              const meta = (await verifyRes.json().catch(() => ({}))) as { archived?: boolean };
+              postVerified = meta.archived === targetArchived;
+            }
+          }
+          results.push({
+            id,
+            action,
+            ok: ok && postVerified,
+            detail: !r
+              ? 'Lỗi mạng GitHub'
+              : `GitHub ${targetArchived ? 'Archive' : 'Unarchive'} HTTP ${r.status}${ok ? (postVerified ? ' (đã xác minh trạng thái)' : ' (chưa xác minh lại trạng thái)') : ''}`,
+          });
         } else {
-          results.push({ id, action, ok: false, detail: 'Xóa GitHub bị tắt an toàn trên môi trường không chỉ định explicit delete token.' });
+          results.push({ id, action, ok: false, detail: 'DELETE_DISABLED_IN_V3821: Chức năng xóa bị tắt hoàn toàn.' });
         }
       } else {
         if (!vcToken) {
-          results.push({ id, action, ok: false, detail: 'Thiếu VERCEL_TOKEN — chưa thể thực thi Pause/Delete.' });
+          results.push({
+            id,
+            action,
+            ok: false,
+            detail: 'Thiếu VERCEL_TOKEN — chưa thể gọi API Pause/Resume Vercel.',
+            manualStepsVi: 'Mở Vercel Dashboard → Chọn Project → Settings → General → Pause Project (hoặc Resume).',
+          });
           warnings.push(`${id}: thiếu VERCEL_TOKEN.`);
           continue;
         }
         const vcBase = (cleanupEngineOptions.vercelApiBaseUrl || 'https://api.vercel.com').replace(/\/+$/, '');
-        if (action === 'pause_vercel') {
-          const r = await fetcher(`${vcBase}/v1/projects/${encodeURIComponent(freshItem.exactId)}/pause`, {
+        if (action === 'pause_vercel' || action === 'resume_vercel') {
+          const ep = action === 'pause_vercel' ? 'pause' : 'unpause';
+          const r = await fetcher(`${vcBase}/v1/projects/${encodeURIComponent(freshItem.exactId)}/${ep}`, {
             method: 'POST',
             headers: { Authorization: `Bearer ${vcToken}`, 'User-Agent': `TIM-TECH-HUB/${V382_VERSION}` },
             signal: AbortSignal.timeout(8_000),
           }).catch(() => null);
-          results.push({ id, action, ok: Boolean(r?.ok), detail: r ? `Vercel Pause HTTP ${r.status}` : 'Lỗi mạng Vercel' });
+          if (!r || !r.ok) {
+            const status = r ? r.status : 0;
+            const manualStepsVi =
+              `API Vercel ${ep} trả HTTP ${status || 'NETWORK_ERROR'} (không hỗ trợ trên gói/quyền hiện tại). ` +
+              `KHÔNG tự thay bằng Delete. Thao tác thủ công: Vercel Dashboard → Project "${freshItem.name}" (${freshItem.exactId}) → Settings → General → ${action === 'pause_vercel' ? 'Pause Project' : 'Resume Project'}.`;
+            results.push({
+              id,
+              action,
+              ok: false,
+              detail: `Vercel ${ep} không thành công (HTTP ${status || 'ERR'}) — trả hướng dẫn thủ công, không giả lập thành công.`,
+              manualStepsVi,
+            });
+            warnings.push(`${id}: ${manualStepsVi}`);
+          } else {
+            results.push({ id, action, ok: true, detail: `Vercel ${ep} HTTP ${r.status}` });
+          }
         } else {
-          results.push({ id, action, ok: false, detail: 'Xóa Vercel bị giữ an toàn ở chế độ thủ công sau sao lưu cấu hình.' });
+          results.push({ id, action, ok: false, detail: 'DELETE_DISABLED_IN_V3821: Chức năng xóa Vercel bị tắt hoàn toàn.' });
         }
       }
     }
@@ -13973,23 +14142,71 @@ export function createApp(options?: {
     res.json({ schemaVersion: SCHEMA_VERSION, dryRun: false, executed: true, proposal, results, postCheckStatus, log: logEntry });
   });
 
-  app.get('/api/v38/cleanup/export', async (req: Request, res: Response) => {
+  const handleCleanupExport = async (req: Request, res: Response, isPost: boolean) => {
     await syncStoreForRead();
+    const { actor, role } = getActor(req);
     const report = store.cleanupState?.lastScan;
     if (!report) {
       res.status(404).json({ error: 'Chưa có báo cáo quét để xuất.' });
       return;
     }
-    const format = String(req.query.format || 'json').toLowerCase();
-    if (format === 'csv') {
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="tth-cleanup-report-${report.scanId}.csv"`);
-      res.send(formatCleanupReportCsv(report));
-      return;
-    }
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="tth-cleanup-report-${report.scanId}.json"`);
-    res.send(JSON.stringify(report, null, 2));
+    const rawFormat = String((isPost ? req.body?.format : req.query.format) || 'json').toLowerCase();
+    const format: 'json' | 'csv' = rawFormat === 'csv' ? 'csv' : 'json';
+    const rawScope = String((isPost ? req.body?.scope : req.query.scope) || 'all').toLowerCase();
+    const validScopes = new Set(['all', 'filtered', 'selected', 'dry_run', 'unknown_evidence', 'logs']);
+    const scope = (validScopes.has(rawScope) ? rawScope : 'all') as
+      | 'all'
+      | 'filtered'
+      | 'selected'
+      | 'dry_run'
+      | 'unknown_evidence'
+      | 'logs';
+
+    const filteredIds = isPost && Array.isArray(req.body?.filteredIds) ? req.body.filteredIds.map(String) : undefined;
+    const selectedIds = isPost && Array.isArray(req.body?.selectedIds) ? req.body.selectedIds.map(String) : undefined;
+    const dryRunPreview = isPost && req.body?.dryRunPreview ? req.body.dryRunPreview : null;
+
+    const payload = formatCleanupExportPayload({
+      scope,
+      format,
+      report,
+      filteredIds,
+      selectedIds,
+      dryRunPreview,
+      proposals: store.cleanupState?.proposals || [],
+      logs: store.cleanupState?.logs || [],
+    });
+
+    // Backward-compatible legacy CSV option kept harmless
+    void formatCleanupReportCsv;
+
+    await commitStorePatch(() => {
+      const exportLog = createCleanupLogEntry({
+        actor,
+        role,
+        action: 'export',
+        dryRun: true,
+        targetIds: selectedIds || [],
+        resultSummary: `Xuất báo cáo Cleanup (${scope.toUpperCase()} / ${format.toUpperCase()}).`,
+      });
+      store.cleanupState = {
+        lastScan: report,
+        proposals: store.cleanupState?.proposals || [],
+        logs: [exportLog, ...(store.cleanupState?.logs || [])].slice(0, 120),
+      };
+    });
+
+    res.setHeader('Content-Type', payload.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${payload.filename}"`);
+    res.setHeader('X-Export-Filename', payload.filename);
+    res.send(payload.body);
+  };
+
+  app.get('/api/v38/cleanup/export', async (req: Request, res: Response) => {
+    await handleCleanupExport(req, res, false);
+  });
+  app.post('/api/v38/cleanup/export', async (req: Request, res: Response) => {
+    await handleCleanupExport(req, res, true);
   });
 
   // --- V3.8.2 One Command 2.0 Hotfix: Read-only Live Evidence Re-Verify & JSON/CSV Export ---

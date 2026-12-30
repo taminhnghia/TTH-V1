@@ -1333,7 +1333,7 @@ export const Project360Drawer: React.FC<Project360DrawerProps> = ({
                   <input
                     value={editVersion}
                     onChange={(e) => setEditVersion(e.target.value)}
-                    placeholder="3.8.2"
+                    placeholder="3.8.2.1"
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs"
                   />
                 </label>

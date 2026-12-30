@@ -7,12 +7,14 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Eye,
   FileSearch,
   History,
   Loader2,
   Lock,
   Play,
   RefreshCw,
+  ScanSearch,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -24,6 +26,10 @@ import type {
   CleanupApprovalProposal,
   CleanupAuditLogEntry,
   CleanupClassification,
+  CleanupDeepScanResult,
+  CleanupDryRunPreview,
+  CleanupEvidenceState,
+  CleanupExportScope,
   CleanupResourceItem,
   CleanupScanReport,
   Lang,
@@ -32,12 +38,16 @@ import type {
 import {
   approveCleanupProposalApi,
   createCleanupProposalApi,
+  downloadCleanupExportBlob,
   executeCleanupProposalApi,
   fetchCleanupStatus,
+  previewCleanupDryRun,
   rejectCleanupProposalApi,
+  runCleanupDeepScan,
   runCleanupScan,
 } from '../api.ts';
 import { formatDateTime, tr } from '../i18n.ts';
+import { BulkActionBar, DetailDrawer } from './ui/HubUiKit.tsx';
 
 interface ResourceCleanupPanelProps {
   lang: Lang;
@@ -51,25 +61,29 @@ type CleanupTabId =
   | 'duplicates'
   | 'archive'
   | 'protected'
+  | 'unknown'
   | 'approvals'
   | 'logs';
 
 const CLASS_LABEL_VI: Record<CleanupClassification, string> = {
   ACTIVE_PROTECTED: 'Đang hoạt động (Bảo vệ)',
-  SHARED_PROTECTED: 'Dùng chung / Pro (Bảo vệ)',
+  SHARED_PROTECTED: 'Dùng chung (Bảo vệ)',
+  PRO_PROTECTED: 'Pro độc lập (Bảo vệ)',
   HISTORICAL_ARCHIVE: 'Lịch sử (Cần lưu trữ)',
   DUPLICATE_CANDIDATE: 'Nghi trùng lặp',
   TEST_CANDIDATE: 'Dự án thử nghiệm',
   ORPHAN_CANDIDATE: 'Nghi mồ côi',
-  UNKNOWN_BLOCKED: 'Chưa đủ bằng chứng (Chặn)',
+  UNKNOWN_BLOCKED: 'Thiếu bằng chứng (Chặn)',
 };
 
 const ACTION_LABEL_VI: Record<CleanupActionType, string> = {
   none_protected: 'Giữ nguyên (Bảo vệ)',
   archive_repo: 'Lưu trữ GitHub (Archive)',
+  unarchive_repo: 'Mở lưu trữ (Unarchive)',
   pause_vercel: 'Tạm dừng Vercel (Pause)',
-  delete_repo: 'Xóa repo (cần Owner)',
-  delete_vercel: 'Xóa project (cần Owner)',
+  resume_vercel: 'Khôi phục Vercel (Resume)',
+  delete_repo: 'Xóa repo (Đã tắt V3.8.2.1)',
+  delete_vercel: 'Xóa project (Đã tắt V3.8.2.1)',
   review_manual: 'Kiểm tra thủ công',
 };
 
@@ -84,11 +98,20 @@ const RISK_BADGE_CLASS: Record<string, string> = {
 const CLASS_BADGE_CLASS: Record<CleanupClassification, string> = {
   ACTIVE_PROTECTED: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900',
   SHARED_PROTECTED: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900',
+  PRO_PROTECTED: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-900',
   HISTORICAL_ARCHIVE: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
   DUPLICATE_CANDIDATE: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900',
   TEST_CANDIDATE: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-900',
   ORPHAN_CANDIDATE: 'bg-orange-50 text-orange-800 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-900',
   UNKNOWN_BLOCKED: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-900',
+};
+
+const EVIDENCE_BADGE: Record<CleanupEvidenceState, string> = {
+  VERIFIED: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900',
+  INFERRED: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900',
+  UNKNOWN: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-900',
+  STALE: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900',
+  NOT_APPLICABLE: 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700',
 };
 
 const PROPOSAL_STATUS_VI: Record<CleanupApprovalProposal['status'], string> = {
@@ -97,6 +120,16 @@ const PROPOSAL_STATUS_VI: Record<CleanupApprovalProposal['status'], string> = {
   executed: 'Đã thực thi',
   rejected: 'Đã từ chối',
   invalidated_changed: 'Mất hiệu lực (bằng chứng thay đổi)',
+  expired: 'Hết hạn (TTL 24h)',
+};
+
+const EXPORT_SCOPE_LABELS: Record<CleanupExportScope, string> = {
+  all: 'Toàn bộ tài nguyên',
+  filtered: 'Danh sách đang lọc',
+  selected: 'Tài nguyên đã chọn',
+  dry_run: 'Báo cáo Dry-run',
+  unknown_evidence: 'Danh sách thiếu bằng chứng',
+  logs: 'Nhật ký phê duyệt & thực thi',
 };
 
 export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
@@ -119,11 +152,19 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [proposalReason, setProposalReason] = useState('');
+  const [exportScope, setExportScope] = useState<CleanupExportScope>('all');
+  const [exporting, setExporting] = useState<'json' | 'csv' | null>(null);
+
+  // Detail Drawer state for Deep Scan & Dry-Run Preview
+  const [drawerMode, setDrawerMode] = useState<'deep_scan' | 'dry_run' | null>(null);
+  const [deepScanResult, setDeepScanResult] = useState<CleanupDeepScanResult | null>(null);
+  const [dryRunPreview, setDryRunPreview] = useState<CleanupDryRunPreview | null>(null);
 
   // Live execution requires explicit opt-in + exact ID confirmation per proposal
   const [liveModeByProposal, setLiveModeByProposal] = useState<Record<string, boolean>>({});
   const [confirmTextByProposal, setConfirmTextByProposal] = useState<Record<string, string>>({});
   const [rejectReasonByProposal, setRejectReasonByProposal] = useState<Record<string, string>>({});
+  const [manualGuidanceByProposal, setManualGuidanceByProposal] = useState<Record<string, string[]>>({});
 
   const canScan = role === 'owner' || role === 'administrator' || role === 'operator';
   const canPropose = role === 'owner' || role === 'administrator' || role === 'operator';
@@ -177,8 +218,13 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
       filtered = items.filter((i) => i.classification === 'HISTORICAL_ARCHIVE');
     } else if (activeTab === 'protected') {
       filtered = items.filter(
-        (i) => i.classification === 'ACTIVE_PROTECTED' || i.classification === 'SHARED_PROTECTED'
+        (i) =>
+          i.classification === 'ACTIVE_PROTECTED' ||
+          i.classification === 'SHARED_PROTECTED' ||
+          i.classification === 'PRO_PROTECTED'
       );
+    } else if (activeTab === 'unknown') {
+      filtered = items.filter((i) => i.classification === 'UNKNOWN_BLOCKED');
     }
 
     if (kindFilter !== 'all') {
@@ -207,27 +253,108 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
     [selectedIds]
   );
 
-  const toggleSelect = (id: string, canDelete: boolean) => {
-    if (!canDelete) return;
+  const eligibleSelectedIds = useMemo(() => {
+    if (!report) return [];
+    const byId = new Map(report.items.map((i) => [i.id, i]));
+    return selectedResourceIds.filter((id) => Boolean(byId.get(id)?.canDelete));
+  }, [report, selectedResourceIds]);
+
+  const toggleSelect = (id: string) => {
     setSelectedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  const selectAllEligibleInView = () => {
+    const next: Record<string, boolean> = { ...selectedIds };
+    for (const it of tabItems) {
+      if (it.canDelete) next[it.id] = true;
+    }
+    setSelectedIds(next);
+  };
+
+  const clearSelection = () => setSelectedIds({});
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const handleDeepScan = async (ids?: string[]) => {
+    const targets = ids && ids.length > 0 ? ids : selectedResourceIds;
+    if (targets.length === 0) {
+      onNotify('Vui lòng chọn ít nhất 1 tài nguyên để chạy Deep Evidence Scan.', 'error');
+      return;
+    }
+    setBusyId('deep-scan');
+    try {
+      const res = await runCleanupDeepScan(targets);
+      setDeepScanResult(res.result);
+      setLogs((prev) => [res.log, ...prev]);
+      setDrawerMode('deep_scan');
+      onNotify(`Deep Scan hoàn tất cho ${res.result.items.length} tài nguyên (chỉ đọc).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Deep Scan thất bại.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDryRunPreview = async (ids?: string[]) => {
+    const targets = ids && ids.length > 0 ? ids : selectedResourceIds;
+    if (targets.length === 0) {
+      onNotify('Vui lòng chọn ít nhất 1 tài nguyên để xem trước Dry-run.', 'error');
+      return;
+    }
+    setBusyId('dry-run');
+    try {
+      const res = await previewCleanupDryRun({ resourceIds: targets });
+      setDryRunPreview(res.preview);
+      setLogs((prev) => [res.log, ...prev]);
+      setDrawerMode('dry_run');
+      onNotify(`Đã tạo bản xem trước Dry-Run cho ${res.preview.items.length} tài nguyên.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Xem trước Dry-run thất bại.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleExport = async (format: 'json' | 'csv', overrideScope?: CleanupExportScope) => {
+    if (!report) {
+      onNotify('Chưa có báo cáo quét để xuất.', 'error');
+      return;
+    }
+    const scope = overrideScope || exportScope;
+    setExporting(format);
+    try {
+      const res = await downloadCleanupExportBlob({
+        scope,
+        format,
+        filteredIds: tabItems.map((i) => i.id),
+        selectedIds: selectedResourceIds,
+        dryRunPreview,
+      });
+      onNotify(`Đã tải xuống ${res.filename} (${Math.max(1, Math.round(res.bytes / 1024))} KB).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Xuất báo cáo thất bại.', 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
   const handleCreateProposal = async () => {
-    if (selectedResourceIds.length === 0) {
-      onNotify('Hãy chọn ít nhất 1 tài nguyên đủ điều kiện (không bị bảo vệ/chặn).', 'error');
+    if (eligibleSelectedIds.length === 0) {
+      onNotify(
+        'Không có tài nguyên đủ điều kiện trong lựa chọn hiện tại (mục bảo vệ/UNKNOWN chỉ được Deep Scan chỉ đọc).',
+        'error'
+      );
       return;
     }
     setBusyId('create-proposal');
     try {
       const reason =
         proposalReason.trim() ||
-        `Đề xuất rà soát dọn dẹp ${selectedResourceIds.length} tài nguyên (mặc định Dry-Run).`;
+        `Đề xuất rà soát dọn dẹp ${eligibleSelectedIds.length} tài nguyên (mặc định Dry-Run, ưu tiên Archive/Pause).`;
       const res = await createCleanupProposalApi({
-        resourceIds: selectedResourceIds,
+        resourceIds: eligibleSelectedIds,
         reasonVi: reason,
       });
       setProposals((prev) => [res.proposal, ...prev]);
@@ -235,7 +362,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
       setSelectedIds({});
       setProposalReason('');
       setActiveTab('approvals');
-      onNotify(`Đã tạo đề xuất ${res.proposal.id} chờ Owner phê duyệt.`);
+      onNotify(`Đã gửi đề xuất ${res.proposal.id} chờ TIM phê duyệt (hạn 24h).`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Tạo đề xuất thất bại.', 'error');
     } finally {
@@ -249,7 +376,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
       const res = await approveCleanupProposalApi(proposalId);
       setProposals((prev) => prev.map((p) => (p.id === proposalId ? res.proposal : p)));
       setLogs((prev) => [res.log, ...prev]);
-      onNotify(`Đã phê duyệt đề xuất ${proposalId}. Vẫn có thể chạy Dry-Run trước.`);
+      onNotify(`Đã phê duyệt đề xuất ${proposalId} (TTL 24 giờ).`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Phê duyệt thất bại.', 'error');
     } finally {
@@ -283,7 +410,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
           .filter(Boolean);
 
     if (!dryRun && (!confirmExactIds || confirmExactIds.length === 0)) {
-      onNotify('Vui lòng nhập chính xác danh sách ID tài nguyên để xác nhận thực thi thực tế.', 'error');
+      onNotify('Vui lòng nhập chính xác danh sách ID tài nguyên để xác nhận thực thi.', 'error');
       return;
     }
 
@@ -292,9 +419,15 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
       const res = await executeCleanupProposalApi(proposal.id, { dryRun, confirmExactIds });
       setProposals((prev) => prev.map((p) => (p.id === proposal.id ? res.proposal : p)));
       setLogs((prev) => [res.log, ...prev]);
+      const manualNotes = (res.results || [])
+        .map((r) => (r as { manualStepsVi?: string }).manualStepsVi)
+        .filter((x): x is string => Boolean(x));
+      if (manualNotes.length > 0) {
+        setManualGuidanceByProposal((prev) => ({ ...prev, [proposal.id]: manualNotes }));
+      }
       onNotify(
         dryRun
-          ? `Dry-Run hoàn tất cho ${proposal.id} (${res.simulatedActions?.length || 0} hành động mô phỏng, không thay đổi thật).`
+          ? `Dry-Run hoàn tất cho ${proposal.id} (${res.simulatedActions?.length || 0} hành động mô phỏng).`
           : `Đã thực thi ${proposal.id} — kiểm tra sau thực thi: ${res.postCheckStatus || 'skipped'}.`
       );
     } catch (err) {
@@ -309,79 +442,92 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
     { id: 'all', label: 'Quét toàn bộ', count: report?.totalResources },
     {
       id: 'orphans',
-      label: 'Tài nguyên nghi ngờ mồ côi',
-      count: report
-        ? report.countsByClass.ORPHAN_CANDIDATE + report.countsByClass.TEST_CANDIDATE
-        : undefined,
+      label: 'Nghi mồ côi / Test',
+      count: report ? report.countsByClass.ORPHAN_CANDIDATE + report.countsByClass.TEST_CANDIDATE : undefined,
     },
-    { id: 'duplicates', label: 'Tài nguyên tạo trùng', count: report?.countsByClass.DUPLICATE_CANDIDATE },
-    { id: 'archive', label: 'Tài nguyên cần lưu trữ', count: report?.countsByClass.HISTORICAL_ARCHIVE },
+    { id: 'duplicates', label: 'Tạo trùng', count: report?.countsByClass.DUPLICATE_CANDIDATE },
+    { id: 'archive', label: 'Cần lưu trữ', count: report?.countsByClass.HISTORICAL_ARCHIVE },
     {
       id: 'protected',
-      label: 'Tài nguyên được bảo vệ',
+      label: 'Bảo vệ (Active/Shared/Pro)',
       count: report
-        ? report.countsByClass.ACTIVE_PROTECTED + report.countsByClass.SHARED_PROTECTED
+        ? report.countsByClass.ACTIVE_PROTECTED +
+          report.countsByClass.SHARED_PROTECTED +
+          (report.countsByClass.PRO_PROTECTED || 0)
         : undefined,
     },
+    { id: 'unknown', label: 'Thiếu BC (Chặn)', count: report?.countsByClass.UNKNOWN_BLOCKED },
     {
       id: 'approvals',
-      label: 'Tài nguyên chờ phê duyệt',
+      label: 'Chờ phê duyệt',
       count: proposals.filter((p) => p.status === 'pending_owner_approval' || p.status === 'approved').length,
     },
-    { id: 'logs', label: 'Nhật ký dọn dẹp', count: logs.length },
+    { id: 'logs', label: 'Nhật ký', count: logs.length },
   ];
 
   const isTableView = activeTab !== 'approvals' && activeTab !== 'logs';
 
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 p-4 space-y-4">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 p-4 pb-20 space-y-4">
+      {/* Header + Export Hotfix Toolbar */}
+      <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <Trash2 className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+            <Trash2 className="w-4 h-4 text-[#0B1E3B] dark:text-blue-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               {tr(
                 lang,
-                'Trung tâm dọn dẹp tài nguyên & Kiểm soát chi phí (V3.8.2)',
-                'Resource Cleanup Center & Cost Control (V3.8.2)'
+                'Trung tâm dọn dẹp tài nguyên & Kiểm soát chi phí (V3.8.2.1)',
+                'Resource Cleanup Center & Cost Control (V3.8.2.1)'
               )}
             </h3>
           </div>
           <p className="text-[11px] text-slate-600 dark:text-slate-400">
-            Mặc định <strong>chỉ đọc &amp; Dry-Run</strong>. Không tự coi tài nguyên chưa liên kết là mồ côi.
-            Chặn xóa <strong>Supabase, Neon, Firebase</strong>, TTH-V1/TIM001, dự án đang hoạt động,
-            nền tảng dùng chung (TIM002↔TIM004) và phiên bản Pro (TIM016/TIM018).
+            Mặc định <strong>chỉ đọc &amp; Dry-Run</strong>. <strong>Delete đã tắt</strong> (chỉ hỗ trợ Archive/Unarchive GitHub &amp; Pause/Resume Vercel).
+            Bảo vệ tuyệt đối <strong>TTH-V1, TIM001, ROAR-Coffee-V3, roar-coffee-v3, roarcoffee.vn, TIM002↔TIM004, TIM016, TIM018, Supabase, Neon, Firebase</strong>.
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {report && (
             <>
-              <a
-                href="/api/v38/cleanup/export?format=json"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              <select
+                aria-label="Phạm vi xuất báo cáo"
+                value={exportScope}
+                onChange={(e) => setExportScope(e.target.value as CleanupExportScope)}
+                className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-[11px]"
               >
-                <Download className="w-3.5 h-3.5" />
-                JSON
-              </a>
-              <a
-                href="/api/v38/cleanup/export?format=csv"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                {(Object.keys(EXPORT_SCOPE_LABELS) as CleanupExportScope[]).map((k) => (
+                  <option key={k} value={k}>
+                    {EXPORT_SCOPE_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() => void handleExport('json')}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                CSV
-              </a>
+                {exporting === 'json' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                Xuất báo cáo JSON
+              </button>
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() => void handleExport('csv')}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                {exporting === 'csv' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                Xuất báo cáo CSV
+              </button>
             </>
           )}
           <button
             type="button"
             disabled={!canScan || scanning}
             onClick={handleScan}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#0B1E3B] dark:bg-blue-700 px-3 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             {scanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSearch className="w-3.5 h-3.5" />}
             Quét toàn bộ
@@ -397,7 +543,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
             Bảo vệ dữ liệu &amp; DB
           </p>
           <p className="text-slate-700 dark:text-slate-300">
-            Cấm xóa <strong>Supabase, Neon, Firebase</strong> trong V3.8.2. AI/Gemini bị chặn thực thi trực tiếp (HTTP 403).
+            Cấm xóa <strong>Supabase, Neon, Firebase</strong>. Phê duyệt tự hết hạn sau <strong>24 giờ</strong>. AI Agent bị chặn thực thi (HTTP 403).
           </p>
         </div>
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-1">
@@ -451,18 +597,19 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
         </div>
       )}
 
-      {/* Summary Counts */}
+      {/* 8-Class Summary Counts */}
       {report && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-[11px]">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-[11px]">
           {(
             [
               ['ACTIVE_PROTECTED', 'Active BV'],
-              ['SHARED_PROTECTED', 'Shared/Pro BV'],
+              ['SHARED_PROTECTED', 'Shared BV'],
+              ['PRO_PROTECTED', 'Pro BV'],
               ['HISTORICAL_ARCHIVE', 'Cần lưu trữ'],
               ['DUPLICATE_CANDIDATE', 'Trùng lặp'],
               ['TEST_CANDIDATE', 'Thử nghiệm'],
               ['ORPHAN_CANDIDATE', 'Nghi mồ côi'],
-              ['UNKNOWN_BLOCKED', 'Thiếu BC (Chặn)'],
+              ['UNKNOWN_BLOCKED', 'Thiếu BC'],
             ] as Array<[CleanupClassification, string]>
           ).map(([cls, lbl]) => (
             <div
@@ -470,7 +617,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
               className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2"
             >
               <p className="text-[10px] text-slate-500 truncate">{lbl}</p>
-              <p className="text-base font-semibold text-slate-900 dark:text-white">
+              <p className="text-base font-semibold tabular-nums text-slate-900 dark:text-white">
                 {report.countsByClass[cls] ?? 0}
               </p>
             </div>
@@ -478,7 +625,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
         </div>
       )}
 
-      {/* 7 Vietnamese Tabs */}
+      {/* Tabs */}
       <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2">
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
@@ -489,7 +636,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
               onClick={() => setActiveTab(tab.id)}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium border cursor-pointer transition ${
                 active
-                  ? 'bg-blue-700 text-white border-blue-700'
+                  ? 'bg-[#0B1E3B] dark:bg-blue-700 text-white border-[#0B1E3B] dark:border-blue-700'
                   : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
             >
@@ -507,7 +654,6 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
       {/* Table Views */}
       {isTableView && (
         <div className="space-y-3">
-          {/* Search + Filters + Bulk Action Bar */}
           <div className="flex flex-col md:flex-row md:items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
@@ -543,30 +689,17 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
           </div>
 
           {selectedResourceIds.length > 0 && (
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-2.5 text-[11px]">
+            <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/20 px-3 py-2 text-[11px] flex flex-col sm:flex-row sm:items-center gap-2">
               <span className="font-medium text-blue-900 dark:text-blue-200 shrink-0">
-                Đã chọn {selectedResourceIds.length} mục đủ điều kiện
+                Lý do đề xuất (chỉ áp dụng cho {eligibleSelectedIds.length} mục đủ điều kiện):
               </span>
               <input
                 type="text"
                 value={proposalReason}
                 onChange={(e) => setProposalReason(e.target.value)}
-                placeholder="Lý do đề xuất dọn dẹp (ghi vào audit log)..."
+                placeholder="Ghi lý do để lưu vào nhật ký phê duyệt TIM..."
                 className="flex-1 rounded-md border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px]"
               />
-              <button
-                type="button"
-                disabled={!canPropose || busyId === 'create-proposal'}
-                onClick={handleCreateProposal}
-                className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-3 py-1 text-[11px] font-medium text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                {busyId === 'create-proposal' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Archive className="w-3.5 h-3.5" />
-                )}
-                Tạo đề xuất (Dry-Run)
-              </button>
             </div>
           )}
 
@@ -595,6 +728,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                     <th className="py-2 px-2">Hành động khuyến nghị</th>
                     <th className="py-2 px-2">Rủi ro</th>
                     <th className="py-2 px-2">Dự án liên kết</th>
+                    <th className="py-2 px-2">Kiểm tra</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -608,10 +742,14 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                             <input
                               type="checkbox"
                               checked={checked}
-                              disabled={!item.canDelete || !canPropose}
-                              onChange={() => toggleSelect(item.id, item.canDelete)}
-                              title={item.canDelete ? 'Chọn để tạo đề xuất' : item.blockedReasonVi || 'Được bảo vệ'}
-                              className="rounded border-slate-300 disabled:opacity-30"
+                              disabled={!canPropose}
+                              onChange={() => toggleSelect(item.id)}
+                              title={
+                                item.canDelete
+                                  ? 'Chọn để Deep Scan, Dry-run hoặc gửi TIM duyệt'
+                                  : 'Chọn để Deep Scan chỉ đọc / xuất báo cáo (bị chặn phê duyệt)'
+                              }
+                              className="rounded border-slate-300 disabled:opacity-30 cursor-pointer"
                             />
                           </td>
                           <td className="py-2 px-1 align-top">
@@ -655,10 +793,20 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                           <td className="py-2 px-2 align-top font-mono text-[10px] text-slate-600 dark:text-slate-400">
                             {item.matchedProjectCodes.length > 0 ? item.matchedProjectCodes.join(', ') : '—'}
                           </td>
+                          <td className="py-2 px-2 align-top">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeepScan([item.id])}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[10px] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                            >
+                              <ScanSearch className="w-3 h-3" />
+                              Deep Scan
+                            </button>
+                          </td>
                         </tr>
                         {expanded && (
                           <tr className="bg-slate-50/80 dark:bg-slate-950/60">
-                            <td colSpan={7} className="p-3">
+                            <td colSpan={8} className="p-3">
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
                                 <div className="space-y-1">
                                   <p>
@@ -683,7 +831,10 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                                     {item.dependencyEvidence.linkedRepoId ?? '—'})
                                   </p>
                                   <p>Commit gần nhất: {item.dependencyEvidence.latestCommitSha || 'UNKNOWN'}</p>
-                                  <p>Deployment: {item.dependencyEvidence.deploymentUrl || '—'} ({item.dependencyEvidence.deploymentState || 'UNKNOWN'})</p>
+                                  <p>
+                                    Deployment: {item.dependencyEvidence.deploymentUrl || '—'} (
+                                    {item.dependencyEvidence.deploymentState || 'UNKNOWN'})
+                                  </p>
                                   <p>Domains: {item.dependencyEvidence.domains.join(', ') || '—'}</p>
                                   <p>Aliases: {item.dependencyEvidence.aliases.join(', ') || '—'}</p>
                                   <p>
@@ -695,11 +846,6 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                                     DB dependency: {String(item.dependencyEvidence.hasDatabaseDependency)} · Đủ bằng chứng:{' '}
                                     {item.dependencyEvidence.evidenceComplete ? 'YES' : 'NO'}
                                   </p>
-                                  {item.dependencyEvidence.missingEvidenceReasons.length > 0 && (
-                                    <p className="text-amber-700 dark:text-amber-300">
-                                      Thiếu: {item.dependencyEvidence.missingEvidenceReasons.join(' | ')}
-                                    </p>
-                                  )}
                                 </div>
                               </div>
                             </td>
@@ -720,12 +866,13 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
         <div className="space-y-3">
           {proposals.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-300 dark:border-slate-700 py-8 text-center text-[11px] text-slate-500">
-              Chưa có đề xuất dọn dẹp nào. Chọn các mục đủ điều kiện ở các tab danh sách để tạo đề xuất.
+              Chưa có đề xuất dọn dẹp nào. Chọn các mục đủ điều kiện ở các tab danh sách để gửi TIM duyệt.
             </div>
           ) : (
             proposals.map((prop) => {
               const liveEnabled = Boolean(liveModeByProposal[prop.id]);
               const isBusy = busyId === prop.id;
+              const manualNotes = manualGuidanceByProposal[prop.id] || [];
               return (
                 <div
                   key={prop.id}
@@ -740,6 +887,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                     </div>
                     <span className="text-[10px] text-slate-500">
                       Tạo bởi {prop.createdBy} ({prop.createdRole}) · {formatDateTime(prop.createdAt, lang)}
+                      {prop.expiresAt ? ` · Hết hạn: ${formatDateTime(prop.expiresAt, lang)}` : ''}
                     </span>
                   </div>
                   <p className="text-slate-700 dark:text-slate-300">{prop.reasonVi}</p>
@@ -763,6 +911,13 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                       </span>
                     </p>
                   )}
+                  {manualNotes.length > 0 && (
+                    <div className="rounded border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-2 text-[10px] text-amber-900 dark:text-amber-200 space-y-1">
+                      {manualNotes.map((m, idx) => (
+                        <p key={idx}>{m}</p>
+                      ))}
+                    </div>
+                  )}
                   {prop.rejectedReason && (
                     <p className="text-[10px] text-rose-700 dark:text-rose-300">
                       Lý do từ chối: {prop.rejectedReason}
@@ -778,7 +933,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                         className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                       >
                         <ShieldCheck className="w-3.5 h-3.5" />
-                        Owner Phê duyệt
+                        Owner Phê duyệt (TTL 24h)
                       </button>
                       <input
                         type="text"
@@ -822,7 +977,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                             }
                             className="rounded border-amber-400"
                           />
-                          Bật thực thi thực tế (Archive/Pause — không xóa DB)
+                          Bật thực thi Archive/Unarchive/Pause (Delete đã tắt)
                         </label>
                       </div>
                       {liveEnabled && (
@@ -855,7 +1010,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
                             onClick={() => handleExecute(prop, false)}
                             className="inline-flex items-center gap-1 rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-800 disabled:opacity-50 cursor-pointer"
                           >
-                            Thực thi thực tế
+                            Thực thi đã duyệt
                           </button>
                         </div>
                       )}
@@ -876,14 +1031,24 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
               <History className="w-3.5 h-3.5" />
               Nhật ký dọn dẹp bất biến ({logs.length})
             </span>
-            <button
-              type="button"
-              onClick={loadStatus}
-              className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
-            >
-              <RefreshCw className="w-3 h-3" />
-              Làm mới
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExport('csv', 'logs')}
+                className="inline-flex items-center gap-1 text-[11px] text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                Xuất CSV log
+              </button>
+              <button
+                type="button"
+                onClick={loadStatus}
+                className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Làm mới
+              </button>
+            </div>
           </div>
           {logs.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-300 dark:border-slate-700 py-6 text-center text-[11px] text-slate-500">
@@ -914,6 +1079,183 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
           )}
         </div>
       )}
+
+      {/* Fixed Sticky BulkActionBar (visible whenever >=1 item selected, including protected/unknown for read-only Deep Scan) */}
+      <BulkActionBar
+        selectedCount={selectedResourceIds.length}
+        summaryText={`Đủ ĐK duyệt: ${eligibleSelectedIds.length}/${selectedResourceIds.length}`}
+      >
+        <button
+          type="button"
+          onClick={selectAllEligibleInView}
+          className="rounded bg-white/10 hover:bg-white/20 px-2 py-1 text-[10px] cursor-pointer"
+        >
+          Chọn đủ ĐK
+        </button>
+        <button
+          type="button"
+          onClick={clearSelection}
+          className="rounded bg-white/10 hover:bg-white/20 px-2 py-1 text-[10px] cursor-pointer"
+        >
+          Bỏ chọn
+        </button>
+        <button
+          type="button"
+          disabled={busyId === 'deep-scan'}
+          onClick={() => void handleDeepScan()}
+          className="inline-flex items-center gap-1 rounded bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[10px] font-medium cursor-pointer"
+        >
+          <ScanSearch className="w-3 h-3" />
+          Deep Scan
+        </button>
+        <button
+          type="button"
+          disabled={busyId === 'dry-run'}
+          onClick={() => void handleDryRunPreview()}
+          className="inline-flex items-center gap-1 rounded bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[10px] font-medium cursor-pointer"
+        >
+          <Eye className="w-3 h-3" />
+          Xem trước Dry-run
+        </button>
+        <button
+          type="button"
+          disabled={exporting !== null}
+          onClick={() => void handleExport('json', 'selected')}
+          className="inline-flex items-center gap-1 rounded bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[10px] font-medium cursor-pointer"
+        >
+          <Download className="w-3 h-3" />
+          Xuất backup
+        </button>
+        <button
+          type="button"
+          disabled={!canPropose || eligibleSelectedIds.length === 0 || busyId === 'create-proposal'}
+          onClick={handleCreateProposal}
+          className="inline-flex items-center gap-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
+        >
+          <Archive className="w-3 h-3" />
+          Gửi TIM duyệt
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('approvals')}
+          className="rounded bg-amber-500/90 hover:bg-amber-400 text-[#0B1E3B] px-2 py-1 text-[10px] font-semibold cursor-pointer"
+        >
+          Xem duyệt ({proposals.filter((p) => p.status === 'pending_owner_approval' || p.status === 'approved').length})
+        </button>
+      </BulkActionBar>
+
+      {/* Right-Side Slide-Over Drawer for Deep Evidence Scan & Dry-Run Preview */}
+      <DetailDrawer
+        open={drawerMode !== null}
+        title={
+          drawerMode === 'deep_scan'
+            ? 'Deep Evidence Scan (Chỉ đọc)'
+            : 'Xem trước Dry-Run (Không thay đổi thật)'
+        }
+        subtitle={
+          drawerMode === 'deep_scan' && deepScanResult
+            ? `VERIFIED=${deepScanResult.summary.verifiedCount} · INFERRED=${deepScanResult.summary.inferredCount} · UNKNOWN=${deepScanResult.summary.unknownCount} · STALE=${deepScanResult.summary.staleCount}`
+            : dryRunPreview
+              ? `${dryRunPreview.items.length} mục · ${dryRunPreview.blockedIds.length} bị chặn`
+              : undefined
+        }
+        onClose={() => setDrawerMode(null)}
+      >
+        {drawerMode === 'deep_scan' && deepScanResult && (
+          <div className="space-y-3">
+            {deepScanResult.items.map((item) => (
+              <div
+                key={item.resourceId}
+                className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-mono font-semibold text-slate-900 dark:text-white">{item.name}</p>
+                    <p className="font-mono text-[10px] text-slate-500">
+                      {item.resourceId} · fp: {item.evidenceFingerprint}
+                    </p>
+                  </div>
+                  <span className={`rounded border px-1.5 py-0.5 text-[10px] ${CLASS_BADGE_CLASS[item.classification]}`}>
+                    {CLASS_LABEL_VI[item.classification]}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {item.dimensions.map((d) => (
+                    <div
+                      key={d.key}
+                      className="flex items-start justify-between gap-2 rounded bg-slate-50 dark:bg-slate-950/60 px-2 py-1.5 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-slate-800 dark:text-slate-100">{d.labelVi}</p>
+                        <p className="text-[10px] text-slate-500">{d.value} — {d.detailVi}</p>
+                      </div>
+                      <span className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${EVIDENCE_BADGE[d.state]}`}>
+                        {d.state}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {item.blockingReasonsVi.length > 0 && (
+                  <div className="text-[10px] text-rose-700 dark:text-rose-300 space-y-0.5">
+                    {item.blockingReasonsVi.map((r, i) => (
+                      <p key={i}>• {r}</p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {drawerMode === 'dry_run' && dryRunPreview && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-2.5 text-[11px]">
+              <span>{dryRunPreview.deleteDisabledNoteVi}</span>
+              <button
+                type="button"
+                onClick={() => void handleExport('json', 'dry_run')}
+                className="shrink-0 inline-flex items-center gap-1 rounded bg-blue-700 text-white px-2 py-1 text-[10px] font-medium cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                Xuất JSON
+              </button>
+            </div>
+            {dryRunPreview.items.map((it) => (
+              <div
+                key={it.resourceId}
+                className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 text-[11px]"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-mono font-semibold text-slate-900 dark:text-white">{it.name}</p>
+                    <p className="font-mono text-[10px] text-slate-500">
+                      {it.resourceId} · {ACTION_LABEL_VI[it.plannedAction]}
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      it.eligibleForApproval
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300'
+                    }`}
+                  >
+                    {it.eligibleForApproval ? 'ĐỦ ĐK DUYỆT' : 'BỊ CHẶN'}
+                  </span>
+                </div>
+                <p><strong>Tác động dự kiến:</strong> {it.expectedImpactVi}</p>
+                <p><strong>Sao lưu:</strong> {it.backupPlanVi}</p>
+                <p><strong>Hoàn tác (Rollback):</strong> {it.rollbackPlanVi}</p>
+                <p><strong>Chi phí thực tế API:</strong> {it.actualMonthlyCostUsd ?? 'null (chưa có billing API)'}</p>
+                {it.missingConditionsVi.length > 0 && (
+                  <p className="text-rose-700 dark:text-rose-300">
+                    <strong>Thiếu điều kiện:</strong> {it.missingConditionsVi.join(' | ')}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </DetailDrawer>
     </div>
   );
 };

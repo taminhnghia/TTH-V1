@@ -1524,6 +1524,75 @@ export function executeCleanupProposalApi(
   });
 }
 
+export function runCleanupDeepScan(resourceIds: string[]): Promise<{
+  schemaVersion: string;
+  result: import('./types.ts').CleanupDeepScanResult;
+  log: import('./types.ts').CleanupAuditLogEntry;
+}> {
+  return apiRequest('/api/v38/cleanup/deep-scan', {
+    method: 'POST',
+    body: JSON.stringify({ resourceIds }),
+  });
+}
+
+export function previewCleanupDryRun(payload: {
+  resourceIds: string[];
+  actionOverrides?: Record<string, import('./types.ts').CleanupActionType>;
+}): Promise<{
+  schemaVersion: string;
+  preview: import('./types.ts').CleanupDryRunPreview;
+  log: import('./types.ts').CleanupAuditLogEntry;
+}> {
+  return apiRequest('/api/v38/cleanup/dry-run', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function downloadCleanupExportBlob(payload: {
+  scope: import('./types.ts').CleanupExportScope;
+  format: 'json' | 'csv';
+  filteredIds?: string[];
+  selectedIds?: string[];
+  dryRunPreview?: import('./types.ts').CleanupDryRunPreview | null;
+}): Promise<{ filename: string; bytes: number }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-tim-session': '1',
+    'x-tim-role': currentRole,
+    'x-tim-actor': `${currentRole}@tim.demo`,
+  };
+  if (authBearerToken) {
+    headers.Authorization = `Bearer ${authBearerToken}`;
+  }
+  const res = await fetch('/api/v38/cleanup/export', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Xuất báo cáo thất bại (HTTP ${res.status})`);
+  }
+  const blob = await res.blob();
+  const headerName = res.headers.get('x-export-filename');
+  const cd = res.headers.get('content-disposition') || '';
+  const match = cd.match(/filename="([^"]+)"/i);
+  const filename = headerName || match?.[1] || `tth-cleanup-${payload.scope}.${payload.format}`;
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 2500);
+  }
+  return { filename, bytes: blob.size };
+}
+
 // --- V3.8.2 One Command 2.0 Hotfix Helper ---
 export function reverifyOneCommandEvidence(payload: {
   scope: 'SINGLE_PROJECT' | 'SELECTED_PROJECTS' | 'ALL_ACTIVE_PROJECTS';
@@ -1542,4 +1611,5 @@ export function reverifyOneCommandEvidence(payload: {
     body: JSON.stringify(payload),
   });
 }
+
 

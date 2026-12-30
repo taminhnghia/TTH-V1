@@ -8,8 +8,7 @@ import {
   RotateCcw,
   PanelLeftClose,
   PanelLeftOpen,
-  ChevronDown,
-  ChevronRight,
+  ArrowLeft,
   Bell,
   Sparkles,
   User,
@@ -25,7 +24,7 @@ import {
 import type { Lang, ModuleId, Project, RoleId, ThemeMode } from './types.ts';
 import { MODULE_META, ROLE_LABELS, tr } from './i18n.ts';
 import {
-  NAV_GROUPS_8,
+  NAV_GROUPS_10,
   findGroupByModule,
   isValidModuleId,
   type NavGroupId,
@@ -39,6 +38,7 @@ import {
   type VersionConflictEvent,
 } from './api.ts';
 import { CommandPalette } from './components/CommandPalette.tsx';
+import { AccordionSidebar } from './components/ui/HubUiKit.tsx';
 
 // Lazy-loaded business route modules for route-level code splitting
 const OverviewView = lazy(() =>
@@ -151,7 +151,7 @@ function getInitialModuleFromHash(): ModuleId {
   } catch {
     // ignore
   }
-  return 'ops_center';
+  return 'overview';
 }
 
 export default function App() {
@@ -160,6 +160,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [module, setModule] = useState<ModuleId>(() => getInitialModuleFromHash());
+  const [navHistory, setNavHistory] = useState<ModuleId[]>([]);
   const [moduleProjectId, setModuleProjectId] = useState<string | undefined>(undefined);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -185,13 +186,13 @@ export default function App() {
   const [openGroupId, setOpenGroupId] = useState<NavGroupId>(() => {
     try {
       const fromModule = findGroupByModule(getInitialModuleFromHash()).id;
-      if (fromModule !== 'overview') return fromModule;
+      if (fromModule !== 'executive') return fromModule;
       const saved = localStorage.getItem('tim-open-group') as NavGroupId | null;
-      if (saved && NAV_GROUPS_8.some((g) => g.id === saved)) return saved;
+      if (saved && NAV_GROUPS_10.some((g) => g.id === saved)) return saved;
     } catch {
       // ignore
     }
-    return 'ai';
+    return 'executive';
   });
 
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -331,8 +332,13 @@ export default function App() {
     });
   };
 
-  const navigate = useCallback((target: ModuleId, projectId?: string) => {
-    setModule(target);
+  const navigate = useCallback((target: ModuleId, projectId?: string, pushHistory = true) => {
+    setModule((prev) => {
+      if (pushHistory && prev !== target) {
+        setNavHistory((hist) => [...hist.slice(-19), prev]);
+      }
+      return target;
+    });
     setModuleProjectId(projectId);
     setMobileNavOpen(false);
     setAccountMenuOpen(false);
@@ -349,15 +355,28 @@ export default function App() {
     try {
       const nextHash = `#/${target}`;
       if (window.location.hash !== nextHash) {
-        window.history.replaceState(null, '', nextHash);
+        if (pushHistory) window.history.pushState(null, '', nextHash);
+        else window.history.replaceState(null, '', nextHash);
       }
     } catch {
       // ignore
     }
   }, []);
 
+  const handleBack = useCallback(() => {
+    setNavHistory((hist) => {
+      if (hist.length === 0) {
+        navigate('overview', undefined, false);
+        return [];
+      }
+      const prev = hist[hist.length - 1];
+      navigate(prev, undefined, false);
+      return hist.slice(0, -1);
+    });
+  }, [navigate]);
+
   const handleGroupClick = (groupId: NavGroupId) => {
-    const grp = NAV_GROUPS_8.find((g) => g.id === groupId);
+    const grp = NAV_GROUPS_10.find((g) => g.id === groupId);
     if (!grp) return;
     if (grp.items.length === 1) {
       navigate(grp.items[0].id);
@@ -433,9 +452,9 @@ export default function App() {
     : tr(lang, 'Chủ sở hữu', 'Owner');
 
   const getGroupBadge = (groupId: NavGroupId): number => {
-    if (groupId === 'approvals') return totalApprovalPending;
+    if (groupId === 'executive') return totalApprovalPending;
     if (groupId === 'projects') return activeProjectsCount;
-    if (groupId === 'services') return pendingCheckpoints.length;
+    if (groupId === 'infra') return pendingCheckpoints.length;
     return 0;
   };
 
@@ -641,105 +660,19 @@ export default function App() {
         )}
       </div>
 
-      {/* Exactly 8 Accordion Navigation Groups */}
-      <nav
-        aria-label={tr(lang, 'Điều hướng chính', 'Main navigation')}
-        className={`flex-1 overflow-y-auto py-1.5 space-y-0.5 ${collapsed ? 'px-2' : 'px-2.5'}`}
-      >
-        {NAV_GROUPS_8.map((group) => {
-          const GroupIcon = group.icon;
-          const isSingle = group.items.length === 1;
-          const isActiveGroup = activeGroup.id === group.id;
-          const isExpanded = !collapsed && !isSingle && openGroupId === group.id;
-          const groupBadge = getGroupBadge(group.id);
-          const groupLabel = lang === 'vi' ? group.labelVi : group.labelEn;
-
-          return (
-            <div key={group.id} className="space-y-0.5">
-              <button
-                onClick={() =>
-                  collapsed ? navigate(group.defaultModule) : handleGroupClick(group.id)
-                }
-                title={groupLabel}
-                className={`w-full h-9 rounded-lg text-[13px] font-medium flex items-center transition-colors cursor-pointer whitespace-nowrap ${
-                  collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
-                } ${
-                  isActiveGroup && (isSingle || collapsed || !isExpanded)
-                    ? 'bg-slate-100 text-[#0B1E3B] dark:bg-slate-800 dark:text-white font-semibold'
-                    : isActiveGroup
-                    ? 'text-[#0B1E3B] dark:text-blue-400 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 min-w-0">
-                  <GroupIcon className="w-[18px] h-[18px] shrink-0" />
-                  {!collapsed && <span className="truncate">{groupLabel}</span>}
-                </span>
-
-                {!collapsed && (
-                  <span className="inline-flex items-center gap-1.5 shrink-0">
-                    {groupBadge > 0 && (
-                      <span
-                        className={`font-mono text-[11px] tabular-nums ${
-                          group.id === 'approvals' || group.id === 'services'
-                            ? 'text-amber-600 dark:text-amber-400 font-semibold'
-                            : 'text-slate-400 dark:text-slate-500'
-                        }`}
-                      >
-                        {groupBadge}
-                      </span>
-                    )}
-                    {!isSingle &&
-                      (isExpanded ? (
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                      ))}
-                  </span>
-                )}
-              </button>
-
-              {/* Level-2 Submenu Items */}
-              {isExpanded && (
-                <div className="pl-7 pr-1 py-0.5 space-y-0.5">
-                  {group.items.map((item) => {
-                    const active = module === item.id;
-                    const badge = getItemBadge(item.id);
-                    return (
-                      <button
-                        key={item.id}
-                        onClick={() => navigate(item.id)}
-                        className={`w-full h-8 px-2.5 rounded-lg text-[13px] flex items-center justify-between transition-colors cursor-pointer whitespace-nowrap ${
-                          active
-                            ? 'bg-[#0B1E3B] text-white dark:bg-blue-600 font-medium'
-                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate">{MODULE_META[item.id][lang]}</span>
-                        {badge > 0 && (
-                          <span
-                            className={`font-mono text-[11px] tabular-nums shrink-0 ${
-                              active
-                                ? 'text-blue-200'
-                                : item.id === 'approvals' ||
-                                  item.id === 'release_center' ||
-                                  item.id === 'auto_config'
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            {badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </nav>
+      {/* 10-Center Accordion Navigation */}
+      <AccordionSidebar
+        groups={NAV_GROUPS_10}
+        activeGroupId={activeGroup.id}
+        activeModule={module}
+        openGroupId={openGroupId}
+        collapsed={collapsed}
+        lang={lang}
+        getGroupBadge={getGroupBadge}
+        getItemBadge={getItemBadge}
+        onGroupClick={handleGroupClick}
+        onNavigate={(id) => navigate(id)}
+      />
 
       {/* Compact Account Trigger at Bottom of Sidebar */}
       <div
@@ -852,21 +785,47 @@ export default function App() {
                 <PanelLeftClose className="w-[18px] h-[18px]" />
               )}
             </button>
+            {module !== 'overview' && (
+              <button
+                type="button"
+                onClick={handleBack}
+                aria-label={tr(lang, 'Quay lại', 'Back')}
+                title={tr(lang, 'Quay lại', 'Back')}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{tr(lang, 'Quay lại', 'Back')}</span>
+              </button>
+            )}
             <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[13px] min-w-0 truncate">
-              {activeGroup.id !== 'overview' && (
+              <button
+                type="button"
+                onClick={() => navigate('overview')}
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hidden sm:inline whitespace-nowrap cursor-pointer"
+              >
+                {tr(lang, 'Trang chủ', 'Home')}
+              </button>
+              {module !== 'overview' && (
                 <>
+                  <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">/</span>
                   <button
+                    type="button"
                     onClick={() => navigate(activeGroup.defaultModule)}
                     className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hidden sm:inline whitespace-nowrap cursor-pointer"
                   >
                     {lang === 'vi' ? activeGroup.labelVi : activeGroup.labelEn}
                   </button>
                   <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">/</span>
+                  <span className="font-semibold text-slate-900 dark:text-white truncate">
+                    {MODULE_META[module][lang]}
+                  </span>
                 </>
               )}
-              <span className="font-semibold text-slate-900 dark:text-white truncate">
-                {MODULE_META[module][lang]}
-              </span>
+              {module === 'overview' && (
+                <span className="font-semibold text-slate-900 dark:text-white sm:hidden truncate">
+                  {MODULE_META[module][lang]}
+                </span>
+              )}
             </nav>
           </div>
 
@@ -1395,13 +1354,15 @@ export default function App() {
       >
         <div className="grid grid-cols-5 h-16 items-center px-1">
           {[
-            { id: 'overview' as ModuleId, group: 'overview' as NavGroupId, icon: LayoutDashboard, labelVi: 'Tổng quan', labelEn: 'Home' },
+            { id: 'overview' as ModuleId, icon: LayoutDashboard, labelVi: 'Tổng quan', labelEn: 'Home', matchExact: true },
             { id: 'portfolio' as ModuleId, group: 'projects' as NavGroupId, icon: FolderKanban, labelVi: 'Dự án', labelEn: 'Projects' },
             { id: 'factory' as ModuleId, group: 'ai' as NavGroupId, icon: Sparkles, labelVi: 'One Command', labelEn: 'AI Hub', primary: true },
-            { id: 'approvals' as ModuleId, group: 'approvals' as NavGroupId, icon: ShieldAlert, labelVi: 'Phê duyệt', labelEn: 'Approvals', badge: totalApprovalPending },
+            { id: 'approvals' as ModuleId, icon: ShieldAlert, labelVi: 'Phê duyệt', labelEn: 'Approvals', badge: totalApprovalPending, matchExact: true },
           ].map((item) => {
             const Icon = item.icon;
-            const active = activeGroup.id === item.group;
+            const active = item.matchExact
+              ? module === item.id || (item.id === 'approvals' && module === 'release_center')
+              : activeGroup.id === item.group;
             return (
               <button
                 key={item.id}

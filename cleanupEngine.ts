@@ -1,5 +1,5 @@
 /**
- * TIM TECH HUB V3.8.2 — Resource Cleanup Center & Cost Control Engine
+ * TIM TECH HUB V3.8.2.1 — Resource Cleanup Center & Cost Control Engine
  *
  * Strict safety guarantees:
  * - Read-only scan by default; ZERO real deletions during development.
@@ -20,7 +20,14 @@ import type {
   CleanupAuditLogEntry,
   CleanupClassification,
   CleanupCostControlSummary,
+  CleanupDeepScanDimension,
+  CleanupDeepScanItem,
+  CleanupDeepScanResult,
   CleanupDependencyEvidence,
+  CleanupDryRunPreview,
+  CleanupDryRunPreviewItem,
+  CleanupEvidenceState,
+  CleanupExportScope,
   CleanupResourceItem,
   CleanupRiskLevel,
   CleanupScanReport,
@@ -30,7 +37,8 @@ import type {
 } from './src/types.ts';
 import { redactErrorMessage } from './storage.ts';
 
-export const V382_VERSION = '3.8.2';
+export const V382_VERSION = '3.8.2.1';
+export const APPROVAL_TTL_HOURS = 24;
 const MAX_GITHUB_PAGES = 20;
 const MAX_VERCEL_PAGES = 20;
 
@@ -175,6 +183,13 @@ function isProtectedHubName(name: string): boolean {
   return n === 'tth-v1' || n.endsWith('/tth-v1') || n === 'tim-tech-hub';
 }
 
+function isProtectedRoarProduction(name: string, domains: string[], aliases: string[]): boolean {
+  const baseName = name.toLowerCase().split('/').pop() || name.toLowerCase();
+  if (baseName === 'roar-coffee-v3') return true;
+  const allHosts = [...domains, ...aliases].map((d) => d.toLowerCase().replace(/^https?:\/\//, '').split('/')[0]);
+  return allHosts.some((h) => h === 'roarcoffee.vn' || h.endsWith('.roarcoffee.vn'));
+}
+
 function isExplicitTestName(name: string): boolean {
   return /(^|[-_/])(test|sandbox|tmp|temp|scratch|playground|experiment|demo-old|bak|backup-old)($|[-_/])/i.test(
     name
@@ -235,6 +250,7 @@ export function classifyCleanupResource(params: {
   const isSharedPlatformCode = matchedCodes.includes('TIM002') || matchedCodes.includes('TIM004');
   const hasCustomDomain = dep.domains.some((d) => !/\.vercel\.app$/i.test(d));
   const isHubCore = isProtectedHubName(name) || matchedCodes.includes('TIM001');
+  const isRoarProd = isProtectedRoarProduction(name, dep.domains, dep.aliases);
 
   let classification: CleanupClassification;
   let recommendedAction: CleanupActionType;
@@ -244,21 +260,28 @@ export function classifyCleanupResource(params: {
   let canDelete = false;
   let blockedReasonVi: string | null = null;
 
-  // 1. Absolute protection: TTH-V1 core, Pro preservation (TIM016/TIM018), Active projects, Vercel custom domain
+  // 1. Absolute protection: TTH-V1 core, ROAR-Coffee-V3 / roarcoffee.vn, Pro preservation (TIM016/TIM018), Shared, Active, custom domains
   if (isHubCore) {
     classification = 'ACTIVE_PROTECTED';
     recommendedAction = 'none_protected';
     riskLevel = 'critical';
     reasonVi = 'Tài nguyên lõi của TIM TECH HUB (TIM001 / TTH-V1) — được bảo vệ tuyệt đối.';
     backupPlanVi = 'Không áp dụng (luôn bảo vệ).';
-    blockedReasonVi = 'Chặn xóa tài nguyên lõi hệ thống.';
+    blockedReasonVi = 'Chặn tác động tài nguyên lõi hệ thống.';
+  } else if (isRoarProd) {
+    classification = 'ACTIVE_PROTECTED';
+    recommendedAction = 'none_protected';
+    riskLevel = 'critical';
+    reasonVi = 'Tài nguyên Production được bảo vệ tuyệt đối (ROAR-Coffee-V3 / roar-coffee-v3 / roarcoffee.vn).';
+    backupPlanVi = 'Không áp dụng (luôn bảo vệ).';
+    blockedReasonVi = 'Chặn tác động hệ thống ROAR Coffee V3 Production.';
   } else if (hasProPreserved) {
-    classification = 'SHARED_PROTECTED';
+    classification = 'PRO_PROTECTED';
     recommendedAction = 'none_protected';
     riskLevel = 'critical';
     reasonVi = 'Bảo toàn độc lập phiên bản Pro (TIM016 NESTRA Pro / TIM018 NTRIP Pro) theo quyết định hiện hữu.';
     backupPlanVi = 'Không áp dụng (giữ độc lập, không gộp, không xóa).';
-    blockedReasonVi = 'Chặn xóa tài nguyên Pro được bảo toàn.';
+    blockedReasonVi = 'Chặn tác động tài nguyên Pro được bảo toàn (PRO_PROTECTED).';
   } else if (matchedProjects.length >= 2 || isSharedPlatformCode) {
     classification = 'SHARED_PROTECTED';
     recommendedAction = 'none_protected';
@@ -624,7 +647,7 @@ export function buildCostControlSummary(params: {
       {
         provider: 'supabase',
         status: process.env.DATABASE_URL || process.env.SUPABASE_URL ? 'PARTIAL' : 'NOT_CONFIGURED',
-        summaryVi: 'Database chính của TIM TECH HUB — KHÔNG xóa trong V3.8.2.',
+        summaryVi: 'Database chính của TIM TECH HUB — KHÔNG xóa trong V3.8.2.1.',
       },
       {
         provider: 'neon',
@@ -636,7 +659,7 @@ export function buildCostControlSummary(params: {
       {
         provider: 'firebase',
         status: 'UNKNOWN',
-        summaryVi: 'Bảo vệ hoàn toàn — KHÔNG xóa Firebase/GCP trong V3.8.2.',
+        summaryVi: 'Bảo vệ hoàn toàn — KHÔNG xóa Firebase/GCP trong V3.8.2.1.',
       },
     ],
   };
@@ -788,6 +811,7 @@ export async function runResourceCleanupScan(
   const countsByClass: Record<CleanupClassification, number> = {
     ACTIVE_PROTECTED: 0,
     SHARED_PROTECTED: 0,
+    PRO_PROTECTED: 0,
     HISTORICAL_ARCHIVE: 0,
     DUPLICATE_CANDIDATE: 0,
     TEST_CANDIDATE: 0,
@@ -815,7 +839,7 @@ export async function runResourceCleanupScan(
     totalResources: items.length,
     items,
     costControl: buildCostControlSummary({ store, ghCount: ghRepos.length, vcCount: vcProjects.length }),
-    databaseDeletionBlockedNoteVi: 'Supabase, Neon và Firebase bị khóa xóa hoàn toàn trong V3.8.2.',
+    databaseDeletionBlockedNoteVi: 'Supabase, Neon và Firebase bị khóa xóa hoàn toàn. Xóa (Delete) GitHub/Vercel bị tắt trong V3.8.2.1.',
   };
 }
 
@@ -826,7 +850,8 @@ export function createCleanupProposal(params: {
   reasonVi: string;
   actor: string;
   role: RoleId;
-}): { ok: true; proposal: CleanupApprovalProposal } | { ok: false; error: string; blockedIds?: string[] } {
+  now?: Date;
+}): { ok: true; proposal: CleanupApprovalProposal } | { ok: false; error: string; code?: string; blockedIds?: string[] } {
   const uniqueIds = [...new Set(params.resourceIds.map((x) => String(x || '').trim()).filter(Boolean))];
   if (uniqueIds.length === 0) {
     return { ok: false, error: 'Vui lòng chọn ít nhất một tài nguyên bằng ID chính xác.' };
@@ -837,24 +862,39 @@ export function createCleanupProposal(params: {
   if (dbBlocked.length > 0) {
     return {
       ok: false,
-      error: 'KHÔNG được phép đề xuất xóa Supabase, Neon hoặc Firebase trong V3.8.2.',
+      code: 'DATABASE_DELETION_BLOCKED',
+      error: 'KHÔNG được phép đề xuất tác động Supabase, Neon hoặc Firebase trong V3.8.2.1.',
       blockedIds: dbBlocked,
     };
   }
 
   const byId = new Map(params.scan.items.map((item) => [item.id, item]));
   const blockedIds: string[] = [];
+  const deleteBlockedIds: string[] = [];
   const actionByResourceId: Record<string, CleanupActionType> = {};
   const fingerprintByResourceId: Record<string, string> = {};
 
   for (const id of uniqueIds) {
     const item = byId.get(id);
-    if (!item || !item.canDelete) {
+    if (!item) {
       blockedIds.push(id);
       continue;
     }
     const desiredAction = params.actionOverrides?.[id] || item.recommendedAction;
-    if (desiredAction === 'none_protected' || desiredAction === 'review_manual') {
+    if (desiredAction === 'delete_repo' || desiredAction === 'delete_vercel') {
+      deleteBlockedIds.push(id);
+      continue;
+    }
+    // Allow unarchive_repo on already-archived GitHub repos that are not protected
+    const isUnarchiveAllowed =
+      desiredAction === 'unarchive_repo' &&
+      item.kind === 'github_repo' &&
+      item.dependencyEvidence.isArchived &&
+      item.classification !== 'ACTIVE_PROTECTED' &&
+      item.classification !== 'SHARED_PROTECTED' &&
+      item.classification !== 'PRO_PROTECTED';
+
+    if (!isUnarchiveAllowed && (!item.canDelete || desiredAction === 'none_protected' || desiredAction === 'review_manual')) {
       blockedIds.push(id);
       continue;
     }
@@ -862,20 +902,33 @@ export function createCleanupProposal(params: {
     fingerprintByResourceId[id] = item.evidenceFingerprint;
   }
 
+  if (deleteBlockedIds.length > 0) {
+    return {
+      ok: false,
+      code: 'DELETE_DISABLED_IN_V3821',
+      error: `Chức năng Delete bị vô hiệu hóa trong V3.8.2.1 (chỉ hỗ trợ Archive/Unarchive GitHub và Pause/Resume Vercel an toàn): ${deleteBlockedIds.join(', ')}.`,
+      blockedIds: deleteBlockedIds,
+    };
+  }
+
   if (blockedIds.length > 0) {
     return {
       ok: false,
+      code: 'RESOURCE_PROTECTED_OR_UNKNOWN',
       error: `Bị chặn: các tài nguyên sau được bảo vệ, thiếu bằng chứng (UNKNOWN_BLOCKED) hoặc không tìm thấy trong lần quét hiện tại: ${blockedIds.join(', ')}.`,
       blockedIds,
     };
   }
+
+  const createdAtDate = params.now || new Date();
+  const expiresAtDate = new Date(createdAtDate.getTime() + APPROVAL_TTL_HOURS * 60 * 60 * 1000);
 
   return {
     ok: true,
     proposal: {
       id: makeCleanupId('clnprop'),
       scanId: params.scan.scanId,
-      createdAt: new Date().toISOString(),
+      createdAt: createdAtDate.toISOString(),
       createdBy: params.actor,
       createdRole: params.role,
       status: 'pending_owner_approval',
@@ -886,11 +939,569 @@ export function createCleanupProposal(params: {
       reasonVi: params.reasonVi.trim() || 'Đề xuất dọn dẹp tài nguyên an toàn (ưu tiên Archive / Tạm dừng).',
       ownerApprovedBy: null,
       ownerApprovedAt: null,
+      expiresAt: expiresAtDate.toISOString(),
+      approvalTtlHours: APPROVAL_TTL_HOURS,
       rejectedReason: null,
       executedAt: null,
       executionSummary: null,
       postCheckStatus: null,
     },
+  };
+}
+
+/**
+ * V3.8.2.1 Deep Evidence Scan (read-only).
+ * Tags every dimension honestly as VERIFIED | INFERRED | UNKNOWN | STALE | NOT_APPLICABLE.
+ * NEVER converts UNKNOWN into FALSE or treats STALE as fresh.
+ */
+export function runDeepEvidenceScan(params: {
+  scan: CleanupScanReport;
+  resourceIds: string[];
+  now?: Date;
+  staleAfterHours?: number;
+}): CleanupDeepScanResult {
+  const nowDate = params.now || new Date();
+  const staleMs = (params.staleAfterHours ?? 24) * 60 * 60 * 1000;
+  const requestedIds = [...new Set(params.resourceIds.map((x) => String(x || '').trim()).filter(Boolean))];
+  const byId = new Map(params.scan.items.map((item) => [item.id, item]));
+  const targets = requestedIds.length > 0
+    ? requestedIds.map((id) => byId.get(id)).filter((x): x is CleanupResourceItem => Boolean(x))
+    : params.scan.items;
+
+  let verifiedCount = 0;
+  let inferredCount = 0;
+  let unknownCount = 0;
+  let staleCount = 0;
+  let notApplicableCount = 0;
+
+  const bump = (state: CleanupEvidenceState) => {
+    if (state === 'VERIFIED') verifiedCount++;
+    else if (state === 'INFERRED') inferredCount++;
+    else if (state === 'UNKNOWN') unknownCount++;
+    else if (state === 'STALE') staleCount++;
+    else notApplicableCount++;
+  };
+
+  const scanAgeMs = Math.max(0, nowDate.getTime() - new Date(params.scan.scannedAt).getTime());
+  const isScanStale = Number.isFinite(scanAgeMs) && scanAgeMs > staleMs;
+
+  const items: CleanupDeepScanItem[] = targets.map((item) => {
+    const dep = item.dependencyEvidence;
+    const isFreshLive = params.scan.source === 'live_api' && !isScanStale;
+    const freshnessState: CleanupEvidenceState = isScanStale
+      ? 'STALE'
+      : params.scan.source === 'live_api'
+        ? 'VERIFIED'
+        : params.scan.source === 'mixed'
+          ? 'INFERRED'
+          : 'STALE';
+
+    const dims: CleanupDeepScanDimension[] = [
+      {
+        key: 'identity',
+        labelVi: 'Định danh & Chủ sở hữu',
+        state: item.exactId ? (freshnessState === 'STALE' ? 'STALE' : 'VERIFIED') : 'UNKNOWN',
+        value: `${item.exactId} (${item.ownerOrTeam || 'UNKNOWN'})`,
+        detailVi: item.exactId ? `ID chính xác từ ${item.kind}.` : 'Thiếu ID chính xác.',
+      },
+      {
+        key: 'project_mapping',
+        labelVi: 'Liên kết danh mục TTH',
+        state: item.matchedProjectCodes.length > 0 ? 'VERIFIED' : isFreshLive ? 'VERIFIED' : 'INFERRED',
+        value: item.matchedProjectCodes.length > 0 ? item.matchedProjectCodes.join(', ') : 'Chưa liên kết',
+        detailVi:
+          item.matchedProjectCodes.length > 0
+            ? `Đang khớp ${item.matchedProjectCodes.length} dự án TTH.`
+            : 'Chưa liên kết không đồng nghĩa mồ côi — cần kiểm tra đủ phụ thuộc.',
+      },
+      {
+        key: 'domains_aliases',
+        labelVi: 'Tên miền & Alias',
+        state:
+          item.kind === 'github_repo'
+            ? 'NOT_APPLICABLE'
+            : dep.evidenceComplete || dep.domains.length > 0
+              ? isScanStale
+                ? 'STALE'
+                : 'VERIFIED'
+              : 'UNKNOWN',
+        value:
+          item.kind === 'github_repo'
+            ? 'N/A'
+            : dep.domains.length > 0 || dep.aliases.length > 0
+              ? [...new Set([...dep.domains, ...dep.aliases])].join(', ')
+              : 'Không phát hiện',
+        detailVi:
+          item.kind === 'github_repo'
+            ? 'Repository GitHub không giữ DNS trực tiếp.'
+            : dep.domains.length > 0
+              ? 'Phát hiện domain/alias gắn trực tiếp.'
+              : 'Cần xác nhận từ Live Vercel API trước khi hành động.',
+      },
+      {
+        key: 'webhooks_workflows',
+        labelVi: 'Webhooks & CI Workflows',
+        state:
+          item.kind === 'vercel_project'
+            ? 'NOT_APPLICABLE'
+            : dep.webhooksCount === null || dep.workflowsCount === null
+              ? 'UNKNOWN'
+              : isScanStale
+                ? 'STALE'
+                : 'VERIFIED',
+        value:
+          item.kind === 'vercel_project'
+            ? 'N/A'
+            : `webhooks=${dep.webhooksCount ?? 'UNKNOWN'}, workflows=${dep.workflowsCount ?? 'UNKNOWN'}`,
+        detailVi:
+          item.kind === 'vercel_project'
+            ? 'Chỉ áp dụng cho GitHub repository.'
+            : dep.webhooksCount === null
+              ? 'Chưa có dữ liệu webhooks/workflows sống — KHÔNG coi là 0.'
+              : 'Đã đọc số lượng trực tiếp.',
+      },
+      {
+        key: 'cron_jobs',
+        labelVi: 'Vercel Cron Jobs',
+        state:
+          item.kind === 'github_repo'
+            ? 'NOT_APPLICABLE'
+            : dep.cronJobsCount === null
+              ? 'UNKNOWN'
+              : isScanStale
+                ? 'STALE'
+                : 'VERIFIED',
+        value: item.kind === 'github_repo' ? 'N/A' : String(dep.cronJobsCount ?? 'UNKNOWN'),
+        detailVi:
+          item.kind === 'github_repo'
+            ? 'Chỉ áp dụng cho Vercel project.'
+            : dep.cronJobsCount === null
+              ? 'Chưa xác minh cron jobs — KHÔNG coi là 0.'
+              : 'Đã xác minh cron jobs.',
+      },
+      {
+        key: 'database_dependency',
+        labelVi: 'Phụ thuộc Database (Supabase / Neon / Firebase)',
+        state:
+          dep.hasDatabaseDependency === 'unknown'
+            ? 'UNKNOWN'
+            : isScanStale
+              ? 'STALE'
+              : 'VERIFIED',
+        value:
+          dep.hasDatabaseDependency === 'unknown'
+            ? 'UNKNOWN'
+            : dep.hasDatabaseDependency
+              ? 'CÓ PHỤ THUỘC'
+              : 'Không phát hiện',
+        detailVi:
+          dep.hasDatabaseDependency === 'unknown'
+            ? 'Chưa đủ bằng chứng DB — bị chặn hành động.'
+            : dep.hasDatabaseDependency
+              ? 'Có liên kết cơ sở dữ liệu — bảo vệ nghiêm ngặt.'
+              : 'Không thấy phụ thuộc DB trong hồ sơ và scan.',
+      },
+      {
+        key: 'archive_protection',
+        labelVi: 'Quy tắc bảo vệ hệ thống',
+        state: 'VERIFIED',
+        value: item.classification,
+        detailVi: item.reasonVi,
+      },
+    ];
+
+    const blockingReasonsVi: string[] = [];
+    if (!item.canDelete) {
+      blockingReasonsVi.push(item.blockedReasonVi || 'Tài nguyên được bảo vệ hoặc chưa đủ bằng chứng.');
+    }
+    for (const d of dims) {
+      bump(d.state);
+      if (d.state === 'UNKNOWN') blockingReasonsVi.push(`Chiều "${d.labelVi}" đang UNKNOWN.`);
+      if (d.state === 'STALE') blockingReasonsVi.push(`Chiều "${d.labelVi}" đang STALE (cần quét lại live).`);
+    }
+
+    return {
+      resourceId: item.id,
+      exactId: item.exactId,
+      name: item.name,
+      kind: item.kind,
+      classification: item.classification,
+      checkedAt: nowDate.toISOString(),
+      dimensions: dims,
+      canProceedSafeAction: item.canDelete && blockingReasonsVi.length === 0,
+      blockingReasonsVi: [...new Set(blockingReasonsVi)],
+      evidenceFingerprint: item.evidenceFingerprint,
+    };
+  });
+
+  return {
+    scanId: params.scan.scanId,
+    schemaVersion: V382_VERSION,
+    deepScannedAt: nowDate.toISOString(),
+    readOnly: true,
+    requestedIds,
+    items,
+    summary: { verifiedCount, inferredCount, unknownCount, staleCount, notApplicableCount },
+  };
+}
+
+/**
+ * V3.8.2.1 Dry-Run Preview Engine (always read-only, default ON).
+ * Never invents cost savings; returns null when provider billing API is unavailable.
+ */
+export function buildDryRunPreview(params: {
+  scan: CleanupScanReport;
+  resourceIds: string[];
+  actionOverrides?: Record<string, CleanupActionType>;
+  now?: Date;
+}): CleanupDryRunPreview {
+  const byId = new Map(params.scan.items.map((item) => [item.id, item]));
+  const uniqueIds = [...new Set(params.resourceIds.map((x) => String(x || '').trim()).filter(Boolean))];
+  const items: CleanupDryRunPreviewItem[] = [];
+  const blockedIds: string[] = [];
+
+  for (const id of uniqueIds) {
+    const item = byId.get(id);
+    if (!item) {
+      blockedIds.push(id);
+      continue;
+    }
+    const requested = params.actionOverrides?.[id] || item.recommendedAction;
+    const isDelete = requested === 'delete_repo' || requested === 'delete_vercel';
+    const isProtected =
+      item.classification === 'ACTIVE_PROTECTED' ||
+      item.classification === 'SHARED_PROTECTED' ||
+      item.classification === 'PRO_PROTECTED';
+    const missingConditionsVi: string[] = [];
+
+    if (isProtected) missingConditionsVi.push(`Tài nguyên thuộc nhóm bảo vệ (${item.classification}).`);
+    if (isDelete) missingConditionsVi.push('Hành động Delete bị vô hiệu hóa trong V3.8.2.1.');
+    if (!item.dependencyEvidence.evidenceComplete) {
+      missingConditionsVi.push(...item.dependencyEvidence.missingEvidenceReasons);
+    }
+    if (!item.canDelete && requested !== 'unarchive_repo') {
+      missingConditionsVi.push(item.blockedReasonVi || 'Không đủ điều kiện hành động.');
+    }
+
+    const eligible = !isProtected && !isDelete && missingConditionsVi.length === 0;
+    if (!eligible) blockedIds.push(id);
+
+    const expectedImpactVi =
+      requested === 'archive_repo'
+        ? 'Chuyển repository sang trạng thái chỉ đọc (Archived). Mã nguồn và lịch sử Git vẫn được giữ nguyên.'
+        : requested === 'unarchive_repo'
+          ? 'Mở khóa lại repository (Unarchive) về trạng thái có thể ghi.'
+          : requested === 'pause_vercel'
+            ? 'Tạm dừng project Vercel (nếu API hỗ trợ); nếu gói/API không hỗ trợ sẽ trả hướng dẫn thủ công, KHÔNG xóa.'
+            : requested === 'resume_vercel'
+              ? 'Khôi phục hoạt động project Vercel (nếu API hỗ trợ); nếu không hỗ trợ sẽ trả hướng dẫn thủ công.'
+              : isDelete
+                ? 'Bị chặn: không thực thi Delete trong V3.8.2.1.'
+                : 'Giữ nguyên hiện trạng (chỉ đọc).';
+
+    const rollbackPlanVi =
+      requested === 'archive_repo'
+        ? 'Chạy Unarchive (PATCH { archived: false }) trên GitHub.'
+        : requested === 'unarchive_repo'
+          ? 'Chạy Archive lại (PATCH { archived: true }) trên GitHub.'
+          : requested === 'pause_vercel'
+            ? 'Bấm Unpause / Resume trong Vercel Dashboard hoặc gọi Resume API.'
+            : 'Không cần hoàn tác (không thay đổi).';
+
+    items.push({
+      resourceId: item.id,
+      exactId: item.exactId,
+      name: item.name,
+      kind: item.kind,
+      classification: item.classification,
+      plannedAction: requested,
+      riskLevel: item.riskLevel,
+      dependencies: {
+        matchedProjectCodes: item.matchedProjectCodes,
+        domains: item.dependencyEvidence.domains,
+        aliases: item.dependencyEvidence.aliases,
+        webhooksCount: item.dependencyEvidence.webhooksCount,
+        workflowsCount: item.dependencyEvidence.workflowsCount,
+        cronJobsCount: item.dependencyEvidence.cronJobsCount,
+        hasDatabaseDependency: item.dependencyEvidence.hasDatabaseDependency,
+      },
+      evidenceSummary: item.dependencyEvidence.evidenceComplete
+        ? `Đầy đủ bằng chứng (fingerprint: ${item.evidenceFingerprint})`
+        : `Thiếu bằng chứng (${item.dependencyEvidence.missingEvidenceReasons.length} mục)`,
+      expectedImpactVi,
+      backupPlanVi: item.backupPlanVi,
+      rollbackPlanVi,
+      missingConditionsVi,
+      actualMonthlyCostUsd: null,
+      eligibleForApproval: eligible,
+      evidenceFingerprint: item.evidenceFingerprint,
+    });
+  }
+
+  return {
+    previewId: makeCleanupId('clndry'),
+    schemaVersion: V382_VERSION,
+    generatedAt: (params.now || new Date()).toISOString(),
+    dryRun: true,
+    sourceScanId: params.scan.scanId,
+    items,
+    blockedIds,
+    deleteDisabledNoteVi: 'Delete bị tắt hoàn toàn trong V3.8.2.1 — chỉ hỗ trợ Archive/Unarchive GitHub & Pause/Resume Vercel an toàn.',
+    costNoteVi: 'Chi phí thực tế để null khi nhà cung cấp chưa trả billing API — tuyệt đối không bịa số tiền tiết kiệm.',
+  };
+}
+
+function sanitizeExportString(value: string): string {
+  return value
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/apikey[=:]\s*[^\s&]+/gi, 'apikey=[REDACTED]')
+    .replace(/postgres(ql)?:\/\/[^/\s]+:[^@\s]+@/gi, 'postgresql://[REDACTED]@')
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[REDACTED_JWT]')
+    .replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|vcp_[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED_TOKEN]');
+}
+
+function stripSecretsDeep(value: unknown): unknown {
+  if (typeof value === 'string') return sanitizeExportString(value);
+  if (Array.isArray(value)) return value.map(stripSecretsDeep);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/(token|secret|password|api_?key|authorization|cookie|connection_?string|database_?url)/i.test(k)) {
+        continue;
+      }
+      out[k] = stripSecretsDeep(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * V3.8.2.1 Export Hotfix: builds clean, secret-stripped JSON or CSV exports across all 6 scopes.
+ */
+export function formatCleanupExportPayload(params: {
+  scope: CleanupExportScope;
+  format: 'json' | 'csv';
+  report: CleanupScanReport;
+  filteredIds?: string[];
+  selectedIds?: string[];
+  dryRunPreview?: CleanupDryRunPreview | null;
+  proposals?: CleanupApprovalProposal[];
+  logs?: CleanupAuditLogEntry[];
+}): { filename: string; contentType: string; body: string } {
+  const { scope, format, report } = params;
+  const proposals = params.proposals || [];
+  const logs = params.logs || [];
+
+  const approvalStatusByResource = new Map<string, string>();
+  for (const prop of proposals) {
+    for (const rid of prop.resourceIds) {
+      if (!approvalStatusByResource.has(rid)) {
+        approvalStatusByResource.set(rid, `${prop.status} (${prop.id})`);
+      }
+    }
+  }
+
+  let itemsToExport = report.items;
+  if (scope === 'filtered' && Array.isArray(params.filteredIds)) {
+    const set = new Set(params.filteredIds);
+    itemsToExport = report.items.filter((i) => set.has(i.id));
+  } else if (scope === 'selected' && Array.isArray(params.selectedIds)) {
+    const set = new Set(params.selectedIds);
+    itemsToExport = report.items.filter((i) => set.has(i.id));
+  } else if (scope === 'unknown_evidence') {
+    itemsToExport = report.items.filter(
+      (i) => i.classification === 'UNKNOWN_BLOCKED' || !i.dependencyEvidence.evidenceComplete
+    );
+  }
+
+  const baseName = `tth-cleanup-${scope}-v${V382_VERSION}-${report.scanId}`;
+
+  if (scope === 'logs') {
+    if (format === 'csv') {
+      const headers = ['id', 'at', 'actor', 'role', 'action', 'dryRun', 'targetIds', 'resultSummary', 'postCheckStatus'];
+      const rows = logs.map((l) =>
+        [l.id, l.at, l.actor, l.role, l.action, l.dryRun, l.targetIds.join('; '), l.resultSummary, l.postCheckStatus || '']
+          .map(csvEscapeCell)
+          .join(',')
+      );
+      return {
+        filename: `${baseName}.csv`,
+        contentType: 'text/csv; charset=utf-8',
+        body: [headers.map(csvEscapeCell).join(','), ...rows].join('\n'),
+      };
+    }
+    return {
+      filename: `${baseName}.json`,
+      contentType: 'application/json; charset=utf-8',
+      body: JSON.stringify(
+        stripSecretsDeep({
+          version: V382_VERSION,
+          scope,
+          scannedAt: report.scannedAt,
+          source: report.source,
+          proposals,
+          logs,
+        }),
+        null,
+        2
+      ),
+    };
+  }
+
+  if (scope === 'dry_run') {
+    const preview = params.dryRunPreview || buildDryRunPreview({
+      scan: report,
+      resourceIds: params.selectedIds && params.selectedIds.length > 0 ? params.selectedIds : itemsToExport.map((i) => i.id),
+    });
+    if (format === 'csv') {
+      const headers = ['version', 'scannedAt', 'source', 'resourceId', 'provider', 'projectMapping', 'classification', 'action', 'risk', 'eligibleForApproval', 'expectedImpactVi', 'backupPlanVi', 'rollbackPlanVi', 'missingConditionsVi'];
+      const rows = preview.items.map((it) =>
+        [
+          V382_VERSION,
+          report.scannedAt,
+          report.source,
+          it.resourceId,
+          it.kind,
+          it.dependencies.matchedProjectCodes.join('; '),
+          it.classification,
+          it.plannedAction,
+          it.riskLevel,
+          it.eligibleForApproval,
+          it.expectedImpactVi,
+          it.backupPlanVi,
+          it.rollbackPlanVi,
+          it.missingConditionsVi.join('; '),
+        ]
+          .map(csvEscapeCell)
+          .join(',')
+      );
+      return {
+        filename: `${baseName}.csv`,
+        contentType: 'text/csv; charset=utf-8',
+        body: [headers.map(csvEscapeCell).join(','), ...rows].join('\n'),
+      };
+    }
+    return {
+      filename: `${baseName}.json`,
+      contentType: 'application/json; charset=utf-8',
+      body: JSON.stringify(
+        stripSecretsDeep({
+          version: V382_VERSION,
+          scope,
+          scannedAt: report.scannedAt,
+          source: report.source,
+          dryRunPreview: preview,
+        }),
+        null,
+        2
+      ),
+    };
+  }
+
+  const normalizedRows = itemsToExport.map((item) => ({
+    version: V382_VERSION,
+    scannedAt: report.scannedAt,
+    source: report.source,
+    resourceId: item.id,
+    exactId: item.exactId,
+    name: item.name,
+    provider: item.kind === 'github_repo' ? 'github' : 'vercel',
+    projectMapping: item.matchedProjectCodes,
+    classification: item.classification,
+    dependencies: {
+      domains: item.dependencyEvidence.domains,
+      aliases: item.dependencyEvidence.aliases,
+      webhooksCount: item.dependencyEvidence.webhooksCount,
+      workflowsCount: item.dependencyEvidence.workflowsCount,
+      cronJobsCount: item.dependencyEvidence.cronJobsCount,
+      hasDatabaseDependency: item.dependencyEvidence.hasDatabaseDependency,
+      evidenceComplete: item.dependencyEvidence.evidenceComplete,
+    },
+    risk: item.riskLevel,
+    action: item.recommendedAction,
+    approvalStatus: approvalStatusByResource.get(item.id) || 'none',
+    reasonVi: item.reasonVi,
+    backupPlanVi: item.backupPlanVi,
+    blockedReasonVi: item.blockedReasonVi || '',
+    evidenceFingerprint: item.evidenceFingerprint,
+  }));
+
+  if (format === 'csv') {
+    const headers = [
+      'version',
+      'scannedAt',
+      'source',
+      'resourceId',
+      'exactId',
+      'name',
+      'provider',
+      'projectMapping',
+      'classification',
+      'domains',
+      'webhooksCount',
+      'workflowsCount',
+      'cronJobsCount',
+      'hasDatabaseDependency',
+      'evidenceComplete',
+      'risk',
+      'action',
+      'approvalStatus',
+      'reasonVi',
+      'backupPlanVi',
+      'blockedReasonVi',
+      'evidenceFingerprint',
+    ];
+    const rows = normalizedRows.map((r) =>
+      [
+        r.version,
+        r.scannedAt,
+        r.source,
+        r.resourceId,
+        r.exactId,
+        r.name,
+        r.provider,
+        r.projectMapping.join('; '),
+        r.classification,
+        r.dependencies.domains.join('; '),
+        r.dependencies.webhooksCount ?? 'UNKNOWN',
+        r.dependencies.workflowsCount ?? 'UNKNOWN',
+        r.dependencies.cronJobsCount ?? 'UNKNOWN',
+        r.dependencies.hasDatabaseDependency,
+        r.dependencies.evidenceComplete,
+        r.risk,
+        r.action,
+        r.approvalStatus,
+        r.reasonVi,
+        r.backupPlanVi,
+        r.blockedReasonVi,
+        r.evidenceFingerprint,
+      ]
+        .map(csvEscapeCell)
+        .join(',')
+    );
+    return {
+      filename: `${baseName}.csv`,
+      contentType: 'text/csv; charset=utf-8',
+      body: [headers.map(csvEscapeCell).join(','), ...rows].join('\n'),
+    };
+  }
+
+  return {
+    filename: `${baseName}.json`,
+    contentType: 'application/json; charset=utf-8',
+    body: JSON.stringify(
+      stripSecretsDeep({
+        version: V382_VERSION,
+        scope,
+        scannedAt: report.scannedAt,
+        source: report.source,
+        totalExported: normalizedRows.length,
+        items: normalizedRows,
+      }),
+      null,
+      2
+    ),
   };
 }
 

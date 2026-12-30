@@ -333,6 +333,17 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
     setSelectedProjectIds((prev) => [...new Set([...prev, ...filteredIds])]);
   };
 
+  const handleSelectAllActiveOnly = () => {
+    const activeOnlyIds = activeProjects
+      .filter((p) => {
+        const cls = p.resources?.registryClass;
+        if (cls) return cls === 'active';
+        return p.status !== 'ARCHIVED' && p.status !== 'PAUSED' && !p.isDeleted;
+      })
+      .map((p) => p.id);
+    setSelectedProjectIds(activeOnlyIds);
+  };
+
   const handleClearSelectedProjects = () => {
     setSelectedProjectIds([]);
   };
@@ -601,7 +612,7 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            {tr(lang, 'AI Software Factory · V3.8.2', 'AI Software Factory · V3.8.2')}
+            {tr(lang, 'AI Software Factory · V3.8.2.1', 'AI Software Factory · V3.8.2.1')}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {tr(
@@ -735,7 +746,14 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
                       (Hiện hữu: {activeProjects.length} · Thùng rác tách riêng: {trashedProjectsCount})
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSelectAllActiveOnly}
+                      className="rounded border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 text-[10px] font-medium text-blue-800 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer"
+                    >
+                      Chọn tất cả Active
+                    </button>
                     <button
                       type="button"
                       onClick={handleSelectAllFiltered}

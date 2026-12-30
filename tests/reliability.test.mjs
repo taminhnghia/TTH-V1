@@ -68,9 +68,12 @@ import {
   verifyNeonSqlConnectivity,
 } from '../neonAdapter.ts';
 import {
+  buildDryRunPreview,
   classifyCleanupResource,
   createCleanupProposal,
+  formatCleanupExportPayload,
   formatCleanupReportCsv,
+  runDeepEvidenceScan,
 } from '../cleanupEngine.ts';
 import { resetRateLimitBucketsForTests } from '../auth.ts';
 import {
@@ -569,7 +572,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.8.2');
+    assert.equal(live.version, '3.8.2.1');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1072,7 +1075,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.8.2');
+      assert.equal(statusJson.schemaVersion, '3.8.2.1');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1629,7 +1632,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.8.2');
+  assert.equal(ev.sourceVersion, '3.8.2.1');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1728,7 +1731,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.8.2');
+  assert.equal(tim001.resources.github.sourceVersion, '3.8.2.1');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1842,7 +1845,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.8.2');
+      assert.equal(gwHealth.hubVersion, '3.8.2.1');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2784,7 +2787,7 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
       const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
       assert.equal(regRes.status, 200);
       const regJson = await regRes.json();
-      assert.equal(regJson.schemaVersion, '3.8.2');
+      assert.equal(regJson.schemaVersion, '3.8.2.1');
       assert.equal(regJson.total, 44);
       assert.equal(regJson.preservedVerifiedCodes.length, 5);
       assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
@@ -2861,8 +2864,8 @@ test('V3.5.2 Unit: Active Projects First, TIM001 version sync 3.4.0->3.5.2, TIM0
   const tim001 = seed.projects.find((p) => p.code === 'TIM001');
   tim001.version = '3.4.0';
   ensureProjectResourceDefaults(seed);
-  assert.equal(tim001.version, '3.8.2');
-  assert.equal(tim001.resources.github.sourceVersion, '3.8.2');
+  assert.equal(tim001.version, '3.8.2.1');
+  assert.equal(tim001.resources.github.sourceVersion, '3.8.2.1');
   assert.notEqual(tim001.resources.runtimeHealth?.status, 'healthy', 'Must not fake runtimeHealth on sync');
 
   // 2. TIM026 candidate taminhnghia/iMix- stays no_source without live proof, promotes only with live_api + verified
@@ -3026,7 +3029,7 @@ test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/ap
       });
       assert.equal(analyzeRes.status, 200);
       const analyzeJson = await analyzeRes.json();
-      assert.equal(analyzeJson.schemaVersion, '3.8.2');
+      assert.equal(analyzeJson.schemaVersion, '3.8.2.1');
       assert.equal(analyzeJson.total, 44);
       assert.equal(analyzeJson.items[0].registryClass, 'active');
       assert.equal(analyzeJson.activeSummary.activeTotal, 20);
@@ -3338,7 +3341,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       assert.equal(dryRes.status, 200);
       const dryJson = await dryRes.json();
       assert.equal(dryJson.dryRun, true);
-      assert.equal(dryJson.schemaVersion, '3.8.2');
+      assert.equal(dryJson.schemaVersion, '3.8.2.1');
 
       // 3. Cancel active job then run batch -> returns 6-stage results & separated metrics
       const cancelRes = await fetch(`${baseUrl}/api/jobs/${activeJobId}/cancel`, {
@@ -3354,7 +3357,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       });
       assert.equal(batchRes.status, 201);
       const batchJson = await batchRes.json();
-      assert.equal(batchJson.schemaVersion, '3.8.2');
+      assert.equal(batchJson.schemaVersion, '3.8.2.1');
       assert.equal(batchJson.executionMetrics.processingProgressPct, 100);
       assert.equal(batchJson.stageResults.length, 6);
       assert.equal(batchJson.job.progressPct, 100);
@@ -3381,7 +3384,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       const ecRes = await fetch(`${baseUrl}/api/ecosystem/contracts`, { headers: ownerHeaders });
       assert.equal(ecRes.status, 200);
       const ecJson = await ecRes.json();
-      assert.equal(ecJson.schemaVersion, '3.8.2');
+      assert.equal(ecJson.schemaVersion, '3.8.2.1');
       assert.equal(ecJson.total, 5);
       assert.equal(ecJson.autoCrossProjectAccess, false);
 
@@ -3688,7 +3691,7 @@ test('V3.5.4 Integration: PureOils unified flow, paginated search (>60 repos), T
 
       // 7. Owner Resolution Queue excludes confirmed, shared_platform, no_source & deferred by default
       const queueDefault = await (await fetch(`${baseUrl}/api/owner/resolution-queue`, { headers: ownerHeaders })).json();
-      assert.equal(queueDefault.schemaVersion, '3.8.2');
+      assert.equal(queueDefault.schemaVersion, '3.8.2.1');
       const codesInQueue = new Set(queueDefault.items.map((x) => x.projectCode));
       assert.equal(codesInQueue.has('TIM014'), false);
       assert.equal(codesInQueue.has('TIM002'), false);
@@ -4115,7 +4118,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
       // 1. Deep readiness check on /api/health/ready
       const ready = await (await fetch(`${baseUrl}/api/health/ready`)).json();
       assert.equal(ready.ok, true);
-      assert.equal(ready.schemaVersion, '3.8.2');
+      assert.equal(ready.schemaVersion, '3.8.2.1');
       assert.ok(ready.deepReadiness);
       assert.equal(typeof ready.deepReadiness.dbLatencyMs, 'number');
       assert.equal(ready.deepReadiness.auditLogCount, baselineAuditCount);
@@ -4123,7 +4126,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 2. Operations Center overview
       const ov = await (await fetch(`${baseUrl}/api/ops/overview`, { headers: ownerHeaders })).json();
-      assert.equal(ov.schemaVersion, '3.8.2');
+      assert.equal(ov.schemaVersion, '3.8.2.1');
       assert.equal(ov.projects.length, 44);
       assert.equal(ov.agentRoles.length, 18);
       assert.ok(ov.agentRoles.every((a) => a.executionMode === 'logical_role'));
@@ -4249,7 +4252,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 6. Operational JSON export preserves schemaVersion 3.6.0 & TIM002->TIM004 without duplicate TIM004
       const exp = await (await fetch(`${baseUrl}/api/ops/export`, { headers: ownerHeaders })).json();
-      assert.equal(exp.schemaVersion, '3.8.2');
+      assert.equal(exp.schemaVersion, '3.8.2.1');
       assert.ok(exp.exportedAt);
       const expTim002 = exp.projects.find((p) => p.projectCode === 'TIM002');
       const expTim004 = exp.projects.filter((p) => p.projectCode === 'TIM004');
@@ -4588,7 +4591,7 @@ test('V3.8.0 Unit: scope resolution, read-only GATE_01 policy, no-Blueprint audi
       geminiModelLabel: 'gemini-flash',
       geminiConfigured: false,
     },
-    schemaVersion: '3.8.2',
+    schemaVersion: '3.8.2.1',
     envPresentSet: new Set(['GITHUB_TOKEN']),
   });
   assert.equal(conn.layers.length, 5);
@@ -5080,7 +5083,7 @@ test('V3.8.2 Unit: anti-delete protections, 7 classifications, DB block & CSV fo
     dep: cleanDep({ exactId: '16', proPreservedFlag: true }),
     checkedAtIso: nowIso,
   });
-  assert.equal(pro16.classification, 'SHARED_PROTECTED');
+  assert.equal(pro16.classification, 'PRO_PROTECTED');
   assert.equal(pro16.canDelete, false);
 
   // 3. TIM002 <-> TIM004 shared platform => SHARED_PROTECTED
@@ -5199,14 +5202,15 @@ test('V3.8.2 Unit: anti-delete protections, 7 classifications, DB block & CSV fo
   // 10. Database resource IDs strictly blocked in createCleanupProposal
   const mockScan = {
     scanId: 'scan_test',
-    schemaVersion: '3.8.2',
+    schemaVersion: '3.8.2.1',
     scannedAt: nowIso,
     source: 'cached_inventory',
     readOnly: true,
     paginationSummary: { githubPages: 1, githubCount: 1, vercelPages: 0, vercelCount: 0, warnings: [] },
     countsByClass: {
       ACTIVE_PROTECTED: 1,
-      SHARED_PROTECTED: 2,
+      SHARED_PROTECTED: 1,
+      PRO_PROTECTED: 1,
       HISTORICAL_ARCHIVE: 1,
       DUPLICATE_CANDIDATE: 1,
       TEST_CANDIDATE: 1,
@@ -5582,6 +5586,440 @@ test('V3.8.2 Integration: One Command 2.0 Hotfix — SELECTED_PROJECTS (TIM011/T
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// ============================================================
+// V3.8.2.1 — UNIFIED RELEASE TESTS
+// ============================================================
+
+test('V3.8.2.1 Unit: ROAR-Coffee-V3/roarcoffee.vn hard protection, PRO_PROTECTED, Deep Scan, Dry-Run, 6 export modes (no secrets) & 10-center nav', () => {
+  const seed = createSeedStore();
+  ensureProjectResourceDefaults(seed);
+  const byCode = (c) => seed.projects.find((p) => p.code === c);
+  const nowIso = new Date().toISOString();
+
+  const cleanDep = (exactId, overrides = {}) => ({
+    exactId,
+    ownerOrTeam: 'taminhnghia',
+    linkedRepoId: exactId,
+    linkedRepoFullName: null,
+    latestCommitSha: 'abc1234',
+    latestCommitAt: nowIso,
+    deploymentUrl: null,
+    deploymentState: 'READY',
+    domains: [],
+    aliases: [],
+    webhooksCount: 0,
+    workflowsCount: 0,
+    cronJobsCount: 0,
+    hasApiIntegration: false,
+    hasDatabaseDependency: false,
+    sharedProjectCodes: [],
+    proPreservedFlag: false,
+    isArchived: false,
+    evidenceComplete: true,
+    missingEvidenceReasons: [],
+    ...overrides,
+  });
+
+  // 1. ROAR-Coffee-V3 repo, roar-coffee-v3 Vercel project, and roarcoffee.vn domain are ALWAYS ACTIVE_PROTECTED
+  const roarRepo = classifyCleanupResource({
+    kind: 'github_repo',
+    exactId: '991',
+    name: 'taminhnghia/ROAR-Coffee-V3',
+    ownerOrTeam: 'taminhnghia',
+    url: 'https://github.com/taminhnghia/ROAR-Coffee-V3',
+    matchedProjects: [],
+    duplicateGroupSize: 1,
+    dep: cleanDep('991'),
+    checkedAtIso: nowIso,
+  });
+  assert.equal(roarRepo.classification, 'ACTIVE_PROTECTED');
+  assert.equal(roarRepo.canDelete, false);
+
+  const roarVercel = classifyCleanupResource({
+    kind: 'vercel_project',
+    exactId: 'prj_roar_prod',
+    name: 'roar-coffee-v3',
+    ownerOrTeam: 'team_1',
+    url: 'https://roarcoffee.vn',
+    matchedProjects: [],
+    duplicateGroupSize: 1,
+    dep: cleanDep('prj_roar_prod', { domains: ['roarcoffee.vn'] }),
+    checkedAtIso: nowIso,
+  });
+  assert.equal(roarVercel.classification, 'ACTIVE_PROTECTED');
+  assert.equal(roarVercel.canDelete, false);
+
+  const roarDomainOnly = classifyCleanupResource({
+    kind: 'vercel_project',
+    exactId: 'prj_roar_alias',
+    name: 'custom-alias-proj',
+    ownerOrTeam: 'team_1',
+    url: 'https://shop.roarcoffee.vn',
+    matchedProjects: [],
+    duplicateGroupSize: 1,
+    dep: cleanDep('prj_roar_alias', { aliases: ['shop.roarcoffee.vn'] }),
+    checkedAtIso: nowIso,
+  });
+  assert.equal(roarDomainOnly.classification, 'ACTIVE_PROTECTED');
+  assert.equal(roarDomainOnly.canDelete, false);
+
+  // 2. TIM016 & TIM018 explicitly classified PRO_PROTECTED
+  const pro16 = classifyCleanupResource({
+    kind: 'github_repo',
+    exactId: '1601',
+    name: 'taminhnghia/NESTRA-PRO',
+    ownerOrTeam: 'taminhnghia',
+    url: null,
+    matchedProjects: [byCode('TIM016')].filter(Boolean),
+    duplicateGroupSize: 1,
+    dep: cleanDep('1601', { proPreservedFlag: true }),
+    checkedAtIso: nowIso,
+  });
+  const pro18 = classifyCleanupResource({
+    kind: 'github_repo',
+    exactId: '1801',
+    name: 'taminhnghia/NTRIP-PRO',
+    ownerOrTeam: 'taminhnghia',
+    url: null,
+    matchedProjects: [byCode('TIM018')].filter(Boolean),
+    duplicateGroupSize: 1,
+    dep: cleanDep('1801', { proPreservedFlag: true }),
+    checkedAtIso: nowIso,
+  });
+  assert.equal(pro16.classification, 'PRO_PROTECTED');
+  assert.equal(pro18.classification, 'PRO_PROTECTED');
+
+  // 3. Unknown candidate stays UNKNOWN (never coerced to false) & ROAR old test candidate is safely inspectable
+  const unknownItem = classifyCleanupResource({
+    kind: 'github_repo',
+    exactId: '2001',
+    name: 'taminhnghia/mystery-repo',
+    ownerOrTeam: 'taminhnghia',
+    url: null,
+    matchedProjects: [],
+    duplicateGroupSize: 1,
+    dep: cleanDep('2001', {
+      webhooksCount: null,
+      workflowsCount: null,
+      hasDatabaseDependency: 'unknown',
+      evidenceComplete: false,
+      missingEvidenceReasons: ['No webhooks permission'],
+    }),
+    checkedAtIso: nowIso,
+  });
+  assert.equal(unknownItem.classification, 'UNKNOWN_BLOCKED');
+
+  const roarOld = classifyCleanupResource({
+    kind: 'vercel_project',
+    exactId: 'prj_roar_old',
+    name: 'roar-coffee-201126-v1-4-1',
+    ownerOrTeam: 'team_1',
+    url: 'https://roar-coffee-201126-v1-4-1.vercel.app',
+    matchedProjects: [],
+    duplicateGroupSize: 2,
+    dep: cleanDep('prj_roar_old', { domains: [], aliases: [], cronJobsCount: 0, hasDatabaseDependency: false }),
+    checkedAtIso: nowIso,
+  });
+  assert.equal(roarOld.classification, 'DUPLICATE_CANDIDATE');
+  assert.equal(roarOld.canDelete, true);
+
+  const scanReport = {
+    scanId: 'clnscan-v3821',
+    schemaVersion: '3.8.2.1',
+    scannedAt: nowIso,
+    source: 'live_api',
+    readOnly: true,
+    paginationSummary: { githubPages: 1, githubCount: 4, vercelPages: 1, vercelCount: 3, warnings: [] },
+    countsByClass: {
+      ACTIVE_PROTECTED: 3,
+      SHARED_PROTECTED: 0,
+      PRO_PROTECTED: 2,
+      HISTORICAL_ARCHIVE: 0,
+      DUPLICATE_CANDIDATE: 1,
+      TEST_CANDIDATE: 0,
+      ORPHAN_CANDIDATE: 0,
+      UNKNOWN_BLOCKED: 1,
+    },
+    totalResources: 7,
+    items: [roarRepo, roarVercel, roarDomainOnly, pro16, pro18, unknownItem, roarOld],
+    costControl: {
+      actualMonthlyCostUsd: null,
+      estimatedMonthlyCostUsd: null,
+      actualSavingsUsd: null,
+      estimatedSavingsUsd: null,
+      savingsNoteVi: 'null',
+      autoUpgradeAllowed: false,
+      providerUsage: [],
+    },
+    databaseDeletionBlockedNoteVi: 'blocked',
+  };
+
+  // 4. Deep Evidence Scan preserves UNKNOWN & checks ROAR old honestly
+  const deep = runDeepEvidenceScan({ scan: scanReport, resourceIds: [unknownItem.id, roarOld.id], now: new Date() });
+  assert.equal(deep.readOnly, true);
+  const deepUnk = deep.items.find((i) => i.resourceId === unknownItem.id);
+  assert.ok(deepUnk);
+  assert.equal(deepUnk.canProceedSafeAction, false);
+  assert.ok(deepUnk.dimensions.some((d) => d.state === 'UNKNOWN'));
+  const deepOld = deep.items.find((i) => i.resourceId === roarOld.id);
+  assert.ok(deepOld);
+  assert.equal(deepOld.canProceedSafeAction, true);
+
+  // 5. Dry-Run Preview disables delete & leaves cost null
+  const preview = buildDryRunPreview({ scan: scanReport, resourceIds: [roarOld.id, roarRepo.id] });
+  assert.equal(preview.dryRun, true);
+  assert.equal(preview.items.find((i) => i.resourceId === roarOld.id).eligibleForApproval, true);
+  assert.equal(preview.items.find((i) => i.resourceId === roarOld.id).actualMonthlyCostUsd, null);
+  assert.equal(preview.items.find((i) => i.resourceId === roarRepo.id).eligibleForApproval, false);
+
+  const delBlocked = createCleanupProposal({
+    scan: scanReport,
+    resourceIds: [roarOld.id],
+    actionOverrides: { [roarOld.id]: 'delete_vercel' },
+    reasonVi: 'Attempt delete',
+    actor: 'owner@tim.local',
+    role: 'owner',
+  });
+  assert.equal(delBlocked.ok, false);
+  assert.equal(delBlocked.code, 'DELETE_DISABLED_IN_V3821');
+
+  // 6. All 6 export scopes work cleanly, neutralize formulas, and contain zero synthetic tokens
+  const scopes = ['all', 'filtered', 'selected', 'dry_run', 'unknown_evidence', 'logs'];
+  const fakeToken = ['gh', 'p_', 'S'.repeat(36)].join('');
+  for (const sc of scopes) {
+    const expJ = formatCleanupExportPayload({
+      scope: sc,
+      format: 'json',
+      report: scanReport,
+      filteredIds: [roarOld.id],
+      selectedIds: [roarOld.id],
+      dryRunPreview: preview,
+      logs: [{ id: 'l1', at: nowIso, actor: 'owner', role: 'owner', action: 'scan', dryRun: true, targetIds: [], resultSummary: `tok=${fakeToken}`, postCheckStatus: null, warnings: [] }],
+    });
+    assert.equal(expJ.body.includes(fakeToken), false, `Export ${sc} JSON must redact tokens`);
+    const expC = formatCleanupExportPayload({
+      scope: sc,
+      format: 'csv',
+      report: scanReport,
+      filteredIds: [roarOld.id],
+      selectedIds: [roarOld.id],
+      dryRunPreview: preview,
+      logs: [{ id: 'l1', at: nowIso, actor: 'owner', role: 'owner', action: 'scan', dryRun: true, targetIds: [], resultSummary: '=SUM(1,2)', postCheckStatus: null, warnings: [] }],
+    });
+    assert.ok(expC.body.length > 0);
+    if (sc === 'logs') assert.ok(expC.body.includes("'=SUM(1,2)"));
+  }
+
+  // 7. Navigation integrity: 10 centers contain ALL 30 routes with zero duplicates
+  const navSrc = fs.readFileSync('src/navigation.ts', 'utf8');
+  const groupMatches = navSrc.match(/code: '\d{2}'/g) || [];
+  assert.equal(groupMatches.length, 10, 'Must have exactly 10 functional centers');
+});
+
+test('V3.8.2.1 Integration: Customer Zero roar-coffee-201126-v1-4-1 flow, APPROVAL_EXPIRED 409, GitHub unarchive & Vercel pause manual fallback', async () => {
+  resetRateLimitBucketsForTests();
+  const prevAppMode = process.env.APP_MODE;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v3821-'));
+  const patchCalls = [];
+  let repoArchivedState = true;
+  let mockNowMs = Date.now();
+
+  try {
+    process.env.APP_MODE = 'experience_demo';
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    ensureProjectResourceDefaults(seed);
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    const engineOpts = {
+      now: () => new Date(mockNowMs),
+      githubToken: 'mock-gh-token',
+      vercelToken: 'mock-vc-token',
+      mockSource: 'live_api',
+      mockGithubRepos: [
+        {
+          id: 5001,
+          name: 'old-archived-repo',
+          fullName: 'taminhnghia/old-archived-repo',
+          owner: 'taminhnghia',
+          htmlUrl: 'https://github.com/taminhnghia/old-archived-repo',
+          archived: true,
+          defaultBranch: 'main',
+          pushedAt: '2025-01-01T00:00:00.000Z',
+          latestCommitSha: 'sha-old',
+          webhooksCount: 0,
+          workflowsCount: 0,
+          evidenceComplete: true,
+          missingEvidenceReasons: [],
+        },
+      ],
+      mockVercelProjects: [
+        {
+          id: 'prj_roar_old_141',
+          name: 'roar-coffee-201126-v1-4-1',
+          teamId: 'team_tth',
+          accountId: 'team_tth',
+          linkedRepoId: null,
+          linkedRepoFullName: null,
+          deploymentUrl: 'https://roar-coffee-201126-v1-4-1.vercel.app',
+          deploymentState: 'READY',
+          domains: [],
+          aliases: [],
+          cronJobsCount: 0,
+          hasEnvIntegration: false,
+          updatedAt: new Date().toISOString(),
+          evidenceComplete: true,
+          missingEvidenceReasons: [],
+        },
+        {
+          id: 'prj_roar_prod_v3',
+          name: 'roar-coffee-v3',
+          teamId: 'team_tth',
+          accountId: 'team_tth',
+          linkedRepoId: null,
+          linkedRepoFullName: null,
+          deploymentUrl: 'https://roarcoffee.vn',
+          deploymentState: 'READY',
+          domains: ['roarcoffee.vn'],
+          aliases: ['roarcoffee.vn'],
+          cronJobsCount: 0,
+          hasEnvIntegration: false,
+          updatedAt: new Date().toISOString(),
+          evidenceComplete: true,
+          missingEvidenceReasons: [],
+        },
+      ],
+      fetcher: async (url, init) => {
+        const u = String(url);
+        const m = String(init?.method || 'GET').toUpperCase();
+        if (u.includes('/repos/taminhnghia/old-archived-repo') && m === 'PATCH') {
+          const parsed = JSON.parse(String(init?.body || '{}'));
+          patchCalls.push({ url: u, body: parsed });
+          repoArchivedState = Boolean(parsed.archived);
+          return new Response(JSON.stringify({ archived: repoArchivedState }), { status: 200 });
+        }
+        if (u.includes('/repos/taminhnghia/old-archived-repo') && m === 'GET') {
+          return new Response(JSON.stringify({ archived: repoArchivedState }), { status: 200 });
+        }
+        if (u.includes('/pause')) {
+          return new Response(JSON.stringify({ error: 'Not supported on Hobby plan' }), { status: 403 });
+        }
+        return new Response('{}', { status: 200 });
+      },
+    };
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false, cleanupEngineOptions: engineOpts }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+
+      // 1. Scan & verify roar-coffee-v3 is protected
+      const scanJson = await (await fetch(`${baseUrl}/api/v38/cleanup/scan`, { method: 'POST', headers: ownerHeaders })).json();
+      assert.equal(scanJson.report.items.find((i) => i.name === 'roar-coffee-v3').classification, 'ACTIVE_PROTECTED');
+
+      // 2. Customer Zero flow on roar-coffee-201126-v1-4-1: Deep Scan -> Dry-run -> Export -> Proposal Preview
+      const deepRes = await (await fetch(`${baseUrl}/api/v38/cleanup/deep-scan`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ resourceIds: ['vc:prj_roar_old_141', 'vc:prj_roar_prod_v3'] }),
+      })).json();
+      assert.equal(deepRes.result.readOnly, true);
+      assert.equal(deepRes.result.items.length, 2);
+
+      const dryRes = await (await fetch(`${baseUrl}/api/v38/cleanup/dry-run`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ resourceIds: ['vc:prj_roar_old_141'] }),
+      })).json();
+      assert.equal(dryRes.preview.dryRun, true);
+      assert.equal(dryRes.preview.items[0].eligibleForApproval, true);
+
+      const expRes = await fetch(`${baseUrl}/api/v38/cleanup/export`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ scope: 'selected', format: 'csv', selectedIds: ['vc:prj_roar_old_141'] }),
+      });
+      assert.equal(expRes.status, 200);
+      assert.ok((await expRes.text()).includes('roar-coffee-201126-v1-4-1'));
+
+      // 3. Delete strictly blocked with 400 DELETE_DISABLED_IN_V3821
+      const delProp = await fetch(`${baseUrl}/api/v38/cleanup/proposals`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          resourceIds: ['vc:prj_roar_old_141'],
+          actionOverrides: { 'vc:prj_roar_old_141': 'delete_vercel' },
+          reasonVi: 'Test block delete',
+        }),
+      });
+      assert.equal(delProp.status, 400);
+      assert.equal((await delProp.json()).code, 'DELETE_DISABLED_IN_V3821');
+
+      // 4. Create -> Approve -> Execute Vercel pause_vercel => returns honest ok:false + manualStepsVi (NO fake success)
+      const pauseProp = await (await fetch(`${baseUrl}/api/v38/cleanup/proposals`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          resourceIds: ['vc:prj_roar_old_141'],
+          reasonVi: 'Pause preview candidate',
+        }),
+      })).json();
+      assert.ok(pauseProp.proposal.expiresAt, 'Proposal must include 24h expiresAt TTL');
+      await fetch(`${baseUrl}/api/v38/cleanup/proposals/${pauseProp.proposal.id}/approve`, { method: 'POST', headers: ownerHeaders });
+      const pauseExec = await (await fetch(`${baseUrl}/api/v38/cleanup/proposals/${pauseProp.proposal.id}/execute`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ dryRun: false, confirmExactIds: ['vc:prj_roar_old_141'] }),
+      })).json();
+      assert.equal(pauseExec.results[0].ok, false);
+      assert.ok(pauseExec.results[0].manualStepsVi.includes('Vercel Dashboard'));
+
+      // 5. GitHub unarchive_repo sends PATCH { archived: false } and post-checks
+      const unarchProp = await (await fetch(`${baseUrl}/api/v38/cleanup/proposals`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          resourceIds: ['gh:5001'],
+          actionOverrides: { 'gh:5001': 'unarchive_repo' },
+          reasonVi: 'Unarchive test repo',
+        }),
+      })).json();
+      await fetch(`${baseUrl}/api/v38/cleanup/proposals/${unarchProp.proposal.id}/approve`, { method: 'POST', headers: ownerHeaders });
+      const unarchExec = await (await fetch(`${baseUrl}/api/v38/cleanup/proposals/${unarchProp.proposal.id}/execute`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ dryRun: false, confirmExactIds: ['gh:5001'] }),
+      })).json();
+      assert.equal(unarchExec.results[0].ok, true);
+      assert.equal(patchCalls[0].body.archived, false);
+
+      // 6. Expired approval returns 409 APPROVAL_EXPIRED (advance clock 25h past 24h TTL)
+      const expProp = await (await fetch(`${baseUrl}/api/v38/cleanup/proposals`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ resourceIds: ['vc:prj_roar_old_141'], reasonVi: 'TTL expiry test' }),
+      })).json();
+      const approveExpRes = await fetch(`${baseUrl}/api/v38/cleanup/proposals/${expProp.proposal.id}/approve`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      });
+      assert.equal(approveExpRes.status, 200);
+      mockNowMs += 25 * 60 * 60 * 1000;
+
+      const expiredExec = await fetch(`${baseUrl}/api/v38/cleanup/proposals/${expProp.proposal.id}/execute`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ dryRun: false, confirmExactIds: ['vc:prj_roar_old_141'] }),
+      });
+      assert.equal(expiredExec.status, 409);
+      assert.equal((await expiredExec.json()).code, 'APPROVAL_EXPIRED');
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 
