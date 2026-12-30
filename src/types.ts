@@ -313,6 +313,8 @@ export interface ProjectVerificationMatrix {
   verifiedDimensionCount: number;
   totalDimensions: 7;
   evaluatedAt: string;
+  inheritedFrom?: string | null;
+  inheritedFromRepo?: string | null;
 }
 
 export interface PaymentProviderDetection {
@@ -347,6 +349,7 @@ export interface MappingChangeLogEntry {
     | 'manual_link'
     | 'bulk_confirm_candidate'
     | 'vercel_reverse_lookup'
+    | 'vercel_project_confirm'
     | 'shared_platform_confirm'
     | 'owner_decision_confirm'
     | 'owner_decision_defer'
@@ -1791,6 +1794,7 @@ export interface UniversalVercelTeam {
 }
 
 export type VercelMatchRule =
+  | 'owner_confirmed'
   | 'github_repo_id'
   | 'vercel_git_link'
   | 'prod_deploy_source'
@@ -1897,10 +1901,23 @@ export interface BatchResolutionItem {
   confidence: number;
   currentRepo: string;
   candidateRepos: SmartMappingOption[];
-  candidateVercel: Array<{ id: string; name: string; teamId: string | null; productionUrl: string | null }>;
+  candidateVercel: Array<{
+    id: string;
+    name: string;
+    teamId: string | null;
+    teamSlug?: string | null;
+    productionUrl: string | null;
+    domains?: string[];
+    latestDeploymentId?: string | null;
+    latestCommitSha?: string | null;
+    readyState?: string | null;
+    githubRepoId?: number | null;
+    repoFullName?: string | null;
+  }>;
   vercelProjectName?: string | null;
   vercelMatchStatus?: string | null;
   vercelMatchRule?: VercelMatchRule | null;
+  vercelAmbiguousReason?: string | null;
   databaseProvider: DatabaseProviderKind;
   databaseStatus: DatabaseResourceStatus;
   aiMode: ProjectAiMode;
@@ -1946,6 +1963,12 @@ export interface BatchResolutionItem {
   discoveredCandidate?: DiscoveredRepoCandidate | null;
   proposedAction?: string | null;
   blockerReason?: string | null;
+  // V3.5.4 Final Resolution Hotfix
+  inheritedFrom?: string | null;
+  inheritedRepo?: string | null;
+  inheritedVercelProject?: string | null;
+  linkVerified?: boolean;
+  fullOperationalVerified?: boolean;
 }
 
 export interface OwnerResolutionQueueItem {
@@ -1963,15 +1986,20 @@ export interface OwnerResolutionQueueItem {
   proposedAction: string;
   currentRepo: string;
   vercelProjectName: string | null;
+  vercelMatchStatus?: string | null;
+  vercelAmbiguousReason?: string | null;
   vercelReverseLookupHint: string | null;
+  candidateVercel?: BatchResolutionItem['candidateVercel'];
   sharedPlatformWith: string | null;
   sharedPlatformConfirmed: boolean;
+  inheritedFrom?: string | null;
+  inheritedRepo?: string | null;
   discoveredCandidate: DiscoveredRepoCandidate | null;
   candidateRepo: string | null;
   candidateRepos: SmartMappingOption[];
   verificationMatrix?: ProjectVerificationMatrix;
   checkpointId: string | null;
-  allowedActions: Array<'confirm_discovered' | 'confirm_shared_platform' | 'assign_repo' | 'defer' | 'mark_no_source' | 'reopen'>;
+  allowedActions: Array<'confirm_discovered' | 'confirm_shared_platform' | 'confirm_vercel_project' | 'assign_repo' | 'defer' | 'mark_no_source' | 'reopen'>;
 }
 
 export interface ServiceAccessCheckItem {

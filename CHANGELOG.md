@@ -21,6 +21,13 @@
   - Added **Owner Center** tab with waiting count badge, **Tạm hoãn** / **Chưa có mã nguồn** / **Mở lại** controls, and searchable/paginated **Tìm repo** modal with **Tra ID live**.
   - Bumped exported batch report JSON `schemaVersion` to `3.5.4` (`tth-v354-batch-report-...`).
 
+### Final Resolution Hotfix (2026-12-30, stays on V3.5.4)
+- **Shared Platform Verification (`TIM002` ↔ `TIM004`)**: Added `resolveSharedPlatformPartner()` and partner-aware `computeProjectVerificationMatrix()` (`resourceEngine.ts`) to inherit verified technical evidence from `TIM004` with explicit `shared_platform_inherited:TIM004` attribution without duplicating resources. Handled confirmed shared platform before `if (!repoToUse)` in `POST /api/setup/batch` so `TIM002` no longer falls into `WAITING_CHECKPOINT`, `LINK SKIPPED`, or `0/7`.
+- **PureOils (`TIM014`) Vercel Disambiguation & Explicit Confirmation**: Upgraded `matchVercelProjectForRepo()` (`discoveryEngine.ts`) to accept `vercelProjectId` and tie-break duplicate `github_repo_id`/`vercel_git_link` matches strictly by Project ID → exact domain (`pure-global-360.vercel.app`) → `commitSha`+`branch` → single `READY` production deployment (never fuzzy name guessing). Added `POST /api/projects/:id/vercel/confirm` (`server.ts`), `confirmVercelProject()` (`src/api.ts`), and inline **Chọn Vercel: {name}** buttons in both Batch Setup and Owner Center (`src/components/SetupWizardView.tsx`).
+- **Report Accuracy & UX Hardening**: Always populated `executionMetrics` and 6-stage `stageResults` on batch `dryRun` so `44/44` renders `100%` (never `80%`) and `eligibleCount` is accurate (never `19/0`). Added **`DRY-RUN (chưa ghi)`** vs **`ĐÃ LƯU`** badge, synced `ownerWaitingCount` between Batch Setup and Owner Center, and distinguished **Xác minh liên kết** (`linkVerified`) from **Nghiệm thu vận hành đầy đủ** (`X/7 chiều`).
+- **Tests**: Added unit + integration tests in `tests/reliability.test.mjs` (**34/34 passing**).
+
+
 ## V3.5.3 (2026-12-29) — Automated Verification & One-Click Setup Completion
 
 ### Added & Fixed

@@ -1003,12 +1003,62 @@ export function upsertUniqueCheckpoint(
 // --- V3.5.1: 7-Dimension Separate Verification Matrix & Mapping Change Log / Rollback ---
 
 /**
+ * Resolves an Owner-confirmed shared platform partner (e.g. TIM002 NEXO ERP -> TIM004 NEXO-VinaOffice-Suite)
+ * without duplicating deployments, databases, or profiles.
+ */
+export function resolveSharedPlatformPartner(
+  projects: Project[],
+  project: Project
+): {
+  partner: Project;
+  partnerCode: string;
+  partnerRepo: string;
+  partnerGithubRepoId: number | null;
+  partnerVercelProjectId: string | null;
+  partnerVercelProjectName: string | null;
+  partnerProductionUrl: string;
+  partnerDomain: string;
+  isLiveVerified: boolean;
+  evidenceSummary: string;
+} | null {
+  const res = project.resources;
+  if (!res?.sharedPlatformConfirmed || !res.sharedPlatformWith) return null;
+  const partnerCode = res.sharedPlatformWith.trim().toUpperCase();
+  if (!partnerCode || partnerCode === project.code.toUpperCase()) return null;
+  const partner = projects.find((p) => !p.isDeleted && p.code.toUpperCase() === partnerCode);
+  if (!partner) return null;
+  const pRes = partner.resources;
+  const partnerRepo = pRes?.github.repoFullName || partner.repository || '';
+  const partnerVercelProjectName = pRes?.vercel.projectName || null;
+  const isLiveVerified =
+    pRes?.github.status === 'verified' &&
+    Boolean(partnerRepo) &&
+    (pRes?.vercel.status === 'verified' || !partnerVercelProjectName);
+  const evidenceSummary = partnerRepo
+    ? `Kế thừa từ ${partner.code} (${partnerRepo}${partnerVercelProjectName ? ` · Vercel ${partnerVercelProjectName}` : ''}) — không nhân bản deployment/database.`
+    : `Đã xác nhận dùng chung ${partner.code} (${partner.name}) — đối tác chưa liên kết repository live.`;
+  return {
+    partner,
+    partnerCode: partner.code,
+    partnerRepo,
+    partnerGithubRepoId: pRes?.github.githubRepoId ?? null,
+    partnerVercelProjectId: pRes?.vercel.vercelProjectId ?? null,
+    partnerVercelProjectName,
+    partnerProductionUrl: pRes?.vercel.productionUrl || partner.deploymentUrl || '',
+    partnerDomain: pRes?.vercel.domain || partner.domain || '',
+    isLiveVerified,
+    evidenceSummary,
+  };
+}
+
+/**
  * Computes 7 strictly separated verification dimensions for a project.
  * NEVER marks the whole project VERIFIED purely because GitHub & Vercel match!
  */
 export function computeProjectVerificationMatrix(
   project: Project,
-  now = new Date().toISOString()
+  now = new Date().toISOString(),
+  options?: { partnerProject?: Project | null }
 ): ProjectVerificationMatrix {
   const res = project.resources;
   const entry = getCanonicalRegistryEntry(project.code);
@@ -1108,30 +1158,84 @@ export function computeProjectVerificationMatrix(
     ? { status: 'CONFIGURED', note: paymentItem.note || 'Đã cấu hình thương mại, chờ kiểm thử & phê duyệt Owner.', evidence: paymentItem.label, checkedAt: paymentItem.updatedAt || now, source: 'readiness_record', latencyMs: null, unverifiedReason: 'Chờ phê duyệt thương mại từ Owner.', nextAction: 'Kiểm thử sandbox & nghiệm thu Owner.' }
     : { status: 'PENDING', note: 'Chưa xác minh thanh toán/pháp lý/vận hành thương mại.', evidence: null, checkedAt: now, source: 'readiness_record', latencyMs: null, unverifiedReason: 'Thiếu bằng chứng sẵn sàng thương mại.', nextAction: 'Hoàn thiện checklist thương mại khi chuẩn bị Go Live.' };
 
-  const dims = [repository, deployment, runtime, database, authentication, ci, commercialReadiness];
+  // Optional read-only evidence inheritance for Owner-confirmed shared platform (e.g. TIM002 -> TIM004)
+  let effRepository = repository;
+  let effDeployment = deployment;
+  let effRuntime = runtime;
+  let effDatabase = database;
+  let effAuth = authentication;
+  let effCi = ci;
+  let effCommercial = commercialReadiness;
+  let inheritedFrom: string | null = null;
+  let inheritedFromRepo: string | null = null;
+
+  const partner = options?.partnerProject;
+  if (
+    res?.sharedPlatformConfirmed &&
+    partner &&
+    partner.code.toUpperCase() !== project.code.toUpperCase()
+  ) {
+    const partnerMatrix = computeProjectVerificationMatrix(partner, now);
+    const partnerRepo = partner.resources?.github.repoFullName || partner.repository || '';
+    inheritedFrom = partner.code;
+    inheritedFromRepo = partnerRepo || null;
+    const inheritDim = (
+      own: ProjectVerificationMatrix['repository'],
+      fromPartner: ProjectVerificationMatrix['repository'],
+      label: string
+    ) => {
+      const ownWeak = own.status === 'UNKNOWN' || own.status === 'PENDING' || own.status === 'DETECTED';
+      const partnerStronger =
+        fromPartner.status === 'VERIFIED' ||
+        fromPartner.status === 'PARTIAL' ||
+        fromPartner.status === 'CONFIGURED' ||
+        fromPartner.status === 'DETECTED';
+      if (!ownWeak || !partnerStronger) return own;
+      return {
+        ...fromPartner,
+        note: `[Kế thừa từ ${partner.code}${partnerRepo ? ` · ${partnerRepo}` : ''}] ${fromPartner.note}`,
+        source: `shared_platform_inherited:${partner.code}`,
+        evidence: fromPartner.evidence || partnerRepo || label,
+      };
+    };
+    effRepository = inheritDim(repository, partnerMatrix.repository, 'repository');
+    effDeployment = inheritDim(deployment, partnerMatrix.deployment, 'deployment');
+    effRuntime = inheritDim(runtime, partnerMatrix.runtime, 'runtime');
+    effDatabase = inheritDim(database, partnerMatrix.database, 'database');
+    effAuth = inheritDim(authentication, partnerMatrix.authentication, 'authentication');
+    effCi = inheritDim(ci, partnerMatrix.ci, 'ci');
+    effCommercial = inheritDim(commercialReadiness, partnerMatrix.commercialReadiness, 'commercialReadiness');
+  }
+
+  const dims = [effRepository, effDeployment, effRuntime, effDatabase, effAuth, effCi, effCommercial];
   const verifiedDimensionCount = dims.filter((d) => d.status === 'VERIFIED').length;
   const failedCount = dims.filter((d) => d.status === 'FAILED').length;
 
   // Honest summary: never declare entire project VERIFIED just because repo + deployment matched!
+  const inheritSuffix = inheritedFrom
+    ? ` (kế thừa bằng chứng kỹ thuật từ ${inheritedFrom}${inheritedFromRepo ? ` · ${inheritedFromRepo}` : ''})`
+    : '';
   const overallHonestSummary =
     verifiedDimensionCount === 7
-      ? 'Đạt 7/7 chiều xác minh độc lập.'
+      ? `Đạt 7/7 chiều xác minh độc lập${inheritSuffix}.`
       : failedCount > 0
-      ? `${verifiedDimensionCount}/7 chiều đã xác minh · ${failedCount} chiều lỗi cần xử lý.`
-      : `${verifiedDimensionCount}/7 chiều đã xác minh (không tự đánh dấu VERIFIED toàn dự án khi chưa đủ bằng chứng).`;
+      ? `${verifiedDimensionCount}/7 chiều đã xác minh · ${failedCount} chiều lỗi cần xử lý${inheritSuffix}.`
+      : `${verifiedDimensionCount}/7 chiều đã xác minh${inheritSuffix} (không tự đánh dấu VERIFIED toàn dự án khi chưa đủ 7/7 bằng chứng).`;
 
   return {
-    repository,
-    deployment,
-    runtime,
-    database,
-    authentication,
-    ci,
-    commercialReadiness,
+    repository: effRepository,
+    deployment: effDeployment,
+    runtime: effRuntime,
+    database: effDatabase,
+    authentication: effAuth,
+    ci: effCi,
+    commercialReadiness: effCommercial,
     overallHonestSummary,
     verifiedDimensionCount,
     totalDimensions: 7,
     evaluatedAt: now,
+    inheritedFrom,
+    inheritedFromRepo,
   };
 }
 
@@ -1169,6 +1273,7 @@ export function recordMappingChangeLog(
 ): MappingChangeLogEntry | null {
   const alwaysLogActions = new Set([
     'rollback',
+    'vercel_project_confirm',
     'shared_platform_confirm',
     'owner_decision_confirm',
     'owner_decision_defer',

@@ -425,6 +425,7 @@ export async function discoverVercelAllTeamsAndProjects(
 
 export function matchVercelProjectForRepo(params: {
   inventory: UniversalVercelProjectEntry[];
+  vercelProjectId?: string | null;
   githubRepoId?: number | null;
   repoFullName?: string | null;
   commitSha?: string | null;
@@ -441,12 +442,102 @@ export function matchVercelProjectForRepo(params: {
   autoLinkSafe: boolean;
 } {
   const { inventory } = params;
+  const targetProjectId = (params.vercelProjectId || '').trim();
   const repoId = typeof params.githubRepoId === 'number' && Number.isFinite(params.githubRepoId) ? params.githubRepoId : null;
   const repoNorm = (params.repoFullName || '').trim().toLowerCase();
   const commitNorm = (params.commitSha || '').trim().toLowerCase();
   const branchNorm = (params.branch || '').trim().toLowerCase();
   const domainNorm = (params.domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   const hintNorm = (params.projectNameHint || '').trim().toLowerCase();
+
+  const matchesExactDomain = (p: UniversalVercelProjectEntry): boolean => {
+    if (!domainNorm) return false;
+    const urlHost = p.productionUrl
+      ? p.productionUrl.toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
+      : '';
+    return p.domains.some((d) => d.toLowerCase() === domainNorm) || urlHost === domainNorm;
+  };
+
+  // Exact metadata tie-breaker ONLY (never guesses by similar/fuzzy name!)
+  const tieBreakAmbiguous = (candidates: UniversalVercelProjectEntry[], baseRule: VercelMatchRule) => {
+    if (targetProjectId) {
+      const byPid = candidates.filter((p) => p.id === targetProjectId);
+      if (byPid.length === 1) {
+        return {
+          project: byPid[0],
+          reason: `Đã đối chiếu chính xác Vercel Project ID ${targetProjectId} (${byPid[0].name}) trong ${candidates.length} ứng viên ${baseRule}.`,
+          matchRule: baseRule,
+          confidence: 100,
+          autoLinkSafe: true,
+        };
+      }
+    }
+    if (domainNorm) {
+      const byDom = candidates.filter(matchesExactDomain);
+      if (byDom.length === 1) {
+        return {
+          project: byDom[0],
+          reason: `Đã phân biệt ${candidates.length} ứng viên ${baseRule} bằng exact domain ${domainNorm} → ${byDom[0].name} (${byDom[0].id}).`,
+          matchRule: 'domain_metadata' as VercelMatchRule,
+          confidence: 99,
+          autoLinkSafe: true,
+        };
+      }
+    }
+    if (commitNorm.length >= 7) {
+      const bySha = candidates.filter((p) => {
+        if (!p.latestCommitSha) return false;
+        const pSha = p.latestCommitSha.toLowerCase();
+        const shaOk = pSha === commitNorm || pSha.startsWith(commitNorm) || commitNorm.startsWith(pSha);
+        const branchOk = !branchNorm || !p.productionBranch || p.productionBranch.toLowerCase() === branchNorm;
+        return shaOk && branchOk;
+      });
+      if (bySha.length === 1) {
+        return {
+          project: bySha[0],
+          reason: `Đã phân biệt ${candidates.length} ứng viên ${baseRule} bằng deployment commit SHA ${commitNorm.slice(0, 7)} → ${bySha[0].name} (${bySha[0].id}).`,
+          matchRule: 'commit_sha_branch' as VercelMatchRule,
+          confidence: 96,
+          autoLinkSafe: true,
+        };
+      }
+    }
+    if (repoNorm) {
+      const byReadyProd = candidates.filter(
+        (p) =>
+          p.sourceRepoFullName?.toLowerCase() === repoNorm &&
+          p.readyState === 'READY' &&
+          (!branchNorm || !p.productionBranch || p.productionBranch.toLowerCase() === branchNorm)
+      );
+      if (byReadyProd.length === 1) {
+        return {
+          project: byReadyProd[0],
+          reason: `Đã phân biệt ${candidates.length} ứng viên ${baseRule} bằng production deployment READY từ ${repoNorm} → ${byReadyProd[0].name} (${byReadyProd[0].id}).`,
+          matchRule: 'prod_deploy_source' as VercelMatchRule,
+          confidence: 95,
+          autoLinkSafe: true,
+        };
+      }
+    }
+    return null;
+  };
+
+  // 0. Strongest when explicitly stored/confirmed: exact Vercel Project ID
+  if (targetProjectId) {
+    const exactPid = inventory.filter((p) => p.id === targetProjectId);
+    if (exactPid.length === 1) {
+      const matched = exactPid[0];
+      return {
+        status: 'matched',
+        project: matched,
+        candidates: exactPid,
+        reason: `Khớp chính xác Vercel Project ID ${targetProjectId} (${matched.name}).`,
+        matchRule: repoId !== null && matched.githubRepoId === repoId ? 'github_repo_id' : 'domain_metadata',
+        confidence: 100,
+        autoLinkSafe: true,
+      };
+    }
+  }
 
   // 1. Strongest: Immutable GitHub Repository ID
   if (repoId !== null) {
@@ -463,11 +554,23 @@ export function matchVercelProjectForRepo(params: {
       };
     }
     if (idMatches.length > 1) {
+      const broken = tieBreakAmbiguous(idMatches, 'github_repo_id');
+      if (broken) {
+        return {
+          status: 'matched',
+          project: broken.project,
+          candidates: idMatches,
+          reason: broken.reason,
+          matchRule: broken.matchRule,
+          confidence: broken.confidence,
+          autoLinkSafe: broken.autoLinkSafe,
+        };
+      }
       return {
         status: 'ambiguous',
         project: null,
         candidates: idMatches,
-        reason: `Có ${idMatches.length} Vercel project gắn cùng GitHub Repository ID #${repoId}.`,
+        reason: `Có ${idMatches.length} Vercel project gắn cùng GitHub Repository ID #${repoId} (${idMatches.map((m) => m.name).join(', ')}) — cần Owner chọn chính xác Vercel project.`,
         matchRule: 'github_repo_id',
         confidence: 50,
         autoLinkSafe: false,
@@ -490,11 +593,23 @@ export function matchVercelProjectForRepo(params: {
       };
     }
     if (repoMatches.length > 1) {
+      const broken = tieBreakAmbiguous(repoMatches, 'vercel_git_link');
+      if (broken) {
+        return {
+          status: 'matched',
+          project: broken.project,
+          candidates: repoMatches,
+          reason: broken.reason,
+          matchRule: broken.matchRule,
+          confidence: broken.confidence,
+          autoLinkSafe: broken.autoLinkSafe,
+        };
+      }
       return {
         status: 'ambiguous',
         project: null,
         candidates: repoMatches,
-        reason: `Có ${repoMatches.length} Vercel project gắn cùng repository ${repoNorm}.`,
+        reason: `Có ${repoMatches.length} Vercel project gắn cùng repository ${repoNorm} (${repoMatches.map((m) => m.name).join(', ')}) — cần Owner chọn chính xác Vercel project.`,
         matchRule: 'vercel_git_link',
         confidence: 50,
         autoLinkSafe: false,
@@ -1713,11 +1828,15 @@ export async function discoverProjectFromRepository(params: {
     vercelInventory.length > 0
       ? matchVercelProjectForRepo({
           inventory: vercelInventory,
+          vercelProjectId: project.resources?.vercel.vercelProjectId || null,
           githubRepoId,
           repoFullName,
           commitSha: latestCommitSha,
           branch,
-          domain: project.resources?.vercel.domain || project.domain,
+          domain:
+            project.resources?.vercel.domain ||
+            project.domain ||
+            (project.code.toUpperCase() === 'TIM014' ? 'pure-global-360.vercel.app' : ''),
           projectNameHint: project.resources?.vercel.projectName,
         })
       : {

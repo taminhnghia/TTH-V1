@@ -77,6 +77,7 @@ import {
   computeVersionStatus,
   ensureProjectResourceDefaults,
   maybeReclassifyFromLiveEvidence,
+  resolveSharedPlatformPartner,
   sortBatchItemsActiveFirst,
   syncProfileVersionFromSource,
   upsertUniqueCheckpoint,
@@ -3668,3 +3669,262 @@ test('V3.5.4 Integration: PureOils unified flow, paginated search (>60 repos), T
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('V3.5.4 Final Hotfix: Vercel disambiguation tie-break for duplicate github_repo_id (no fuzzy guessing)', () => {
+  const sharedRepoId = 1514710143;
+  const dupInventory = [
+    {
+      id: 'prj_pure_global_360',
+      name: 'pure-global-360',
+      teamId: 'team_main',
+      teamSlug: 'tim-team',
+      scopeType: 'team',
+      repoFullName: 'taminhnghia/PURE-GLOBAL',
+      githubRepoId: sharedRepoId,
+      sourceRepoFullName: 'taminhnghia/PURE-GLOBAL',
+      productionBranch: 'main',
+      productionUrl: 'https://pure-global-360.vercel.app',
+      domains: ['pure-global-360.vercel.app'],
+      latestDeploymentId: 'dpl_prod_1',
+      latestCommitSha: 'abcdef1234567890',
+      readyState: 'READY',
+    },
+    {
+      id: 'prj_pure_global_staging',
+      name: 'pure-global-staging',
+      teamId: 'team_main',
+      teamSlug: 'tim-team',
+      scopeType: 'team',
+      repoFullName: 'taminhnghia/PURE-GLOBAL',
+      githubRepoId: sharedRepoId,
+      sourceRepoFullName: 'taminhnghia/PURE-GLOBAL',
+      productionBranch: 'staging',
+      productionUrl: 'https://pure-global-staging.vercel.app',
+      domains: ['pure-global-staging.vercel.app'],
+      latestDeploymentId: 'dpl_stg_2',
+      latestCommitSha: '9999999999999999',
+      readyState: 'READY',
+    },
+  ];
+
+  // Exact domain tie-breaks cleanly
+  const byDomain = matchVercelProjectForRepo({
+    inventory: dupInventory,
+    githubRepoId: sharedRepoId,
+    repoFullName: 'taminhnghia/PURE-GLOBAL',
+    domain: 'pure-global-360.vercel.app',
+  });
+  assert.equal(byDomain.status, 'matched');
+  assert.equal(byDomain.project?.id, 'prj_pure_global_360');
+  assert.equal(byDomain.autoLinkSafe, true);
+
+  // Exact Vercel project ID wins immediately
+  const byId = matchVercelProjectForRepo({
+    inventory: dupInventory,
+    vercelProjectId: 'prj_pure_global_staging',
+    githubRepoId: sharedRepoId,
+    repoFullName: 'taminhnghia/PURE-GLOBAL',
+  });
+  assert.equal(byId.status, 'matched');
+  assert.equal(byId.project?.id, 'prj_pure_global_staging');
+
+  // Exact commit SHA + branch tie-breaks cleanly
+  const byCommit = matchVercelProjectForRepo({
+    inventory: dupInventory,
+    githubRepoId: sharedRepoId,
+    repoFullName: 'taminhnghia/PURE-GLOBAL',
+    commitSha: 'abcdef1234567890',
+    branch: 'main',
+  });
+  assert.equal(byCommit.status, 'matched');
+  assert.equal(byCommit.project?.id, 'prj_pure_global_360');
+
+  // Without differentiating metadata, stays ambiguous (never guesses by fuzzy name!)
+  const stillAmbig = matchVercelProjectForRepo({
+    inventory: dupInventory,
+    githubRepoId: sharedRepoId,
+    repoFullName: 'taminhnghia/PURE-GLOBAL',
+  });
+  assert.equal(stillAmbig.status, 'ambiguous');
+  assert.equal(stillAmbig.autoLinkSafe, false);
+  assert.equal(stillAmbig.candidates.length, 2);
+});
+
+test('V3.5.4 Final Hotfix: TIM002 shared platform inherits TIM004 evidence, TIM014 confirm Vercel, and batch dry-run 44/44 = 100%', async () => {
+  const prevAppMode = process.env.APP_MODE;
+  process.env.APP_MODE = 'local_dev';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v354-hotfix-'));
+  try {
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    ensureProjectResourceDefaults(seed);
+
+    const tim002 = seed.projects.find((p) => p.code === 'TIM002');
+    const tim004 = seed.projects.find((p) => p.code === 'TIM004');
+    const tim014 = seed.projects.find((p) => p.code === 'TIM014');
+    assert.ok(tim002 && tim004 && tim014);
+
+    // TIM004 has verified GitHub + Vercel (READY) + passing CI + healthy surface runtime (no DB/Auth/commercial fabricated)
+    tim004.resources.github = {
+      ...tim004.resources.github,
+      repoFullName: 'taminhnghia/NEXO-VinaOffice-Suite',
+      githubRepoId: 404040,
+      branch: 'main',
+      status: 'verified',
+      verifiedAt: '2026-12-30T00:00:00.000Z',
+      ciStatus: 'success',
+      source: 'github_api',
+    };
+    tim004.resources.vercel = {
+      ...tim004.resources.vercel,
+      projectName: 'nexo-vinaoffice-suite',
+      vercelProjectId: 'prj_tim004',
+      productionUrl: 'https://nexo-vinaoffice-suite.vercel.app',
+      domain: 'nexo-vinaoffice-suite.vercel.app',
+      status: 'verified',
+      lastDeploymentStatus: 'ready',
+      verifiedAt: '2026-12-30T00:00:00.000Z',
+      source: 'vercel_api',
+    };
+    tim004.resources.runtimeHealth = {
+      status: 'healthy',
+      httpStatus: 200,
+      latencyMs: 120,
+      url: 'https://nexo-vinaoffice-suite.vercel.app',
+      checkedAt: '2026-12-30T00:00:00.000Z',
+    };
+
+    // TIM002 is Owner-confirmed to share TIM004 without its own repo
+    tim002.repository = '';
+    tim002.resources.github.repoFullName = '';
+    tim002.resources.github.status = 'unlinked';
+    tim002.resources.sharedPlatformWith = 'TIM004';
+    tim002.resources.sharedPlatformConfirmed = true;
+    tim002.resources.ownerDecision = 'shared_platform';
+
+    // Unit check: partner resolution & honest matrix inheritance
+    const partnerInfo = resolveSharedPlatformPartner(seed.projects, tim002);
+    assert.ok(partnerInfo);
+    assert.equal(partnerInfo.partnerCode, 'TIM004');
+    assert.equal(partnerInfo.isLiveVerified, true);
+    const inheritedMatrix = computeProjectVerificationMatrix(tim002, '2026-12-30T00:00:00.000Z', {
+      partnerProject: tim004,
+    });
+    assert.equal(inheritedMatrix.inheritedFrom, 'TIM004');
+    assert.equal(inheritedMatrix.inheritedFromRepo, 'taminhnghia/NEXO-VinaOffice-Suite');
+    assert.equal(inheritedMatrix.repository.status, 'VERIFIED');
+    assert.equal(inheritedMatrix.repository.source, 'shared_platform_inherited:TIM004');
+    assert.equal(inheritedMatrix.deployment.status, 'VERIFIED');
+    assert.equal(inheritedMatrix.ci.status, 'VERIFIED');
+    assert.equal(inheritedMatrix.runtime.status, 'PARTIAL');
+    // Never fabricates unverified dimensions
+    assert.equal(inheritedMatrix.commercialReadiness.status, 'PENDING');
+    assert.ok(inheritedMatrix.verifiedDimensionCount > 0 && inheritedMatrix.verifiedDimensionCount < 7);
+
+    // Waiting Vercel checkpoint for TIM014 to prove /vercel/confirm resolves it
+    seed.automationCheckpoints = [
+      {
+        id: 'chk_vc_tim014',
+        jobId: 'job_test',
+        projectId: tim014.id,
+        provider: 'vercel',
+        reason: 'oauth_consent',
+        title: 'Chọn Vercel project cho TIM014',
+        instructions: 'Có 2 project cùng github_repo_id.',
+        status: 'waiting_owner',
+        createdAt: '2026-12-30T00:00:00.000Z',
+        resolvedBy: null,
+        resolvedAt: null,
+        resolutionNote: null,
+      },
+    ];
+    tim014.resources.github = {
+      ...tim014.resources.github,
+      repoFullName: 'taminhnghia/PURE-GLOBAL',
+      githubRepoId: 1514710143,
+      branch: 'main',
+      status: 'verified',
+      verifiedAt: '2026-12-30T00:00:00.000Z',
+      source: 'owner_confirmed',
+    };
+
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+
+      // 1. Batch dry-run across ALL 44 profiles: processingProgressPct MUST be 100%, eligibleCount > 0 (never 80% / 19/0)
+      const allIds = seed.projects.filter((p) => !p.isDeleted).map((p) => p.id);
+      const dryBatch = await (await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectIds: allIds, dryRun: true, mode: 'preview' }),
+      })).json();
+      assert.equal(dryBatch.dryRun, true);
+      assert.equal(dryBatch.job.processedCount, allIds.length);
+      assert.equal(dryBatch.job.progressPct, 100);
+      assert.equal(dryBatch.executionMetrics.processingProgressPct, 100);
+      assert.ok(dryBatch.executionMetrics.eligibleCount > 0);
+      assert.ok(Array.isArray(dryBatch.stageResults) && dryBatch.stageResults.length === 6);
+
+      // 2. TIM002 verify_and_sync MUST succeed via inheritance (never WAITING_CHECKPOINT / LINK SKIPPED / 0/7)
+      const syncTim002 = await (await fetch(`${baseUrl}/api/setup/batch`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ projectIds: [tim002.id], dryRun: false, mode: 'verify_and_sync' }),
+      })).json();
+      assert.equal(syncTim002.job.status, 'completed');
+      assert.equal(syncTim002.items[0].status, 'VERIFIED');
+      assert.equal(syncTim002.items[0].inheritedFrom, 'TIM004');
+      assert.ok(syncTim002.items[0].verificationMatrix.verifiedDimensionCount > 0);
+      const linkStage = syncTim002.stageResults.find((s) => s.stage === 'LINK');
+      assert.equal(linkStage.status, 'completed');
+
+      // TIM002 must NOT appear in default Owner Resolution Queue
+      const queue = await (await fetch(`${baseUrl}/api/owner/resolution-queue`, { headers: ownerHeaders })).json();
+      assert.equal(queue.items.some((x) => x.projectCode === 'TIM002'), false);
+
+      // 3. TIM014 explicit Vercel confirmation: dry-run (zero write) -> apply persists & resolves checkpoint
+      const dryVc = await (await fetch(`${baseUrl}/api/projects/${tim014.id}/vercel/confirm`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          vercelProjectId: 'prj_pure_global_360',
+          projectName: 'pure-global-360',
+          teamId: 'team_main',
+          teamSlug: 'tim-team',
+          productionUrl: 'https://pure-global-360.vercel.app',
+          domain: 'pure-global-360.vercel.app',
+          dryRun: true,
+        }),
+      })).json();
+      assert.equal(dryVc.dryRun, true);
+      assert.equal(dryVc.persisted, false);
+
+      const applyVc = await (await fetch(`${baseUrl}/api/projects/${tim014.id}/vercel/confirm`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          vercelProjectId: 'prj_pure_global_360',
+          projectName: 'pure-global-360',
+          teamId: 'team_main',
+          teamSlug: 'tim-team',
+          productionUrl: 'https://pure-global-360.vercel.app',
+          domain: 'pure-global-360.vercel.app',
+          dryRun: false,
+        }),
+      })).json();
+      assert.equal(applyVc.ok, true);
+      assert.equal(applyVc.persisted, true);
+      assert.equal(applyVc.project.resources.vercel.vercelProjectId, 'prj_pure_global_360');
+      assert.equal(applyVc.project.resources.vercel.source, 'owner_confirmed');
+      assert.equal(applyVc.resolvedCheckpoints, 1);
+      assert.equal(applyVc.changelogEntry.action, 'vercel_project_confirm');
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

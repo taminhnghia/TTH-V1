@@ -35,6 +35,7 @@ import {
   apiRequest,
   cancelAutomationJob,
   confirmBatchCandidates,
+  confirmVercelProject,
   fetchAutomationCheckpoints,
   fetchAutomationJobs,
   fetchCanonicalRegistry,
@@ -670,13 +671,49 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
         dryRun,
       });
       if (dryRun) {
-        onNotify(`[Dry-run] Sẽ xác nhận dùng chung nền tảng ${partnerCode} (không ghi dữ liệu).`);
+        onNotify(`[Dry-run · chưa ghi] Sẽ xác nhận dùng chung nền tảng ${partnerCode}.`);
       } else {
-        onNotify(`Đã xác nhận dùng chung nền tảng kỹ thuật ${res.sharedPlatformWith} (không nhân bản deployment/DB).`);
-        await Promise.all([loadAutomationState(), onRefresh(), batchItems.length > 0 ? handleAnalyzeBatch() : Promise.resolve()]);
+        onNotify(`[Đã lưu] Xác nhận dùng chung nền tảng kỹ thuật ${res.sharedPlatformWith} (không nhân bản deployment/DB).`);
+        await Promise.all([loadAutomationState(), onRefresh(), loadOwnerQueue(showResolvedQueue), batchItems.length > 0 ? handleAnalyzeBatch() : Promise.resolve()]);
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Xác nhận dùng chung nền tảng thất bại', 'error');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const handleConfirmVercelProject = async (
+    targetProjectId: string,
+    vc: {
+      id: string;
+      name: string;
+      teamId?: string | null;
+      teamSlug?: string | null;
+      productionUrl?: string | null;
+      domains?: string[];
+    }
+  ) => {
+    setRowBusyId(targetProjectId);
+    try {
+      const primaryDomain = vc.domains?.[0] || null;
+      const res = await confirmVercelProject(targetProjectId, {
+        vercelProjectId: vc.id,
+        projectName: vc.name,
+        teamId: vc.teamId || null,
+        teamSlug: vc.teamSlug || null,
+        productionUrl: vc.productionUrl || null,
+        domain: primaryDomain,
+        dryRun,
+      });
+      if (dryRun) {
+        onNotify(`[Dry-run · chưa ghi] ${res.evidence}`);
+      } else {
+        onNotify(`[Đã lưu] ${res.evidence}`);
+        await Promise.all([loadAutomationState(), onRefresh(), loadOwnerQueue(showResolvedQueue), batchItems.length > 0 ? handleAnalyzeBatch() : Promise.resolve()]);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Xác nhận Vercel project thất bại', 'error');
     } finally {
       setRowBusyId(null);
     }
@@ -1483,14 +1520,33 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
             </div>
           )}
 
-          {lastBatchJob && (
+          {lastBatchJob && (() => {
+            const jobTotal = lastBatchJob.executionMetrics?.totalCount ?? lastBatchJob.checkpointData?.totalTargetCount ?? (batchItems.length || lastBatchJob.processedCount || 0);
+            const jobProcessed = lastBatchJob.executionMetrics?.processedCount ?? lastBatchJob.processedCount ?? 0;
+            const jobProcessingPct = lastBatchJob.executionMetrics?.processingProgressPct ?? (jobTotal > 0 ? Math.round((jobProcessed / jobTotal) * 100) : 0);
+            const jobVerified = lastBatchJob.executionMetrics?.verifiedCount ?? lastBatchJob.verifiedCount ?? 0;
+            const jobNotRequired = lastBatchJob.executionMetrics?.notRequiredCount ?? 0;
+            const jobEligible = lastBatchJob.executionMetrics?.eligibleCount ?? Math.max(0, jobTotal - jobNotRequired);
+            const jobVerifPct = lastBatchJob.executionMetrics?.verificationRatePct ?? (jobEligible > 0 ? Math.round((jobVerified / jobEligible) * 100) : 0);
+            const jobOwnerWait = lastBatchJob.checkpointCount ?? 0;
+            return (
             <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="font-semibold text-slate-900 dark:text-white">{lastBatchJob.summary}</p>
+                  <p className="font-semibold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                    <span>{lastBatchJob.summary}</span>
+                    <span
+                      className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                        lastBatchJob.dryRun
+                          ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
+                          : 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+                      }`}
+                    >
+                      {lastBatchJob.dryRun ? 'DRY-RUN (chưa ghi)' : 'ĐÃ LƯU'}
+                    </span>
+                  </p>
                   <p className="text-[11px] font-mono text-slate-500">
                     Job {lastBatchJob.id} · Trạng thái: {lastBatchJob.status.toUpperCase()}
-                    {lastBatchJob.dryRun ? ' · DRY-RUN' : ''}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -1536,22 +1592,22 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                 <div className="rounded border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3 py-1.5 flex items-center justify-between gap-2">
                   <span className="text-slate-600 dark:text-slate-300">Tiến độ xử lý (Batch)</span>
                   <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
-                    {lastBatchJob.executionMetrics?.processingProgressPct ?? lastBatchJob.progressPct}% ({lastBatchJob.executionMetrics?.processedCount ?? lastBatchJob.processedCount ?? 0}/{lastBatchJob.executionMetrics?.totalCount ?? lastBatchJob.checkpointData?.totalTargetCount ?? lastBatchJob.processedCount ?? 0})
+                    {jobProcessingPct}% ({jobProcessed}/{jobTotal})
                   </span>
                 </div>
                 <div className="rounded border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3 py-1.5 flex items-center justify-between gap-2">
-                  <span className="text-slate-600 dark:text-slate-300">Tỷ lệ xác minh live</span>
+                  <span className="text-slate-600 dark:text-slate-300">Xác minh liên kết (đủ điều kiện)</span>
                   <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                    {lastBatchJob.executionMetrics?.verificationRatePct ?? 0}% ({lastBatchJob.executionMetrics?.verifiedCount ?? lastBatchJob.verifiedCount ?? 0}/{lastBatchJob.executionMetrics?.eligibleCount ?? 0} đủ điều kiện)
+                    {jobVerifPct}% ({jobVerified}/{jobEligible})
                   </span>
                 </div>
               </div>
               <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                <span>Đã xác minh: <strong>{lastBatchJob.verifiedCount ?? 0}</strong></span>
+                <span>Đã xác minh liên kết: <strong>{jobVerified}</strong></span>
                 <span>Liên kết an toàn: <strong>{lastBatchJob.executionMetrics?.unverifiedLinkedCount ?? 0}</strong></span>
                 <span>Sẵn sàng: <strong>{lastBatchJob.readyCount ?? 0}</strong></span>
-                <span>Không bắt buộc: <strong>{lastBatchJob.executionMetrics?.notRequiredCount ?? 0}</strong></span>
-                <span>Chờ Owner: <strong>{lastBatchJob.checkpointCount ?? 0}</strong></span>
+                <span>Không bắt buộc: <strong>{jobNotRequired}</strong></span>
+                <span>Chờ Owner (Job / Center): <strong>{jobOwnerWait} / {ownerWaitingCount}</strong></span>
                 <span>Lỗi: <strong>{lastBatchJob.failedCount ?? 0}</strong></span>
               </div>
               {lastBatchJob.stageResults && lastBatchJob.stageResults.length > 0 && (
@@ -1574,7 +1630,8 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1754,18 +1811,30 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                             )}
                             {item.sharedPlatformWith && (
                               <span className="text-[10px] font-medium text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 px-1.5 py-0.5 rounded">
-                                Dùng chung: {item.sharedPlatformWith}{item.sharedPlatformConfirmed ? ' (đã xác nhận)' : ' (gợi ý)'}
+                                {item.inheritedFrom
+                                  ? `Kế thừa từ ${item.inheritedFrom}${item.inheritedRepo ? ` (${item.inheritedRepo})` : ''}`
+                                  : `Dùng chung: ${item.sharedPlatformWith}${item.sharedPlatformConfirmed ? ' (đã xác nhận)' : ' (gợi ý)'}`}
+                              </span>
+                            )}
+                            {item.linkVerified && (
+                              <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 rounded">
+                                Liên kết đã xác minh
+                              </span>
+                            )}
+                            {item.fullOperationalVerified && (
+                              <span className="text-[10px] font-medium text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 px-1.5 py-0.5 rounded">
+                                Nghiệm thu 7/7
                               </span>
                             )}
                           </p>
                           <p className="text-[11px] text-slate-500">{item.incompleteReason || item.evidenceNote}</p>
                           <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 gap-y-0.5">
-                            <span>GH: {item.currentRepo || (item.candidateRepo ? `(ứng viên) ${item.candidateRepo}` : '—')}</span>
+                            <span>GH: {item.currentRepo || (item.inheritedRepo ? `(kế thừa) ${item.inheritedRepo}` : item.candidateRepo ? `(ứng viên) ${item.candidateRepo}` : '—')}</span>
                             <span>VC: {item.vercelProjectName || item.vercelMatchStatus || '—'}{item.vercelMatchRule ? ` (${item.vercelMatchRule})` : ''}</span>
                             <span>DB: {item.databaseProvider} ({item.databaseStatus})</span>
                             <span>AI: {item.aiMode}{item.aiProvider && item.aiProvider !== 'none' ? `/${item.aiProvider}` : ''}</span>
                             {item.verificationMatrix && (
-                              <span>Xác minh: {item.verificationMatrix.verifiedDimensionCount}/7 chiều</span>
+                              <span>Vận hành: {item.verificationMatrix.verifiedDimensionCount}/7 chiều</span>
                             )}
                           </p>
                           <p className="text-[11px] font-mono text-slate-400 flex flex-wrap gap-x-2 gap-y-0.5">
@@ -1804,6 +1873,22 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                           >
                             Xác nhận dùng chung nền tảng {item.sharedPlatformWith}
                           </button>
+                        )}
+                        {item.vercelMatchStatus === 'ambiguous' && item.candidateVercel.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {item.candidateVercel.slice(0, 3).map((vc) => (
+                              <button
+                                key={`vc-${item.projectId}-${vc.id}`}
+                                type="button"
+                                onClick={() => void handleConfirmVercelProject(item.projectId, vc)}
+                                disabled={rowBusyId === item.projectId}
+                                title={`ID: ${vc.id}${vc.teamSlug || vc.teamId ? ` · Team: ${vc.teamSlug || vc.teamId}` : ''}${vc.productionUrl ? ` · ${vc.productionUrl}` : ''}${vc.readyState ? ` · ${vc.readyState}` : ''}`}
+                                className="px-2 py-1 rounded border border-sky-500 bg-sky-600 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                Chọn Vercel: {vc.name}
+                              </button>
+                            ))}
+                          </div>
                         )}
                         {item.vercelReverseLookupHint && (
                           <button
@@ -2133,7 +2218,24 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                     <p className="text-[11px] text-blue-800 dark:text-blue-300">
                       <strong>Phương án đề xuất:</strong> {item.proposedAction}
                     </p>
-                    {item.currentRepo && (
+                    {item.inheritedFrom && (
+                      <p className="text-[11px] font-mono text-violet-700 dark:text-violet-400">
+                        Kế thừa nền tảng kỹ thuật từ {item.inheritedFrom}
+                        {item.inheritedRepo ? ` (${item.inheritedRepo})` : ''} — không nhân bản deployment/DB.
+                      </p>
+                    )}
+                    {item.vercelAmbiguousReason && (
+                      <p className="text-[11px] text-sky-700 dark:text-sky-400">
+                        <strong>Vercel cần chọn chính xác:</strong> {item.vercelAmbiguousReason}
+                      </p>
+                    )}
+                    {item.verificationMatrix && (
+                      <p className="text-[11px] font-mono text-slate-500">
+                        Nghiệm thu vận hành: {item.verificationMatrix.verifiedDimensionCount}/7 chiều
+                        {item.currentRepo ? ` · Repo hiện tại: ${item.currentRepo}` : ''}
+                      </p>
+                    )}
+                    {!item.verificationMatrix && item.currentRepo && (
                       <p className="text-[11px] font-mono text-slate-500">Repo hiện tại: {item.currentRepo}</p>
                     )}
                   </div>
@@ -2184,6 +2286,22 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
                       >
                         Xác nhận dùng chung nền tảng {item.sharedPlatformWith}
                       </button>
+                    )}
+                    {item.allowedActions.includes('confirm_vercel_project') && (item.candidateVercel || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(item.candidateVercel || []).slice(0, 4).map((vc) => (
+                          <button
+                            key={`oc-vc-${item.projectId}-${vc.id}`}
+                            type="button"
+                            onClick={() => void handleConfirmVercelProject(item.projectId, vc)}
+                            disabled={rowBusyId === item.projectId}
+                            title={`ID: ${vc.id}${vc.teamSlug || vc.teamId ? ` · Team: ${vc.teamSlug || vc.teamId}` : ''}${vc.productionUrl ? ` · ${vc.productionUrl}` : ''}${vc.readyState ? ` · ${vc.readyState}` : ''}`}
+                            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Chọn Vercel: {vc.name} ({vc.domains?.[0] || vc.teamSlug || vc.id.slice(0, 8)})
+                          </button>
+                        ))}
+                      </div>
                     )}
                     {item.allowedActions.includes('assign_repo') && (
                       <button

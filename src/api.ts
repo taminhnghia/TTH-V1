@@ -982,3 +982,35 @@ export function fetchOwnerResolutionQueue(includeResolved = false): Promise<{
   return apiRequest(`/api/owner/resolution-queue${qs}`);
 }
 
+export function confirmVercelProject(
+  projectId: string,
+  payload: {
+    vercelProjectId: string;
+    projectName: string;
+    teamId?: string | null;
+    teamSlug?: string | null;
+    productionUrl?: string | null;
+    domain?: string | null;
+    note?: string;
+    dryRun?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted: boolean;
+  project: Project;
+  vercelProjectId: string | null;
+  projectName: string;
+  teamId: string | null;
+  teamSlug: string | null;
+  productionUrl: string | null;
+  domain: string | null;
+  resolvedCheckpoints?: number;
+  evidence: string;
+  changelogEntry?: import('./types.ts').MappingChangeLogEntry | null;
+}> {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/vercel/confirm`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
