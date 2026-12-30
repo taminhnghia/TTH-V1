@@ -119,6 +119,14 @@ import {
   getDefaultHealthMonitorConfig,
 } from './operationsEngine.ts';
 import {
+  buildInitialNeonStatusSnapshot,
+  createNeonLogEntry,
+  recommendDatabaseProvider,
+  redactNeonSecretText,
+  verifyNeonFull,
+  type NeonAdapterOptions,
+} from './neonAdapter.ts';
+import {
   AGENT_CAPABILITY_MAP,
   AUTONOMY_LEVELS_5,
   REPAIR_PIPELINE_STAGES,
@@ -257,7 +265,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.8.0';
+const SCHEMA_VERSION = '3.8.1';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -832,9 +840,14 @@ function appendAudit(
   }
 }
 
-export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBaseUrl?: string }) {
+export function createApp(options?: {
+  storageAdapter?: StorageAdapter;
+  geminiBaseUrl?: string;
+  neonAdapterOptions?: NeonAdapterOptions;
+}) {
   const storageAdapter = options?.storageAdapter || defaultStorageAdapter;
   const geminiBaseUrl = options?.geminiBaseUrl;
+  const neonAdapterOptions: NeonAdapterOptions = options?.neonAdapterOptions || {};
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -2079,7 +2092,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.8.0',
+          'User-Agent': 'TIM-TECH-HUB/3.8.1',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2492,7 +2505,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.8.0',
+              'User-Agent': 'TIM-TECH-HUB/3.8.1',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -12731,7 +12744,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.8.0',
+            'User-Agent': 'TIM-TECH-HUB/3.8.1',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),
@@ -12779,6 +12792,48 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const rec = recordAdapterProbeResult('supabase', true, undefined, 'CONNECTED', { latencyMs, source: 'live_probe' });
         const p = await persistAdapterVerification(req, rec, `Probe Supabase thành công (${latencyMs}ms).`);
         res.json({ id: 'supabase', name: adapter.name, state: 'CONNECTED', probed: true, persisted: p.persisted, persistenceWarning: p.persisted ? undefined : p.error, latencyMs, lastVerifiedAt: probe.checkedAt, message: 'Đã xác minh kết nối Supabase PostgreSQL thành công.' });
+        return;
+      }
+      if (adapterId === 'neon') {
+        const { actor, role } = getActor(req);
+        const snap = await verifyNeonFull(neonAdapterOptions, store.neonState?.lastSnapshot || null, true);
+        const isConnected = snap.apiStatus === 'VERIFIED' || snap.sqlStatus === 'VERIFIED';
+        const adapterState = snap.overallStatus === 'NOT_CONFIGURED'
+          ? 'NOT_CONFIGURED'
+          : isConnected
+          ? 'CONNECTED'
+          : 'ERROR';
+        const latencyMs = snap.sqlLatencyMs ?? snap.apiLatencyMs ?? Math.max(0, Date.now() - start);
+        const rec = recordAdapterProbeResult(
+          'neon',
+          isConnected,
+          isConnected ? undefined : (snap.lastError || `Neon API=${snap.apiStatus}, SQL=${snap.sqlStatus}`),
+          isConnected ? 'CONNECTED' : 'ERROR',
+          { latencyMs, httpStatus: snap.httpStatus ?? undefined, source: 'live_probe' }
+        );
+        const logEntry = createNeonLogEntry({ action: 'probe', actor, role, snapshot: snap });
+        const p = await persistAdapterVerification(req, rec, logEntry.summary);
+        await commitStorePatch(() => {
+          store.neonState = {
+            lastSnapshot: snap,
+            logs: [logEntry, ...(store.neonState?.logs || [])].slice(0, 60),
+          };
+        });
+        res.json({
+          id: 'neon',
+          name: adapter.name,
+          state: adapterState,
+          probed: true,
+          persisted: p.persisted,
+          persistenceWarning: p.persisted ? undefined : p.error,
+          latencyMs,
+          httpStatus: snap.httpStatus,
+          errorCode: snap.apiStatus === 'PERMISSION_REQUIRED' ? 'PERMISSION_REQUIRED' : snap.apiStatus === 'RATE_LIMITED' ? 'RATE_LIMITED' : null,
+          lastVerifiedAt: snap.lastVerifiedAt,
+          apiStatus: snap.apiStatus,
+          sqlStatus: snap.sqlStatus,
+          message: `Neon API=${snap.apiStatus}, SQL=${snap.sqlStatus}${snap.lastError ? ` · ${redactNeonSecretText(snap.lastError)}` : ''}`,
+        });
         return;
       }
       if (adapterId === 'gemini') {
@@ -13289,6 +13344,172 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       }
     });
     res.json({ job, resumedCount: resumedReports.length });
+  });
+
+  // --- V3.8.1: Neon PostgreSQL Read-Only Integration & Multi-Provider Foundation ---
+  const getNeonEnv = () => neonAdapterOptions.env || process.env;
+
+  app.get('/api/v38/neon/status', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const snapshot = buildInitialNeonStatusSnapshot(getNeonEnv(), store.neonState?.lastSnapshot || null);
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      snapshot,
+      logsCount: (store.neonState?.logs || []).length,
+    });
+  });
+
+  app.post('/api/v38/neon/verify', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy kiểm tra kết nối Neon.` });
+      return;
+    }
+    const snapshot = await verifyNeonFull(neonAdapterOptions, store.neonState?.lastSnapshot || null, true);
+    const logEntry = createNeonLogEntry({ action: 'verify', actor, role, snapshot });
+    const adapterState = snapshot.overallStatus === 'NOT_CONFIGURED'
+      ? 'NOT_CONFIGURED'
+      : (snapshot.apiStatus === 'VERIFIED' || snapshot.sqlStatus === 'VERIFIED')
+      ? 'CONNECTED'
+      : 'ERROR';
+    const adapterRec = snapshot.overallStatus === 'NOT_CONFIGURED'
+      ? null
+      : recordAdapterProbeResult(
+          'neon',
+          adapterState === 'CONNECTED',
+          adapterState === 'CONNECTED' ? undefined : (snapshot.lastError || `API=${snapshot.apiStatus}, SQL=${snapshot.sqlStatus}`),
+          adapterState === 'CONNECTED' ? 'CONNECTED' : 'ERROR',
+          {
+            latencyMs: snapshot.sqlLatencyMs ?? snapshot.apiLatencyMs ?? undefined,
+            httpStatus: snapshot.httpStatus ?? undefined,
+            source: 'live_probe',
+          }
+        );
+    await commitStorePatch(() => {
+      store.neonState = {
+        lastSnapshot: snapshot,
+        logs: [logEntry, ...(store.neonState?.logs || [])].slice(0, 60),
+      };
+      if (adapterRec) {
+        store.adapterVerifications = {
+          ...(store.adapterVerifications || {}),
+          neon: adapterRec,
+        };
+      }
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'neon.verify',
+        resourceType: 'system',
+        resourceId: snapshot.projectId || 'neon',
+        resourceName: snapshot.projectName || 'Neon PostgreSQL (LAB)',
+        detail: logEntry.summary,
+        severity: snapshot.overallStatus === 'ERROR' ? 'warning' : 'info',
+      });
+    });
+    res.json({ schemaVersion: SCHEMA_VERSION, snapshot, log: logEntry });
+  });
+
+  app.post('/api/v38/neon/refresh', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền làm mới metadata Neon.` });
+      return;
+    }
+    const snapshot = await verifyNeonFull(neonAdapterOptions, store.neonState?.lastSnapshot || null, false);
+    const logEntry = createNeonLogEntry({ action: 'refresh', actor, role, snapshot });
+    await commitStorePatch(() => {
+      store.neonState = {
+        lastSnapshot: snapshot,
+        logs: [logEntry, ...(store.neonState?.logs || [])].slice(0, 60),
+      };
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'neon.refresh',
+        resourceType: 'system',
+        resourceId: snapshot.projectId || 'neon',
+        resourceName: snapshot.projectName || 'Neon PostgreSQL (LAB)',
+        detail: logEntry.summary,
+        severity: snapshot.apiStatus === 'ERROR' ? 'warning' : 'info',
+      });
+    });
+    res.json({ schemaVersion: SCHEMA_VERSION, snapshot, log: logEntry });
+  });
+
+  app.get('/api/v38/neon/resources', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const snapshot = buildInitialNeonStatusSnapshot(getNeonEnv(), store.neonState?.lastSnapshot || null);
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      provider: 'neon_postgres',
+      authorizedScope: snapshot.authorizedScope,
+      projectId: snapshot.projectId,
+      projectName: snapshot.projectName,
+      regionId: snapshot.regionId,
+      apiStatus: snapshot.apiStatus,
+      branches: snapshot.branches,
+      databases: snapshot.databases,
+      endpoints: snapshot.endpoints,
+      note: snapshot.apiStatus === 'VERIFIED'
+        ? `Hiển thị tài nguyên trong phạm vi project ${snapshot.projectId || 'unknown'} (chỉ đọc).`
+        : snapshot.apiStatus === 'PERMISSION_REQUIRED'
+        ? 'PERMISSION_REQUIRED: API key không có quyền đọc tài nguyên project.'
+        : 'UNKNOWN: Nhấn "Kiểm tra kết nối" hoặc "Làm mới thông tin" để truy vấn tài nguyên thật.',
+    });
+  });
+
+  app.get('/api/v38/neon/quota', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const snapshot = buildInitialNeonStatusSnapshot(getNeonEnv(), store.neonState?.lastSnapshot || null);
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      provider: 'neon_postgres',
+      projectId: snapshot.projectId,
+      plan: snapshot.plan,
+      apiStatus: snapshot.apiStatus,
+      usageQuota: snapshot.usageQuota,
+    });
+  });
+
+  app.get('/api/v38/neon/logs', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      logs: store.neonState?.logs || [],
+    });
+  });
+
+  app.get('/api/v38/database-providers', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const nonDeleted = store.projects.filter((p) => !p.isDeleted);
+    const counts = {
+      supabase_postgres: nonDeleted.filter((p) => p.resources?.database?.provider === 'supabase_postgres').length,
+      neon_postgres: nonDeleted.filter((p) => p.resources?.database?.provider === 'neon_postgres').length,
+      firebase_firestore: nonDeleted.filter((p) => p.resources?.database?.provider === 'firebase_firestore' || p.resources?.database?.provider === 'firebase_rtdb').length,
+      postgres: nonDeleted.filter((p) => p.resources?.database?.provider === 'postgres').length,
+      otherOrUnknown: nonDeleted.filter((p) => !p.resources?.database?.provider || !['supabase_postgres', 'neon_postgres', 'firebase_firestore', 'firebase_rtdb', 'postgres'].includes(p.resources.database.provider)).length,
+    };
+    const neonSnap = buildInitialNeonStatusSnapshot(getNeonEnv(), store.neonState?.lastSnapshot || null);
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      primaryHubProvider: 'supabase_postgres',
+      secondaryLabProvider: 'neon_postgres',
+      autoSwitchAllowed: false,
+      providers: [
+        { id: 'supabase_postgres', label: 'Supabase PostgreSQL', role: 'primary', projectCount: counts.supabase_postgres },
+        { id: 'neon_postgres', label: 'Neon PostgreSQL (LAB)', role: 'secondary_lab', projectCount: counts.neon_postgres, status: neonSnap.overallStatus },
+        { id: 'firebase_firestore', label: 'Firebase Firestore / RTDB', role: 'project_specific', projectCount: counts.firebase_firestore },
+        { id: 'postgres', label: 'Standard PostgreSQL', role: 'project_specific', projectCount: counts.postgres },
+      ],
+      recommendationSampleForNewPostgresApp: recommendDatabaseProvider({
+        isNewProject: true,
+        needsRelationalPostgres: true,
+      }),
+      otherOrUnknownCount: counts.otherOrUnknown,
+    });
   });
 
   // Unknown /api/* routes ALWAYS return JSON 404 (never index.html)

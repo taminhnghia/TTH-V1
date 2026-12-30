@@ -1376,5 +1376,73 @@ export function fetchV38ModeReports(params?: {
   return apiRequest(`/api/v38/mode-reports${suffix}`);
 }
 
+// --- V3.8.1 Neon PostgreSQL Read-Only Live Integration Helpers ---
+export function fetchNeonStatus(): Promise<{
+  schemaVersion: string;
+  snapshot: import('./types.ts').NeonStatusSnapshot;
+  logsCount: number;
+}> {
+  return apiRequest('/api/v38/neon/status');
+}
 
+export function verifyNeonConnection(): Promise<{
+  schemaVersion: string;
+  snapshot: import('./types.ts').NeonStatusSnapshot;
+  log: import('./types.ts').NeonLogEntry;
+}> {
+  return apiRequest('/api/v38/neon/verify', { method: 'POST' });
+}
 
+export function refreshNeonMetadata(): Promise<{
+  schemaVersion: string;
+  snapshot: import('./types.ts').NeonStatusSnapshot;
+  log: import('./types.ts').NeonLogEntry;
+}> {
+  return apiRequest('/api/v38/neon/refresh', { method: 'POST' });
+}
+
+export function fetchNeonResources(): Promise<{
+  schemaVersion: string;
+  provider: 'neon_postgres';
+  authorizedScope: 'project_scoped';
+  projectId: string | null;
+  projectName: string | null;
+  regionId: string | null;
+  apiStatus: import('./types.ts').NeonApiVerificationStatus;
+  branches: import('./types.ts').NeonBranchInfo[];
+  databases: import('./types.ts').NeonDatabaseInfo[];
+  endpoints: import('./types.ts').NeonEndpointInfo[];
+  note: string;
+}> {
+  return apiRequest('/api/v38/neon/resources');
+}
+
+export function fetchNeonQuota(): Promise<{
+  schemaVersion: string;
+  provider: 'neon_postgres';
+  projectId: string | null;
+  plan: string | null;
+  apiStatus: import('./types.ts').NeonApiVerificationStatus;
+  usageQuota: import('./types.ts').NeonUsageQuota;
+}> {
+  return apiRequest('/api/v38/neon/quota');
+}
+
+export function fetchNeonLogs(): Promise<{
+  schemaVersion: string;
+  logs: import('./types.ts').NeonLogEntry[];
+}> {
+  return apiRequest('/api/v38/neon/logs');
+}
+
+export function fetchDatabaseProviders(): Promise<{
+  schemaVersion: string;
+  primaryHubProvider: 'supabase_postgres';
+  secondaryLabProvider: 'neon_postgres';
+  autoSwitchAllowed: false;
+  providers: Array<{ id: string; label: string; role: string; projectCount: number; status?: string }>;
+  recommendationSampleForNewPostgresApp: import('./types.ts').DatabaseProviderRecommendation;
+  otherOrUnknownCount: number;
+}> {
+  return apiRequest('/api/v38/database-providers');
+}

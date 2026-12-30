@@ -198,6 +198,7 @@ export interface ProjectGeminiResource {
 
 export type DatabaseProviderKind =
   | 'supabase_postgres'
+  | 'neon_postgres'
   | 'firebase_firestore'
   | 'firebase_rtdb'
   | 'postgres'
@@ -230,6 +231,11 @@ export interface ProjectDatabaseResource {
   firebaseAppId?: string | null;
   firestoreDatabaseId?: string | null;
   supabaseProjectRef?: string | null;
+  neonProjectId?: string | null;
+  neonBranchName?: string | null;
+  neonDatabaseName?: string | null;
+  neonRegion?: string | null;
+  role?: 'primary' | 'secondary' | 'lab' | 'unknown';
   authMode?: 'client_sdk' | 'admin_sdk' | 'workload_identity_oidc' | 'server_env' | 'none' | 'unknown';
   detectedFrom?: string[];
   note?: string | null;
@@ -1457,6 +1463,11 @@ export interface HubStore {
   setupEnginePlans?: SetupEngineProjectPlan[];
   v38BatchJobs?: V38BatchAuditJob[];
   envImportHistory?: EnvImportAuditEntry[];
+  // V3.8.1 Neon Live Integration (isolated secondary DB metadata & logs; zero secrets stored)
+  neonState?: {
+    lastSnapshot: NeonStatusSnapshot | null;
+    logs: NeonLogEntry[];
+  };
 }
 
 export interface PersistedAdapterVerification {
@@ -3034,6 +3045,139 @@ export interface EnvImportAuditEntry {
   importedBy: string;
   at: string;
 }
+
+// ============================================================
+// V3.8.1 — Neon PostgreSQL Live Integration (Read-Only Secondary DB)
+// ============================================================
+
+export type NeonApiVerificationStatus =
+  | 'VERIFIED'
+  | 'CONFIGURED'
+  | 'PERMISSION_REQUIRED'
+  | 'RATE_LIMITED'
+  | 'ERROR'
+  | 'NOT_CONFIGURED'
+  | 'UNKNOWN';
+
+export type NeonSqlVerificationStatus =
+  | 'VERIFIED'
+  | 'CONFIGURED'
+  | 'ERROR'
+  | 'NOT_CONFIGURED'
+  | 'UNKNOWN';
+
+export type NeonOverallStatus =
+  | 'VERIFIED'
+  | 'PARTIAL'
+  | 'CONFIGURED'
+  | 'PERMISSION_REQUIRED'
+  | 'RATE_LIMITED'
+  | 'ERROR'
+  | 'NOT_CONFIGURED'
+  | 'UNKNOWN';
+
+export interface NeonBranchInfo {
+  id: string;
+  name: string;
+  primary: boolean;
+  default?: boolean;
+  currentState: string | null;
+  createdAt: string | null;
+}
+
+export interface NeonDatabaseInfo {
+  id: number | string;
+  name: string;
+  branchId: string;
+  ownerName: string | null;
+}
+
+export interface NeonEndpointInfo {
+  id: string;
+  branchId: string;
+  type: string;
+  currentState: string | null;
+  regionId: string | null;
+  minCu: number | null;
+  maxCu: number | null;
+}
+
+export interface NeonUsageQuota {
+  status: 'AVAILABLE' | 'PERMISSION_REQUIRED' | 'UNKNOWN' | 'NOT_CONFIGURED';
+  plan: string | null;
+  computeTimeSeconds: number | null;
+  activeTimeSeconds: number | null;
+  writtenDataBytes: number | null;
+  dataTransferBytes: number | null;
+  syntheticStorageSizeBytes: number | null;
+  periodStart: string | null;
+  periodEnd: string | null;
+  note: string;
+}
+
+export interface NeonLogEntry {
+  id: string;
+  action: 'verify' | 'refresh' | 'probe' | 'resources' | 'quota';
+  actor: string;
+  role: RoleId;
+  apiStatus: NeonApiVerificationStatus;
+  sqlStatus: NeonSqlVerificationStatus;
+  latencyMs: number | null;
+  summary: string;
+  at: string;
+}
+
+export interface NeonStatusSnapshot {
+  provider: 'neon_postgres';
+  providerLabel: 'Neon PostgreSQL';
+  databaseRole: 'secondary_lab';
+  primaryDatabaseNote: string;
+  authorizedScope: 'project_scoped';
+  readOnlyOnly: true;
+  configPresent: {
+    apiKey: boolean;
+    databaseUrl: boolean;
+    orgId: boolean;
+    projectId: boolean;
+  };
+  missingEnvKeys: string[];
+  projectId: string | null;
+  projectName: string | null;
+  orgId: string | null;
+  regionId: string | null;
+  plan: string | null;
+  defaultBranchName: string | null;
+  defaultDatabaseName: string | null;
+  apiStatus: NeonApiVerificationStatus;
+  sqlStatus: NeonSqlVerificationStatus;
+  overallStatus: NeonOverallStatus;
+  apiLatencyMs: number | null;
+  sqlLatencyMs: number | null;
+  lastVerifiedAt: string | null;
+  lastApiVerifiedAt: string | null;
+  lastSqlVerifiedAt: string | null;
+  lastError: string | null;
+  apiError: string | null;
+  sqlError: string | null;
+  httpStatus: number | null;
+  branches: NeonBranchInfo[];
+  databases: NeonDatabaseInfo[];
+  endpoints: NeonEndpointInfo[];
+  usageQuota: NeonUsageQuota;
+  identityVerified: {
+    projectIdMatch: boolean | null;
+    orgIdMatch: boolean | null;
+    regionReported: string | null;
+  };
+}
+
+export interface DatabaseProviderRecommendation {
+  recommendedProvider: 'supabase_postgres' | 'neon_postgres' | 'firebase_firestore' | 'postgres';
+  reasonVi: string;
+  autoSwitchAllowed: false;
+  primaryHubProvider: 'supabase_postgres';
+}
+
 
 
 

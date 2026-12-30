@@ -442,7 +442,7 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            {tr(lang, 'AI Software Factory · V3.8.0', 'AI Software Factory · V3.8.0')}
+            {tr(lang, 'AI Software Factory · V3.8.1', 'AI Software Factory · V3.8.1')}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {tr(

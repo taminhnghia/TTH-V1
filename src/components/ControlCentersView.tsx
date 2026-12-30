@@ -36,6 +36,7 @@ import {
   fetchUniversalAdapters,
 } from '../api.ts';
 import { AdaptersStatusPanel } from './AdaptersStatusPanel.tsx';
+import { NeonIntegrationPanel } from './NeonIntegrationPanel.tsx';
 import { DeploymentProbeAndEnvPanel } from './Smp05Workbench.tsx';
 
 interface ControlCentersProps {
@@ -422,6 +423,7 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
         )}
 
         <AdaptersStatusPanel lang={lang} onNotify={onNotify} />
+        <NeonIntegrationPanel lang={lang} role={role} onNotify={onNotify} />
 
         {/* TH61 One-Time Setup Accounts */}
         {setupAccounts.length > 0 && (

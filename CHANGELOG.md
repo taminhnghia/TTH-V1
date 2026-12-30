@@ -1,5 +1,27 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.8.1 (2026-12-30) — Neon PostgreSQL Live Read-Only Integration
+
+### Added & Upgraded
+- **Server-Side Read-Only Neon Adapter (`neonAdapter.ts`, `pg`)**:
+  - Added project-scoped Neon Console API v2 allowlist (`GET /projects/{projectId}`, `/branches`, `/endpoints`, `/branches/{branchId}/databases`). Explicitly blocks `/organizations` and `/projects` root listing.
+  - Added read-only PostgreSQL connectivity probe (`SELECT 1 AS ok`) via official `pg` driver with TLS (`rejectUnauthorized: true` on remote hosts) and bounded timeouts.
+  - Separated `apiStatus` (`VERIFIED` / `CONFIGURED` / `PERMISSION_REQUIRED` / `RATE_LIMITED` / `ERROR` / `NOT_CONFIGURED` / `UNKNOWN`) from `sqlStatus` (`VERIFIED` / `CONFIGURED` / `ERROR` / `NOT_CONFIGURED` / `UNKNOWN`). Environment variable presence alone never reports `VERIFIED`.
+  - Redacts `NEON_API_KEY`, bearer tokens, and `postgres(ql)://` connection strings from all responses, logs, and errors.
+- **Neon Endpoints & Unified Services / Setup Center UI (`server.ts`, `aiGateway.ts`, `src/api.ts`, `src/components/NeonIntegrationPanel.tsx`)**:
+  - Added `neon` adapter card to `GET /api/adapters/status` (16 integrations total) and `POST /api/adapters/neon/probe`.
+  - Added `GET /api/v38/neon/status`, `POST /api/v38/neon/verify` (RBAC `403` for viewer), `POST /api/v38/neon/refresh` (RBAC `403`), `GET /api/v38/neon/resources`, `GET /api/v38/neon/quota`, `GET /api/v38/neon/logs`, and `GET /api/v38/database-providers`.
+  - Embedded `<NeonIntegrationPanel />` inside existing Services Center (`ControlCentersView.tsx`) and One-Time Setup / Connection Center (`V38CommandPanels.tsx`) with 5 Vietnamese actions: `Kiểm tra kết nối`, `Làm mới thông tin`, `Xem tài nguyên`, `Xem hạn mức`, `Xem nhật ký` — no duplicate dashboard created.
+- **Multi-Provider Foundation (`src/types.ts`, `discoveryEngine.ts`, `neonAdapter.ts`)**:
+  - Added `neon_postgres` alongside `supabase_postgres`, `firebase_firestore`, and `postgres` without auto-switching existing mappings.
+  - Kept Supabase as the primary database of TIM TECH HUB and Neon LAB (`falling-paper-73315941`) as an isolated secondary database.
+- **Version Bump & Tests (`3.8.1`)**:
+  - Bumped version to `3.8.1` after local acceptance passed; added V3.8.1 unit & integration tests (**16/16** smoke + **42/42** reliability passing).
+
+### Production Verification & Rollback Notes
+- **Production verification**: After syncing to `taminhnghia/TTH-V1` and deploying to `https://tth-v1.vercel.app/`, open **Services Center** or **Trung tâm Vận hành → Kết nối & Setup V3.8** and click **Kiểm tra kết nối** on Neon PostgreSQL (LAB) to verify live access using the existing Vercel Production env vars (`NEON_API_KEY`, `NEON_DATABASE_URL`, `NEON_ORG_ID`, `NEON_PROJECT_ID`).
+- **Rollback**: Redeploy previous V3.8.0 commit if needed; `HubStore.neonState` is optional and no Supabase tables, `DATABASE_URL`, or existing project mappings are modified.
+
 ## V3.8.0 (2026-12-30) — One-Time Setup Engine & Autonomous Operations Hardening
 
 ### Added & Upgraded

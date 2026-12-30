@@ -33,6 +33,7 @@ import {
   startV38BatchAudit,
 } from '../api.ts';
 import { tr } from '../i18n.ts';
+import { NeonIntegrationPanel } from './NeonIntegrationPanel.tsx';
 
 interface V38CommandPanelsProps {
   projects: Project[];
@@ -73,7 +74,7 @@ export const V38CommandPanels: React.FC<V38CommandPanelsProps> = ({
       setCheckpoints(cp);
       setBatchJobs(bj.jobs || []);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Không thể tải dữ liệu V3.8.0.', 'error');
+      onNotify(err instanceof Error ? err.message : 'Không thể tải dữ liệu V3.8.1.', 'error');
     } finally {
       setLoading(false);
     }
@@ -162,7 +163,7 @@ export const V38CommandPanels: React.FC<V38CommandPanelsProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            {tr(lang, 'V3.8.0 · One-Time Setup Engine & Connection Center', 'V3.8.0 · One-Time Setup Engine & Connection Center')}
+            {tr(lang, 'V3.8.1 · One-Time Setup Engine & Connection Center', 'V3.8.1 · One-Time Setup Engine & Connection Center')}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {tr(lang, 'Tách bạch 5 tầng kết nối, kế hoạch 12 bước / 9 tích hợp, Batch Audit và Owner Checkpoints (dry-run mặc định, không lộ secret).', '5-layer connections, 12-step setup plan for 9 integrations, batch audits, and 6-class owner checkpoints.')}
@@ -267,6 +268,9 @@ export const V38CommandPanels: React.FC<V38CommandPanelsProps> = ({
           </div>
         </section>
       )}
+
+      {/* 1b. Neon PostgreSQL Secondary / LAB Integration (V3.8.1) */}
+      <NeonIntegrationPanel lang={lang} role={role} onNotify={onNotify} />
 
       {/* 2. One-Time Setup Engine (12 steps / 9 integrations) */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">

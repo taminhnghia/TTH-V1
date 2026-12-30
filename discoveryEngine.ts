@@ -848,8 +848,25 @@ export function detectDatabaseProvidersFromEvidence(params: {
     });
   }
 
+  // Neon Serverless PostgreSQL (isolated secondary provider detection; never overwrites Supabase)
+  const hasNeonDep = keys.includes('@neondatabase/serverless');
+  const hasNeonEnv = envKeys.some((k) => k.startsWith('NEON_'));
+  if (hasNeonDep || hasNeonEnv) {
+    results.push({
+      provider: 'neon_postgres',
+      status: 'DETECTED',
+      evidence: `Phát hiện Neon PostgreSQL từ ${[
+        hasNeonDep ? '@neondatabase/serverless' : null,
+        hasNeonEnv ? 'NEON_* env keys' : null,
+      ]
+        .filter(Boolean)
+        .join(', ')}.`,
+      authMode: 'server_env',
+    });
+  }
+
   // Standalone PostgreSQL
-  if (!hasSupabaseDep && keys.some((k) => ['pg', 'postgres', 'drizzle-orm', '@neondatabase/serverless'].includes(k))) {
+  if (!hasSupabaseDep && !hasNeonDep && keys.some((k) => ['pg', 'postgres', 'drizzle-orm'].includes(k))) {
     results.push({
       provider: 'postgres',
       status: 'DETECTED',
@@ -1260,7 +1277,7 @@ export async function fetchGithubRepositoryById(params: {
   const fetcher = params.fetcher || fetch;
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.8.0',
+    'User-Agent': 'TIM-TECH-HUB/3.8.1',
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
@@ -1658,7 +1675,7 @@ export async function discoverProjectFromRepository(params: {
   // Live GitHub discovery (reads metadata, repoId, default_branch, CI status by commit SHA, package.json, config filenames, .env.example names only!)
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.8.0',
+    'User-Agent': 'TIM-TECH-HUB/3.8.1',
     ...(params.forceFreshCi ? { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } : {}),
     ...(params.githubToken?.trim() ? { Authorization: `Bearer ${params.githubToken.trim()}` } : {}),
   };

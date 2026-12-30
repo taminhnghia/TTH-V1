@@ -1029,6 +1029,8 @@ export function listAllAdapterStatuses(
   const gh = resolveKeyedState('github', envPresent('GITHUB_TOKEN'), persistedVerifications);
   const vc = resolveKeyedState('vercel', envPresent('VERCEL_TOKEN'), persistedVerifications);
   const sb = resolveKeyedState('supabase', envPresent('SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'), persistedVerifications);
+  const neonKeyPresent = envPresent('NEON_API_KEY', 'NEON_PROJECT_ID') || envPresent('NEON_DATABASE_URL');
+  const neon = resolveKeyedState('neon', neonKeyPresent, persistedVerifications);
   const gm = resolveKeyedState('gemini', envPresent('GEMINI_API_KEY'), persistedVerifications);
   const oa = resolveKeyedState('openai', envPresent('OPENAI_API_KEY'), persistedVerifications);
   const an = resolveKeyedState('anthropic', envPresent('ANTHROPIC_API_KEY'), persistedVerifications);
@@ -1121,6 +1123,33 @@ export function listAllAdapterStatuses(
           : sb.state === 'CONFIGURED'
           ? 'Đã cấu hình biến Supabase phía server (chưa xác minh migration).'
           : 'Bắt buộc khi APP_MODE=production (fail-closed nếu thiếu).',
+    },
+    {
+      id: 'neon',
+      name: 'Neon PostgreSQL (LAB)',
+      kind: 'database',
+      state: neon.state,
+      keyPresent: neonKeyPresent,
+      permissionStatus: neon.permissionStatus,
+      lastVerifiedAt: neon.at,
+      lastError: neon.err,
+      errorCode: neon.errorCode,
+      httpStatus: neon.httpStatus,
+      remediation: neon.remediation,
+      latencyMs: neon.latencyMs,
+      capabilities: ['Project-scoped API check', 'Branch/DB/Compute read', 'SELECT 1 SQL probe', 'Isolated secondary LAB DB'],
+      costConstraint: 'Free tier (AWS Singapore, read-only verify, không tự nâng cấp gói)',
+      setupInstructions: 'Giữ Supabase làm DB chính. Cấu hình NEON_API_KEY (project-scoped), NEON_DATABASE_URL, NEON_ORG_ID, NEON_PROJECT_ID phía server.',
+      envKeys: ['NEON_API_KEY', 'NEON_DATABASE_URL', 'NEON_ORG_ID', 'NEON_PROJECT_ID'],
+      supportsLiveProbe: neonKeyPresent,
+      note:
+        neon.state === 'CONNECTED'
+          ? 'Đã xác minh Neon API project-scoped và/hoặc PostgreSQL SELECT 1.'
+          : neon.state === 'ERROR'
+          ? `Xác minh Neon thất bại: ${neon.err || 'Lỗi kết nối hoặc thiếu quyền.'}`
+          : neon.state === 'CONFIGURED'
+          ? 'Đã có biến môi trường Neon phía server (chưa xác minh sống — chỉ báo CONFIGURED).'
+          : 'Chưa cấu hình biến môi trường Neon (database phụ trợ/sandbox độc lập).',
     },
     {
       id: 'google_ai_studio',

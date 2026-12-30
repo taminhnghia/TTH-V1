@@ -60,6 +60,14 @@ import {
   reverseLookupRepoFromVercelProject,
 } from '../discoveryEngine.ts';
 import {
+  buildInitialNeonStatusSnapshot,
+  isAllowedNeonApiPath,
+  recommendDatabaseProvider,
+  redactNeonSecretText,
+  verifyNeonManagementApi,
+  verifyNeonSqlConnectivity,
+} from '../neonAdapter.ts';
+import {
   FACTORY_PIPELINE_STAGES,
   buildNormalizedProjectContext,
   classifyOneCommandIntent,
@@ -542,7 +550,7 @@ test('V3.2.2 security: SSRF guard, secret redaction, 15-service center & sanitiz
   assert.equal(isValidHubStoreSnapshot(createSeedStore()), true);
 
   const adapters = listAllAdapterStatuses();
-  assert.equal(adapters.length, 15);
+  assert.equal(adapters.length, 16);
   assert.ok(computeIdempotencyFingerprint('POST', '/a', { x: 1, y: 2 }) === computeIdempotencyFingerprint('POST', '/a', { y: 2, x: 1 }));
 
   const fixture = fs.readFileSync('data/tim-tech-hub.fixture.json', 'utf8');
@@ -555,7 +563,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.8.0');
+    assert.equal(live.version, '3.8.1');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1058,7 +1066,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.8.0');
+      assert.equal(statusJson.schemaVersion, '3.8.1');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1615,7 +1623,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.8.0');
+  assert.equal(ev.sourceVersion, '3.8.1');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1714,7 +1722,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.8.0');
+  assert.equal(tim001.resources.github.sourceVersion, '3.8.1');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1828,7 +1836,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.8.0');
+      assert.equal(gwHealth.hubVersion, '3.8.1');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2770,7 +2778,7 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
       const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
       assert.equal(regRes.status, 200);
       const regJson = await regRes.json();
-      assert.equal(regJson.schemaVersion, '3.8.0');
+      assert.equal(regJson.schemaVersion, '3.8.1');
       assert.equal(regJson.total, 44);
       assert.equal(regJson.preservedVerifiedCodes.length, 5);
       assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
@@ -2847,8 +2855,8 @@ test('V3.5.2 Unit: Active Projects First, TIM001 version sync 3.4.0->3.5.2, TIM0
   const tim001 = seed.projects.find((p) => p.code === 'TIM001');
   tim001.version = '3.4.0';
   ensureProjectResourceDefaults(seed);
-  assert.equal(tim001.version, '3.8.0');
-  assert.equal(tim001.resources.github.sourceVersion, '3.8.0');
+  assert.equal(tim001.version, '3.8.1');
+  assert.equal(tim001.resources.github.sourceVersion, '3.8.1');
   assert.notEqual(tim001.resources.runtimeHealth?.status, 'healthy', 'Must not fake runtimeHealth on sync');
 
   // 2. TIM026 candidate taminhnghia/iMix- stays no_source without live proof, promotes only with live_api + verified
@@ -3012,7 +3020,7 @@ test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/ap
       });
       assert.equal(analyzeRes.status, 200);
       const analyzeJson = await analyzeRes.json();
-      assert.equal(analyzeJson.schemaVersion, '3.8.0');
+      assert.equal(analyzeJson.schemaVersion, '3.8.1');
       assert.equal(analyzeJson.total, 44);
       assert.equal(analyzeJson.items[0].registryClass, 'active');
       assert.equal(analyzeJson.activeSummary.activeTotal, 20);
@@ -3324,7 +3332,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       assert.equal(dryRes.status, 200);
       const dryJson = await dryRes.json();
       assert.equal(dryJson.dryRun, true);
-      assert.equal(dryJson.schemaVersion, '3.8.0');
+      assert.equal(dryJson.schemaVersion, '3.8.1');
 
       // 3. Cancel active job then run batch -> returns 6-stage results & separated metrics
       const cancelRes = await fetch(`${baseUrl}/api/jobs/${activeJobId}/cancel`, {
@@ -3340,7 +3348,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       });
       assert.equal(batchRes.status, 201);
       const batchJson = await batchRes.json();
-      assert.equal(batchJson.schemaVersion, '3.8.0');
+      assert.equal(batchJson.schemaVersion, '3.8.1');
       assert.equal(batchJson.executionMetrics.processingProgressPct, 100);
       assert.equal(batchJson.stageResults.length, 6);
       assert.equal(batchJson.job.progressPct, 100);
@@ -3367,7 +3375,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       const ecRes = await fetch(`${baseUrl}/api/ecosystem/contracts`, { headers: ownerHeaders });
       assert.equal(ecRes.status, 200);
       const ecJson = await ecRes.json();
-      assert.equal(ecJson.schemaVersion, '3.8.0');
+      assert.equal(ecJson.schemaVersion, '3.8.1');
       assert.equal(ecJson.total, 5);
       assert.equal(ecJson.autoCrossProjectAccess, false);
 
@@ -3674,7 +3682,7 @@ test('V3.5.4 Integration: PureOils unified flow, paginated search (>60 repos), T
 
       // 7. Owner Resolution Queue excludes confirmed, shared_platform, no_source & deferred by default
       const queueDefault = await (await fetch(`${baseUrl}/api/owner/resolution-queue`, { headers: ownerHeaders })).json();
-      assert.equal(queueDefault.schemaVersion, '3.8.0');
+      assert.equal(queueDefault.schemaVersion, '3.8.1');
       const codesInQueue = new Set(queueDefault.items.map((x) => x.projectCode));
       assert.equal(codesInQueue.has('TIM014'), false);
       assert.equal(codesInQueue.has('TIM002'), false);
@@ -4101,7 +4109,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
       // 1. Deep readiness check on /api/health/ready
       const ready = await (await fetch(`${baseUrl}/api/health/ready`)).json();
       assert.equal(ready.ok, true);
-      assert.equal(ready.schemaVersion, '3.8.0');
+      assert.equal(ready.schemaVersion, '3.8.1');
       assert.ok(ready.deepReadiness);
       assert.equal(typeof ready.deepReadiness.dbLatencyMs, 'number');
       assert.equal(ready.deepReadiness.auditLogCount, baselineAuditCount);
@@ -4109,7 +4117,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 2. Operations Center overview
       const ov = await (await fetch(`${baseUrl}/api/ops/overview`, { headers: ownerHeaders })).json();
-      assert.equal(ov.schemaVersion, '3.8.0');
+      assert.equal(ov.schemaVersion, '3.8.1');
       assert.equal(ov.projects.length, 44);
       assert.equal(ov.agentRoles.length, 18);
       assert.ok(ov.agentRoles.every((a) => a.executionMode === 'logical_role'));
@@ -4235,7 +4243,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 6. Operational JSON export preserves schemaVersion 3.6.0 & TIM002->TIM004 without duplicate TIM004
       const exp = await (await fetch(`${baseUrl}/api/ops/export`, { headers: ownerHeaders })).json();
-      assert.equal(exp.schemaVersion, '3.8.0');
+      assert.equal(exp.schemaVersion, '3.8.1');
       assert.ok(exp.exportedAt);
       const expTim002 = exp.projects.find((p) => p.projectCode === 'TIM002');
       const expTim004 = exp.projects.filter((p) => p.projectCode === 'TIM004');
@@ -4574,7 +4582,7 @@ test('V3.8.0 Unit: scope resolution, read-only GATE_01 policy, no-Blueprint audi
       geminiModelLabel: 'gemini-flash',
       geminiConfigured: false,
     },
-    schemaVersion: '3.8.0',
+    schemaVersion: '3.8.1',
     envPresentSet: new Set(['GITHUB_TOKEN']),
   });
   assert.equal(conn.layers.length, 5);
@@ -4730,6 +4738,281 @@ test('V3.8.0 Integration: single & ALL_ACTIVE_PROJECTS read-only audits without 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// ============================================================
+// V3.8.1 — Neon PostgreSQL Live Read-Only Integration Tests
+// ============================================================
+
+test('V3.8.1 Unit: Neon project-scope allowlist, honesty rules, mocked API/SQL errors, secret redaction & provider recommendation', async () => {
+  const synthKey = ['na', 'pi_', 'X'.repeat(28)].join('');
+  const synthUrl = `postgres${'ql'}://lab_user:${'MockPass_' + '999'}@ep-falling-paper.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`;
+  const mockEnv = {
+    NEON_API_KEY: synthKey,
+    NEON_DATABASE_URL: synthUrl,
+    NEON_ORG_ID: 'org-plain-morning-14449084',
+    NEON_PROJECT_ID: 'falling-paper-73315941',
+  };
+
+  // 1. Strict project-scoped allowlist blocks org-wide discovery & mutations
+  assert.equal(isAllowedNeonApiPath('/projects/falling-paper-73315941', 'falling-paper-73315941'), true);
+  assert.equal(isAllowedNeonApiPath('/projects/falling-paper-73315941/branches', 'falling-paper-73315941'), true);
+  assert.equal(isAllowedNeonApiPath('/projects/falling-paper-73315941/endpoints', 'falling-paper-73315941'), true);
+  assert.equal(isAllowedNeonApiPath('/projects/falling-paper-73315941/branches/br-prod-123/databases', 'falling-paper-73315941'), true);
+  assert.equal(isAllowedNeonApiPath('/organizations', 'falling-paper-73315941'), false);
+  assert.equal(isAllowedNeonApiPath('/projects', 'falling-paper-73315941'), false);
+  assert.equal(isAllowedNeonApiPath('/projects/other-project-999', 'falling-paper-73315941'), false);
+
+  // 2. Env presence alone reports CONFIGURED, NEVER VERIFIED
+  const initSnap = buildInitialNeonStatusSnapshot(mockEnv, null);
+  assert.equal(initSnap.apiStatus, 'CONFIGURED');
+  assert.equal(initSnap.sqlStatus, 'CONFIGURED');
+  assert.equal(initSnap.overallStatus, 'CONFIGURED');
+  assert.equal(initSnap.authorizedScope, 'project_scoped');
+  assert.equal(JSON.stringify(initSnap).includes(synthKey), false);
+  assert.equal(JSON.stringify(initSnap).includes(synthUrl), false);
+
+  // 3. Secret redaction strips Neon API key and PostgreSQL connection string
+  const redacted = redactNeonSecretText(`Failed using ${synthKey} and ${synthUrl}`, {
+    apiKey: synthKey,
+    databaseUrl: synthUrl,
+  });
+  assert.equal(redacted.includes(synthKey), false);
+  assert.equal(redacted.includes(synthUrl), false);
+  assert.equal(redacted.includes('MockPass_999'), false);
+
+  // 4. Mocked API success (project + branches + endpoints + databases)
+  const calledPaths = [];
+  const okRes = await verifyNeonManagementApi({
+    env: mockEnv,
+    fetcher: async (url) => {
+      const p = new URL(String(url)).pathname.replace(/^\/api\/v2/, '');
+      calledPaths.push(p);
+      if (p === '/projects/falling-paper-73315941') {
+        return new Response(JSON.stringify({
+          project: {
+            id: 'falling-paper-73315941',
+            org_id: 'org-plain-morning-14449084',
+            name: 'TIM-TECH-HUB-LAB',
+            region_id: 'aws-ap-southeast-1',
+            compute_time_seconds: 120,
+          },
+        }), { status: 200 });
+      }
+      if (p === '/projects/falling-paper-73315941/branches') {
+        return new Response(JSON.stringify({
+          branches: [{ id: 'br-prod-1', name: 'production', primary: true, current_state: 'ready' }],
+        }), { status: 200 });
+      }
+      if (p === '/projects/falling-paper-73315941/endpoints') {
+        return new Response(JSON.stringify({
+          endpoints: [{ id: 'ep-1', branch_id: 'br-prod-1', type: 'read_write', current_state: 'active', region_id: 'aws-ap-southeast-1', autoscaling_limit_min_cu: 0.25, autoscaling_limit_max_cu: 2 }],
+        }), { status: 200 });
+      }
+      if (p === '/projects/falling-paper-73315941/branches/br-prod-1/databases') {
+        return new Response(JSON.stringify({
+          databases: [{ id: 1, name: 'neondb', branch_id: 'br-prod-1', owner_name: 'neondb_owner' }],
+        }), { status: 200 });
+      }
+      return new Response('unexpected', { status: 404 });
+    },
+  });
+  assert.equal(okRes.apiStatus, 'VERIFIED');
+  assert.equal(okRes.projectName, 'TIM-TECH-HUB-LAB');
+  assert.equal(okRes.defaultBranchName, 'production');
+  assert.equal(okRes.defaultDatabaseName, 'neondb');
+  assert.equal(okRes.identityVerified.projectIdMatch, true);
+  assert.equal(okRes.identityVerified.orgIdMatch, true);
+  assert.equal(okRes.usageQuota.status, 'AVAILABLE');
+  assert.equal(calledPaths.some((p) => p === '/organizations' || p === '/projects'), false);
+
+  // 5. Permission denied (403) & rate limit (429) & network error
+  const permRes = await verifyNeonManagementApi({
+    env: mockEnv,
+    fetcher: async () => new Response(`forbidden ${synthKey}`, { status: 403 }),
+  });
+  assert.equal(permRes.apiStatus, 'PERMISSION_REQUIRED');
+  assert.equal(permRes.error.includes(synthKey), false);
+
+  const rlRes = await verifyNeonManagementApi({
+    env: mockEnv,
+    fetcher: async () => new Response('too many requests', { status: 429 }),
+  });
+  assert.equal(rlRes.apiStatus, 'RATE_LIMITED');
+
+  const netRes = await verifyNeonManagementApi({
+    env: mockEnv,
+    fetcher: async () => { throw new Error(`ECONNRESET ${synthUrl}`); },
+  });
+  assert.equal(netRes.apiStatus, 'ERROR');
+  assert.equal(netRes.error.includes(synthUrl), false);
+
+  // 6. SQL SELECT 1 verification & client cleanup & error redaction
+  let executedSql = null;
+  let clientClosed = false;
+  const sqlOk = await verifyNeonSqlConnectivity({
+    env: mockEnv,
+    sqlClientFactory: () => ({
+      async connect() {},
+      async query(text) { executedSql = text; return { rows: [{ ok: 1 }] }; },
+      async end() { clientClosed = true; },
+    }),
+  });
+  assert.equal(sqlOk.sqlStatus, 'VERIFIED');
+  assert.equal(executedSql, 'SELECT 1 AS ok');
+  assert.equal(clientClosed, true);
+
+  let errClosed = false;
+  const sqlErr = await verifyNeonSqlConnectivity({
+    env: mockEnv,
+    sqlClientFactory: () => ({
+      async connect() { throw new Error(`auth failed for ${synthUrl}`); },
+      async query() { return { rows: [] }; },
+      async end() { errClosed = true; },
+    }),
+  });
+  assert.equal(sqlErr.sqlStatus, 'ERROR');
+  assert.equal(errClosed, true);
+  assert.equal(sqlErr.error.includes(synthUrl), false);
+
+  // 7. Discovery & recommendation keep Supabase primary and never auto-switch
+  const det = detectDatabaseProvidersFromEvidence({
+    deps: { '@supabase/supabase-js': '^2.0.0', '@neondatabase/serverless': '^1.0.0' },
+  });
+  assert.ok(det.some((d) => d.provider === 'supabase_postgres'));
+  assert.ok(det.some((d) => d.provider === 'neon_postgres'));
+
+  const coreRec = recommendDatabaseProvider({ isHubCore: true, isNewProject: true, needsRelationalPostgres: true });
+  assert.equal(coreRec.recommendedProvider, 'supabase_postgres');
+  assert.equal(coreRec.autoSwitchAllowed, false);
+
+  const keepRec = recommendDatabaseProvider({ existingProvider: 'supabase_postgres', isNewProject: false, needsRelationalPostgres: true });
+  assert.equal(keepRec.recommendedProvider, 'supabase_postgres');
+
+  const newPgRec = recommendDatabaseProvider({ isNewProject: true, needsRelationalPostgres: true });
+  assert.equal(newPgRec.recommendedProvider, 'neon_postgres');
+  assert.equal(newPgRec.autoSwitchAllowed, false);
+});
+
+test('V3.8.1 Integration: Neon API/SQL verify, RBAC 403, Services Center card, resources/quota/logs, zero secret leak & Supabase regression', async () => {
+  const prevAppMode = process.env.APP_MODE;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v381-'));
+  const synthKey = ['na', 'pi_', 'Z'.repeat(28)].join('');
+  const synthUrl = `postgres${'ql'}://lab_user:${'SecretPass_' + '777'}@ep-falling-paper.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`;
+  const mockEnv = {
+    NEON_API_KEY: synthKey,
+    NEON_DATABASE_URL: synthUrl,
+    NEON_ORG_ID: 'org-plain-morning-14449084',
+    NEON_PROJECT_ID: 'falling-paper-73315941',
+  };
+
+  try {
+    process.env.APP_MODE = 'experience_demo';
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    ensureProjectResourceDefaults(seed);
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    const neonMockOpts = {
+      env: mockEnv,
+      fetcher: async (url) => {
+        const p = new URL(String(url)).pathname.replace(/^\/api\/v2/, '');
+        if (p === '/projects/falling-paper-73315941') {
+          return new Response(JSON.stringify({
+            project: {
+              id: 'falling-paper-73315941',
+              org_id: 'org-plain-morning-14449084',
+              name: 'TIM-TECH-HUB-LAB',
+              region_id: 'aws-ap-southeast-1',
+            },
+          }), { status: 200 });
+        }
+        if (p === '/projects/falling-paper-73315941/branches') {
+          return new Response(JSON.stringify({
+            branches: [{ id: 'br-prod-1', name: 'production', primary: true, current_state: 'ready' }],
+          }), { status: 200 });
+        }
+        if (p === '/projects/falling-paper-73315941/endpoints') {
+          return new Response(JSON.stringify({ endpoints: [] }), { status: 200 });
+        }
+        if (p === '/projects/falling-paper-73315941/branches/br-prod-1/databases') {
+          return new Response(JSON.stringify({
+            databases: [{ id: 1, name: 'neondb', branch_id: 'br-prod-1', owner_name: 'neondb_owner' }],
+          }), { status: 200 });
+        }
+        return new Response('blocked', { status: 403 });
+      },
+      sqlClientFactory: () => ({
+        async connect() {},
+        async query() { return { rows: [{ ok: 1 }] }; },
+        async end() {},
+      }),
+    };
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false, neonAdapterOptions: neonMockOpts }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+      const viewerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'viewer' };
+
+      // 1. Services Center contains Neon adapter card (16 total)
+      const adpRes = await (await fetch(`${baseUrl}/api/adapters/status`, { headers: ownerHeaders })).json();
+      assert.equal(adpRes.adapters.length, 16);
+      assert.ok(adpRes.adapters.some((a) => a.id === 'neon'));
+      assert.ok(adpRes.adapters.some((a) => a.id === 'supabase'));
+
+      // 2. Initial status reports CONFIGURED, not VERIFIED
+      const stBefore = await (await fetch(`${baseUrl}/api/v38/neon/status`, { headers: ownerHeaders })).json();
+      assert.equal(stBefore.snapshot.apiStatus, 'CONFIGURED');
+      assert.equal(stBefore.snapshot.sqlStatus, 'CONFIGURED');
+      assert.equal(JSON.stringify(stBefore).includes(synthKey), false);
+      assert.equal(JSON.stringify(stBefore).includes(synthUrl), false);
+
+      // 3. RBAC 403 for viewer on verify/refresh
+      assert.equal((await fetch(`${baseUrl}/api/v38/neon/verify`, { method: 'POST', headers: viewerHeaders })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/v38/neon/refresh`, { method: 'POST', headers: viewerHeaders })).status, 403);
+
+      // 4. Owner verify runs mocked API + SELECT 1 SQL check, never leaks secrets
+      const verRes = await fetch(`${baseUrl}/api/v38/neon/verify`, { method: 'POST', headers: ownerHeaders });
+      assert.equal(verRes.status, 200);
+      const verJson = await verRes.json();
+      assert.equal(verJson.snapshot.apiStatus, 'VERIFIED');
+      assert.equal(verJson.snapshot.sqlStatus, 'VERIFIED');
+      assert.equal(verJson.snapshot.overallStatus, 'VERIFIED');
+      assert.equal(verJson.snapshot.projectName, 'TIM-TECH-HUB-LAB');
+      assert.equal(verJson.snapshot.regionId, 'aws-ap-southeast-1');
+      assert.equal(verJson.snapshot.defaultBranchName, 'production');
+      assert.equal(verJson.snapshot.defaultDatabaseName, 'neondb');
+      assert.equal(verJson.snapshot.usageQuota.status, 'UNKNOWN'); // Never fabricates quota
+      assert.equal(JSON.stringify(verJson).includes(synthKey), false);
+      assert.equal(JSON.stringify(verJson).includes(synthUrl), false);
+
+      // 5. Resources, Quota, Logs, Refresh & Multi-Provider endpoint
+      const resJson = await (await fetch(`${baseUrl}/api/v38/neon/resources`, { headers: ownerHeaders })).json();
+      assert.equal(resJson.branches.length, 1);
+      assert.equal(resJson.databases[0].name, 'neondb');
+
+      const quotaJson = await (await fetch(`${baseUrl}/api/v38/neon/quota`, { headers: ownerHeaders })).json();
+      assert.equal(quotaJson.usageQuota.status, 'UNKNOWN');
+
+      const logsJson = await (await fetch(`${baseUrl}/api/v38/neon/logs`, { headers: ownerHeaders })).json();
+      assert.ok(logsJson.logs.length >= 1);
+      assert.equal(JSON.stringify(logsJson).includes(synthKey), false);
+
+      const provJson = await (await fetch(`${baseUrl}/api/v38/database-providers`, { headers: ownerHeaders })).json();
+      assert.equal(provJson.primaryHubProvider, 'supabase_postgres');
+      assert.equal(provJson.secondaryLabProvider, 'neon_postgres');
+      assert.equal(provJson.autoSwitchAllowed, false);
+
+      // 6. Existing 44 projects & 18 agents intact (Supabase primary DB untouched)
+      const storeJson = await (await fetch(`${baseUrl}/api/store`, { headers: ownerHeaders })).json();
+      assert.equal(storeJson.projects.length, 44);
+      assert.equal(storeJson.factoryAgents.length, 18);
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 
