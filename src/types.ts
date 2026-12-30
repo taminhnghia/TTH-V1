@@ -1422,6 +1422,13 @@ export interface HubStore {
   healthMonitorConfig?: HealthMonitorConfig;
   opsIncidents?: OpsIncident[];
   agentTaskLogs?: AgentRoleTaskEntry[];
+  // V3.7.0 Autonomous Operations & AI Auto Repair
+  repairIncidents?: RepairIncident[];
+  repairJobs?: RepairJob[];
+  agentCollabTasks?: AgentCollaborationTask[];
+  automationSchedules?: AutomationScheduleConfig[];
+  oneCommandHistory?: OneCommandRecord[];
+  opsEventLogs?: OpsEventLogEntry[];
 }
 
 export interface PersistedAdapterVerification {
@@ -2299,6 +2306,303 @@ export interface OpsDashboardResponse {
   incidents: OpsIncident[];
   tim001Pilot: Tim001PilotReport;
 }
+
+// --- V3.7.0 Autonomous Operations & AI Auto Repair Types ---
+
+export type RepairIncidentCategory =
+  | 'github_actions_failure'
+  | 'typescript_build_error'
+  | 'vercel_deploy_failure'
+  | 'http_error_404_500_503'
+  | 'runtime_health_failure'
+  | 'github_ais_sync_conflict'
+  | 'missing_env_config'
+  | 'database_connectivity_failure'
+  | 'auth_authorization_failure'
+  | 'security_secret_hygiene'
+  | 'dependency_vulnerability'
+  | 'deployment_version_mismatch';
+
+export type RepairPipelineStage =
+  | 'DETECT'
+  | 'ANALYZE'
+  | 'PLAN'
+  | 'GENERATE_PATCH'
+  | 'REVIEW'
+  | 'TEST'
+  | 'APPROVAL'
+  | 'DEPLOY'
+  | 'VERIFY'
+  | 'CLOSE';
+
+export type AutonomyLevel = 1 | 2 | 3 | 4 | 5;
+
+export interface AutonomyPolicyLevelDef {
+  level: AutonomyLevel;
+  code: 'OBSERVE' | 'ANALYZE' | 'PREPARE' | 'EXECUTE' | 'PRODUCTION';
+  nameVi: string;
+  nameEn: string;
+  descriptionVi: string;
+  autoPermitted: boolean;
+  requiresApproval: boolean;
+  examplesVi: string[];
+}
+
+export type RepairVerificationStatus = 'VERIFIED' | 'FAILED' | 'UNKNOWN' | 'NOT_CONFIGURED' | 'PENDING';
+
+export interface RepairIncident {
+  id: string;
+  fingerprint: string;
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  category: RepairIncidentCategory;
+  severity: OpsIncidentSeverity;
+  source: string;
+  detectedAt: string;
+  lastSeenAt: string;
+  occurrences: number;
+  evidence: string;
+  suspectedCause: string;
+  recommendedRepair: string;
+  responsibleAgentId: string;
+  responsibleAgentCode: string;
+  responsibleAgentNameVi: string;
+  verificationStatus: RepairVerificationStatus;
+  verificationEvidence: string | null;
+  pipelineStage: RepairPipelineStage;
+  status: 'open' | 'awaiting_approval' | 'verifying' | 'closed' | 'dismissed';
+  autonomyLevel: AutonomyLevel;
+  ownerApproved: boolean;
+  ownerApprovedBy: string | null;
+  ownerApprovedAt: string | null;
+  aisPrompt: string;
+  branchPrep: {
+    suggestedBranch: string;
+    canCreateRemote: boolean;
+    status: 'planned' | 'prepared' | 'requires_token';
+    note: string;
+  };
+  prPrep: {
+    title: string;
+    canCreateRemote: boolean;
+    status: 'planned' | 'draft_ready' | 'requires_token';
+    url: string | null;
+    note: string;
+  };
+  rollbackRef: string;
+  retryCount: number;
+  maxRetries: number;
+  backoffMs: number;
+  stageHistory: Array<{
+    stage: RepairPipelineStage;
+    actor: string;
+    at: string;
+    note: string;
+  }>;
+  closedAt: string | null;
+}
+
+export interface RepairJob {
+  id: string;
+  idempotencyKey: string;
+  incidentId: string | null;
+  projectId: string | null;
+  projectCode: string | null;
+  jobKind: 'detect_scan' | 'repair_pipeline' | 'schedule_run' | 'one_command';
+  status: 'queued' | 'running' | 'paused_interrupted' | 'awaiting_approval' | 'completed' | 'failed';
+  currentStage: RepairPipelineStage | null;
+  attempt: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  lastError: string | null;
+  dryRun: boolean;
+  resumable: boolean;
+  resultSummary: string | null;
+  verificationEvidence: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export type AgentCapabilityKey =
+  | 'project_coordination'
+  | 'code_review'
+  | 'architecture'
+  | 'frontend'
+  | 'backend'
+  | 'database'
+  | 'security'
+  | 'qa'
+  | 'deployment'
+  | 'incident_response'
+  | 'performance'
+  | 'documentation';
+
+export interface AgentHandoverMessage {
+  id: string;
+  fromAgentCode: string;
+  toAgentCode: string;
+  message: string;
+  evidenceRef: string | null;
+  at: string;
+  actor: string;
+}
+
+export interface AgentCollaborationTask {
+  id: string;
+  projectId: string | null;
+  projectCode: string | null;
+  incidentId: string | null;
+  title: string;
+  capability: AgentCapabilityKey;
+  assignedAgentId: string;
+  assignedAgentCode: string;
+  assignedAgentNameVi: string;
+  dependsOnTaskIds: string[];
+  executionState: 'queued' | 'in_review' | 'awaiting_owner' | 'blocked_integration' | 'proposal_ready' | 'verified';
+  executionMode: 'logical_role' | 'gemini_assisted';
+  integrationLimitation: string | null;
+  handoverMessages: AgentHandoverMessage[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OneCommandPlan {
+  command: string;
+  language: 'vi' | 'en';
+  intent:
+    | 'check_active_projects'
+    | 'analyze_project_errors'
+    | 'check_go_live'
+    | 'security_audit'
+    | 'check_github_vercel'
+    | 'generate_ais_prompt'
+    | 'daily_ops_summary'
+    | 'unknown';
+  resolvedProjectId: string | null;
+  resolvedProjectCode: string | null;
+  resolvedProjectName: string | null;
+  autonomyLevel: AutonomyLevel;
+  requiresApproval: boolean;
+  dryRunDefault: boolean;
+  requiredPermissions: string[];
+  expectedChanges: string[];
+  executionSteps: string[];
+  resultSummary: string;
+  aisPrompt: string | null;
+  evidenceSnapshot: Record<string, string | number | boolean | null>;
+}
+
+export interface OneCommandRecord {
+  id: string;
+  command: string;
+  intent: OneCommandPlan['intent'];
+  projectCode: string | null;
+  autonomyLevel: AutonomyLevel;
+  dryRun: boolean;
+  executedBy: string;
+  executedAt: string;
+  summary: string;
+}
+
+export interface AutomationScheduleConfig {
+  id: string;
+  kind: 'health_check_periodic' | 'ci_deploy_monitor' | 'daily_incident_summary' | 'weekly_readiness_report';
+  labelVi: string;
+  labelEn: string;
+  enabled: boolean;
+  intervalMinutes: number;
+  cronHint: string;
+  schedulerRuntime: 'manual_or_external_cron';
+  lastRunAt: string | null;
+  lastRunStatus: 'never' | 'ok' | 'partial' | 'failed';
+  lastRunSummary: string | null;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface OpsEventLogEntry {
+  id: string;
+  level: 'info' | 'warn' | 'error';
+  category: 'repair' | 'approval' | 'orchestration' | 'one_command' | 'scheduler' | 'security' | 'go_live';
+  projectCode: string | null;
+  actor: string;
+  role: RoleId;
+  summary: string;
+  detail: string;
+  timestamp: string;
+}
+
+export interface GoLiveReadinessRow {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  registryClass: ProjectRegistryClass;
+  resourceLinkage: 'VERIFIED' | 'PARTIAL' | 'PENDING' | 'NOT_APPLICABLE' | 'UNKNOWN';
+  ciStatus: 'VERIFIED' | 'FAILED' | 'PENDING' | 'UNKNOWN' | 'NOT_CONFIGURED' | 'NOT_APPLICABLE';
+  deploymentHealth: 'VERIFIED' | 'FAILED' | 'PARTIAL' | 'PENDING' | 'UNKNOWN' | 'NOT_APPLICABLE';
+  runtimeReadiness: 'VERIFIED' | 'PARTIAL' | 'FAILED' | 'PENDING' | 'UNKNOWN' | 'NOT_APPLICABLE';
+  databaseReadiness: 'VERIFIED' | 'CONFIGURED' | 'DETECTED' | 'PENDING' | 'UNKNOWN' | 'NOT_APPLICABLE';
+  authReadiness: 'VERIFIED' | 'CONFIGURED' | 'DETECTED' | 'PENDING' | 'UNKNOWN' | 'NOT_APPLICABLE';
+  commercialReadiness: 'VERIFIED' | 'PENDING' | 'NOT_APPLICABLE' | 'UNKNOWN';
+  productionReady: boolean;
+  blockers: string[];
+}
+
+export interface GoLiveReport {
+  schemaVersion: string;
+  generatedAt: string;
+  honestyBannerVi: string;
+  metrics: {
+    activeTotal: number;
+    resourceLinkageVerified: number;
+    ciVerified: number;
+    deploymentHealthy: number;
+    runtimeVerified: number;
+    databaseVerified: number;
+    authVerified: number;
+    commercialVerified: number;
+    productionReadyCount: number;
+  };
+  rows: GoLiveReadinessRow[];
+}
+
+export interface V37OpsOverviewResponse {
+  schemaVersion: string;
+  generatedAt: string;
+  integrationCapabilities: {
+    githubLive: boolean;
+    vercelLive: boolean;
+    supabaseConfigured: boolean;
+    geminiConfigured: boolean;
+    durableScheduler: false;
+    schedulerLimitationNote: string;
+    aiExecutionNote: string;
+  };
+  autonomyLevels: AutonomyPolicyLevelDef[];
+  pipelineStages: RepairPipelineStage[];
+  incidentCategories: RepairIncidentCategory[];
+  goLiveReport: GoLiveReport;
+  repairIncidents: RepairIncident[];
+  repairJobs: RepairJob[];
+  agentRoles: Array<OpsAgentRoleDef & { capabilities: AgentCapabilityKey[] }>;
+  agentCollabTasks: AgentCollaborationTask[];
+  automationSchedules: AutomationScheduleConfig[];
+  oneCommandHistory: OneCommandRecord[];
+  opsEventLogs: OpsEventLogEntry[];
+  baselineCounts: {
+    totalRecords: number;
+    activeProjects: number;
+    consolidatedPro: number;
+    agentsCount: number;
+    auditLogsCount: number;
+    tim002SharedWith: string | null;
+  };
+}
+
 
 
 

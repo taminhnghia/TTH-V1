@@ -119,6 +119,21 @@ import {
   getDefaultHealthMonitorConfig,
 } from './operationsEngine.ts';
 import {
+  AGENT_CAPABILITY_MAP,
+  AUTONOMY_LEVELS_5,
+  REPAIR_PIPELINE_STAGES,
+  appendOpsEventLog,
+  buildGoLiveReport,
+  buildV37OpsOverview,
+  canAdvanceRepairStage,
+  computeBackoffMs,
+  detectProjectIncidents,
+  getDefaultAutomationSchedules,
+  getEnrichedAgentRoles18,
+  parseAndPlanOneCommand,
+  upsertRepairIncident,
+} from './autoRepairEngine.ts';
+import {
   ECOSYSTEM_PRIORITY_CONTRACTS,
   ONE_CLICK_PIPELINE_STAGES,
   SOCIVI_CONTRACT,
@@ -220,7 +235,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.6.0';
+const SCHEMA_VERSION = '3.7.0';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -2041,7 +2056,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.6.0',
+          'User-Agent': 'TIM-TECH-HUB/3.7.0',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2454,7 +2469,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.6.0',
+              'User-Agent': 'TIM-TECH-HUB/3.7.0',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -4835,6 +4850,617 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         env: process.env,
       })
     );
+  });
+
+  // --- V3.7.0: AUTONOMOUS OPERATIONS, AI AUTO REPAIR & MULTI-AGENT ORCHESTRATION ---
+
+  app.get('/api/ops/v37/overview', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    res.json(buildV37OpsOverview({ store, version: SCHEMA_VERSION, env: process.env }));
+  });
+
+  app.get('/api/ops/go-live-report', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    res.json(buildGoLiveReport(store, SCHEMA_VERSION));
+  });
+
+  app.get('/api/ops/repairs/incidents', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      pipelineStages: REPAIR_PIPELINE_STAGES,
+      autonomyLevels: AUTONOMY_LEVELS_5,
+      incidents: store.repairIncidents || [],
+    });
+  });
+
+  app.post('/api/ops/repairs/detect', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    const dryRun = req.body?.dryRun !== false;
+    if (!dryRun && !canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền lưu kết quả phát hiện sự cố.` });
+      return;
+    }
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const nowIso = new Date().toISOString();
+    const projectIds = Array.isArray(req.body?.projectIds) && req.body.projectIds.length > 0
+      ? new Set(req.body.projectIds.map((x: unknown) => String(x).toUpperCase()))
+      : null;
+    const targets = store.projects.filter((p) => {
+      if (p.isDeleted) return false;
+      if (projectIds) return projectIds.has(p.id.toUpperCase()) || projectIds.has(p.code.toUpperCase());
+      const cls = getCanonicalRegistryEntry(p.code)?.registryClass;
+      return cls === 'active' || cls === 'consolidated';
+    });
+
+    const detected = detectProjectIncidents({ store, projects: targets, env: process.env, nowIso });
+    const idempotencyKey = String(req.body?.idempotencyKey || `detect:${targets.length}:${nowIso.slice(0, 16)}`).slice(0, 120);
+
+    if (dryRun) {
+      res.json({
+        ok: true,
+        dryRun: true,
+        persisted: false,
+        schemaVersion: SCHEMA_VERSION,
+        scannedCount: targets.length,
+        detectedCount: detected.length,
+        createdCount: 0,
+        dedupedCount: 0,
+        preview: detected,
+        job: null,
+      });
+      return;
+    }
+
+    let createdCount = 0;
+    let dedupedCount = 0;
+    let jobRecord: import('./src/types.ts').RepairJob | null = null;
+    await commitStorePatch(() => {
+      store.repairIncidents = store.repairIncidents || [];
+      store.repairJobs = store.repairJobs || [];
+      const existingJob = store.repairJobs.find((j) => j.idempotencyKey === idempotencyKey && j.status === 'completed');
+      if (existingJob) {
+        jobRecord = existingJob;
+        return;
+      }
+      for (const f of detected) {
+        const up = upsertRepairIncident(store.repairIncidents, { ...f, nowIso });
+        if (up.created) createdCount += 1;
+        else dedupedCount += 1;
+      }
+      jobRecord = {
+        id: makeId('rjob'),
+        idempotencyKey,
+        incidentId: null,
+        projectId: null,
+        projectCode: targets.length === 1 ? targets[0].code : 'ACTIVE_ALL',
+        jobKind: 'detect_scan',
+        status: 'completed',
+        currentStage: 'DETECT',
+        attempt: 1,
+        maxAttempts: 3,
+        nextRetryAt: null,
+        lastError: null,
+        dryRun: false,
+        resumable: false,
+        resultSummary: `Quét ${targets.length} dự án: ${detected.length} phát hiện (${createdCount} mới, ${dedupedCount} gộp trùng).`,
+        verificationEvidence: `env_checked:${nowIso}`,
+        createdBy: actor,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        completedAt: nowIso,
+      };
+      store.repairJobs = [jobRecord, ...store.repairJobs].slice(0, 120);
+      appendOpsEventLog(store, {
+        level: detected.some((d) => d.severity === 'critical' || d.severity === 'high') ? 'warn' : 'info',
+        category: 'repair',
+        actor,
+        role,
+        summary: `Quét phát hiện sự cố: ${createdCount} mới, ${dedupedCount} trùng`,
+        detail: `Scanned ${targets.length} projects (idempotencyKey=${idempotencyKey})`,
+        timestamp: nowIso,
+      });
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'ops.v37_detect_incidents',
+        resourceType: 'system',
+        resourceId: jobRecord.id,
+        resourceName: 'AI Auto Repair Detector',
+        detail: `scanned=${targets.length}, detected=${detected.length}, created=${createdCount}, deduped=${dedupedCount}`,
+        severity: 'info',
+      });
+    });
+
+    res.json({
+      ok: true,
+      dryRun: false,
+      persisted: true,
+      schemaVersion: SCHEMA_VERSION,
+      scannedCount: targets.length,
+      detectedCount: detected.length,
+      createdCount,
+      dedupedCount,
+      incidents: store.repairIncidents || [],
+      job: jobRecord,
+    });
+  });
+
+  app.post('/api/ops/repairs/incidents/:id/advance', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chuyển bước sửa lỗi.` });
+      return;
+    }
+    await syncStoreForRead();
+    const dryRun = req.body?.dryRun === true;
+    const inc = (store.repairIncidents || []).find((x) => x.id === req.params.id);
+    if (!inc) {
+      res.status(404).json({ error: 'Không tìm thấy sự cố sửa lỗi.' });
+      return;
+    }
+    const nextStage = String(req.body?.nextStage || '').toUpperCase() as import('./src/types.ts').RepairPipelineStage;
+    const approveFlag = req.body?.approve === true;
+    const rawNote = String(req.body?.note || '').trim().slice(0, 300);
+    const rawEvidence = req.body?.verificationEvidence ? String(req.body.verificationEvidence).trim().slice(0, 300) : null;
+    if (containsPlaintextSecret(rawNote) || (rawEvidence && containsPlaintextSecret(rawEvidence))) {
+      res.status(400).json({ error: 'Bị chặn: Ghi chú hoặc bằng chứng chứa chuỗi giống secret.' });
+      return;
+    }
+
+    const willApprove = approveFlag || inc.ownerApproved;
+    const targetStage = nextStage || inc.pipelineStage;
+    const check = canAdvanceRepairStage({
+      incident: inc,
+      nextStage: targetStage,
+      ownerApproved: willApprove,
+      verificationEvidence: rawEvidence ?? inc.verificationEvidence,
+    });
+    if (!check.ok) {
+      res.status(check.status || 400).json({ error: check.error });
+      return;
+    }
+
+    if (dryRun) {
+      res.json({
+        ok: true,
+        dryRun: true,
+        persisted: false,
+        schemaVersion: SCHEMA_VERSION,
+        plannedStage: targetStage,
+        willApprove,
+        incident: inc,
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let updated: import('./src/types.ts').RepairIncident | null = null;
+    await commitStorePatch(() => {
+      if (approveFlag && !inc.ownerApproved) {
+        inc.ownerApproved = true;
+        inc.ownerApprovedBy = actor;
+        inc.ownerApprovedAt = nowIso;
+      }
+      inc.pipelineStage = targetStage;
+      if (rawEvidence) {
+        inc.verificationEvidence = redactSecrets(rawEvidence);
+        inc.verificationStatus = 'VERIFIED';
+      }
+      if (targetStage === 'APPROVAL') inc.status = 'awaiting_approval';
+      else if (targetStage === 'VERIFY') inc.status = 'verifying';
+      else if (targetStage === 'CLOSE') {
+        inc.status = 'closed';
+        inc.closedAt = nowIso;
+      } else {
+        inc.status = 'open';
+      }
+      if (targetStage === 'GENERATE_PATCH' && inc.branchPrep.canCreateRemote) {
+        inc.branchPrep.status = 'prepared';
+        inc.prPrep.status = 'draft_ready';
+      }
+      inc.stageHistory.push({
+        stage: targetStage,
+        actor,
+        at: nowIso,
+        note: redactSecrets(rawNote || (approveFlag ? 'Owner phê duyệt và chuyển bước.' : `Chuyển sang ${targetStage}.`)),
+      });
+      inc.lastSeenAt = nowIso;
+      updated = { ...inc };
+      appendOpsEventLog(store, {
+        level: approveFlag ? 'warn' : 'info',
+        category: approveFlag ? 'approval' : 'repair',
+        projectCode: inc.projectCode,
+        actor,
+        role,
+        summary: `${inc.projectCode}: ${targetStage}${approveFlag ? ' (Owner đã duyệt)' : ''}`,
+        detail: rawNote || inc.category,
+        timestamp: nowIso,
+      });
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'ops.v37_repair_advance',
+        resourceType: 'project',
+        resourceId: inc.projectId,
+        resourceName: `${inc.projectCode} ${inc.category}`,
+        detail: `stage=${targetStage}, approved=${inc.ownerApproved}`,
+        severity: approveFlag ? 'warning' : 'info',
+      });
+    });
+
+    res.json({ ok: true, dryRun: false, persisted: true, schemaVersion: SCHEMA_VERSION, incident: updated });
+  });
+
+  app.get('/api/ops/repairs/jobs', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({ ok: true, schemaVersion: SCHEMA_VERSION, jobs: store.repairJobs || [] });
+  });
+
+  app.post('/api/ops/repairs/jobs/:id/retry', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền thử lại tác vụ.` });
+      return;
+    }
+    await syncStoreForRead();
+    const job = (store.repairJobs || []).find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Không tìm thấy tác vụ sửa lỗi.' });
+      return;
+    }
+    if (job.attempt >= job.maxAttempts) {
+      res.status(409).json({
+        error: `Đã vượt giới hạn thử lại (${job.attempt}/${job.maxAttempts}). Cần Owner kiểm tra nguyên nhân gốc.`,
+      });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const nextAttempt = job.attempt + 1;
+    const backoffMs = computeBackoffMs(nextAttempt);
+    await commitStorePatch(() => {
+      job.attempt = nextAttempt;
+      job.status = 'queued';
+      job.nextRetryAt = new Date(Date.now() + backoffMs).toISOString();
+      job.updatedAt = nowIso;
+      job.resumable = true;
+      appendOpsEventLog(store, {
+        level: 'info',
+        category: 'repair',
+        projectCode: job.projectCode,
+        actor,
+        role,
+        summary: `Đặt lịch thử lại job ${job.id} (lần ${nextAttempt}/${job.maxAttempts})`,
+        detail: `Exponential backoff ${backoffMs}ms`,
+        timestamp: nowIso,
+      });
+    });
+    res.json({ ok: true, schemaVersion: SCHEMA_VERSION, backoffMs, job });
+  });
+
+  app.post('/api/ops/repairs/jobs/:id/resume', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền tiếp tục tác vụ.` });
+      return;
+    }
+    await syncStoreForRead();
+    const job = (store.repairJobs || []).find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Không tìm thấy tác vụ.' });
+      return;
+    }
+    if (job.status === 'completed') {
+      res.json({ ok: true, idempotent: true, schemaVersion: SCHEMA_VERSION, job });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    await commitStorePatch(() => {
+      job.status = job.currentStage === 'APPROVAL' ? 'awaiting_approval' : 'running';
+      job.resumable = true;
+      job.updatedAt = nowIso;
+      job.resultSummary = `Đã tiếp tục từ bước ${job.currentStage || 'DETECT'} bởi ${actor}.`;
+      appendOpsEventLog(store, {
+        level: 'info',
+        category: 'repair',
+        projectCode: job.projectCode,
+        actor,
+        role,
+        summary: `Tiếp tục job bị gián đoạn ${job.id}`,
+        detail: `stage=${job.currentStage || 'DETECT'}`,
+        timestamp: nowIso,
+      });
+    });
+    res.json({ ok: true, idempotent: false, schemaVersion: SCHEMA_VERSION, job });
+  });
+
+  app.get('/api/ops/orchestration/tasks', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      agentRoles: getEnrichedAgentRoles18(),
+      tasks: store.agentCollabTasks || [],
+    });
+  });
+
+  app.post('/api/ops/orchestration/tasks', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền tạo nhiệm vụ phối hợp.` });
+      return;
+    }
+    await syncStoreForRead();
+    const rawTitle = String(req.body?.title || '').trim().slice(0, 200);
+    if (!rawTitle) {
+      res.status(400).json({ error: 'Vui lòng nhập tiêu đề nhiệm vụ.' });
+      return;
+    }
+    if (containsPlaintextSecret(rawTitle)) {
+      res.status(400).json({ error: 'Bị chặn: Tiêu đề nhiệm vụ chứa chuỗi giống secret.' });
+      return;
+    }
+    const roles = getEnrichedAgentRoles18();
+    const agent = roles.find((a) => a.id === req.body?.agentId || a.code === req.body?.agentId) || roles[0];
+    const capability = (AGENT_CAPABILITY_MAP[agent.id]?.[0] || req.body?.capability || 'project_coordination') as import('./src/types.ts').AgentCapabilityKey;
+    const projectRef = String(req.body?.projectId || '').trim();
+    const project = projectRef
+      ? store.projects.find((p) => !p.isDeleted && (p.id === projectRef || p.code.toUpperCase() === projectRef.toUpperCase()))
+      : null;
+    const dependsOnTaskIds = Array.isArray(req.body?.dependsOnTaskIds)
+      ? req.body.dependsOnTaskIds.map((x: unknown) => String(x)).slice(0, 10)
+      : [];
+    const nowIso = new Date().toISOString();
+    const dryRun = req.body?.dryRun === true;
+    const task: import('./src/types.ts').AgentCollaborationTask = {
+      id: makeId('ctask'),
+      projectId: project?.id || null,
+      projectCode: project?.code || null,
+      incidentId: req.body?.incidentId ? String(req.body.incidentId) : null,
+      title: redactSecrets(rawTitle),
+      capability,
+      assignedAgentId: agent.id,
+      assignedAgentCode: agent.code,
+      assignedAgentNameVi: agent.nameVi,
+      dependsOnTaskIds,
+      executionState: 'proposal_ready',
+      executionMode: 'logical_role',
+      integrationLimitation: Boolean((process.env.GEMINI_API_KEY || '').trim())
+        ? null
+        : 'Chưa cấu hình GEMINI_API_KEY — tác vụ ghi nhận ở chế độ vai trò logic, không giả lập AI hoàn thành.',
+      handoverMessages: [],
+      createdBy: actor,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    if (dryRun) {
+      res.json({ ok: true, dryRun: true, persisted: false, schemaVersion: SCHEMA_VERSION, task });
+      return;
+    }
+    await commitStorePatch(() => {
+      store.agentCollabTasks = [task, ...(store.agentCollabTasks || [])].slice(0, 100);
+      appendOpsEventLog(store, {
+        level: 'info',
+        category: 'orchestration',
+        projectCode: task.projectCode,
+        actor,
+        role,
+        summary: `Giao nhiệm vụ cho ${agent.code}: ${task.title}`,
+        detail: `capability=${capability}, deps=${dependsOnTaskIds.length}`,
+        timestamp: nowIso,
+      });
+    });
+    res.status(201).json({ ok: true, dryRun: false, persisted: true, schemaVersion: SCHEMA_VERSION, task });
+  });
+
+  app.post('/api/ops/orchestration/tasks/:id/handover', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền bàn giao giữa tác nhân.` });
+      return;
+    }
+    await syncStoreForRead();
+    const task = (store.agentCollabTasks || []).find((t) => t.id === req.params.id);
+    if (!task) {
+      res.status(404).json({ error: 'Không tìm thấy nhiệm vụ phối hợp.' });
+      return;
+    }
+    const rawMsg = String(req.body?.message || '').trim().slice(0, 400);
+    if (!rawMsg) {
+      res.status(400).json({ error: 'Vui lòng nhập nội dung bàn giao.' });
+      return;
+    }
+    if (containsPlaintextSecret(rawMsg)) {
+      res.status(400).json({ error: 'Bị chặn: Nội dung bàn giao chứa chuỗi giống secret.' });
+      return;
+    }
+    const roles = getEnrichedAgentRoles18();
+    const toAgent = roles.find((a) => a.id === req.body?.toAgentId || a.code === req.body?.toAgentCode) || roles[1];
+    const nowIso = new Date().toISOString();
+    const handover: import('./src/types.ts').AgentHandoverMessage = {
+      id: makeId('hnd'),
+      fromAgentCode: task.assignedAgentCode,
+      toAgentCode: toAgent.code,
+      message: redactSecrets(rawMsg),
+      evidenceRef: req.body?.evidenceRef ? redactSecrets(String(req.body.evidenceRef).slice(0, 160)) : null,
+      at: nowIso,
+      actor,
+    };
+    await commitStorePatch(() => {
+      task.handoverMessages.push(handover);
+      task.assignedAgentId = toAgent.id;
+      task.assignedAgentCode = toAgent.code;
+      task.assignedAgentNameVi = toAgent.nameVi;
+      task.executionState = 'in_review';
+      task.updatedAt = nowIso;
+      appendOpsEventLog(store, {
+        level: 'info',
+        category: 'orchestration',
+        projectCode: task.projectCode,
+        actor,
+        role,
+        summary: `Bàn giao ${handover.fromAgentCode} → ${handover.toAgentCode}`,
+        detail: handover.message,
+        timestamp: nowIso,
+      });
+    });
+    res.json({ ok: true, schemaVersion: SCHEMA_VERSION, task, handover });
+  });
+
+  app.post('/api/ops/one-command', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    const rawCommand = String(req.body?.command || '').trim().slice(0, 300);
+    if (!rawCommand) {
+      res.status(400).json({ error: 'Vui lòng nhập lệnh điều hành.' });
+      return;
+    }
+    if (containsPlaintextSecret(rawCommand)) {
+      res.status(400).json({ error: 'Bị chặn: Lệnh chứa chuỗi giống secret.' });
+      return;
+    }
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const dryRun = req.body?.dryRun !== false;
+    const plan = parseAndPlanOneCommand({ store, command: rawCommand, env: process.env });
+
+    if (!dryRun && canMutate(store, role)) {
+      const nowIso = new Date().toISOString();
+      await commitStorePatch(() => {
+        store.oneCommandHistory = [
+          {
+            id: makeId('ocmd'),
+            command: plan.command,
+            intent: plan.intent,
+            projectCode: plan.resolvedProjectCode,
+            autonomyLevel: plan.autonomyLevel,
+            dryRun: false,
+            executedBy: actor,
+            executedAt: nowIso,
+            summary: plan.resultSummary,
+          },
+          ...(store.oneCommandHistory || []),
+        ].slice(0, 60);
+        appendOpsEventLog(store, {
+          level: 'info',
+          category: 'one_command',
+          projectCode: plan.resolvedProjectCode,
+          actor,
+          role,
+          summary: `One-Command: ${plan.intent}${plan.resolvedProjectCode ? ` (${plan.resolvedProjectCode})` : ''}`,
+          detail: plan.command,
+          timestamp: nowIso,
+        });
+      });
+    }
+
+    res.json({
+      ok: true,
+      dryRun,
+      persisted: !dryRun && canMutate(store, role),
+      schemaVersion: SCHEMA_VERSION,
+      plan,
+    });
+  });
+
+  app.get('/api/ops/schedules', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      ok: true,
+      schemaVersion: SCHEMA_VERSION,
+      durableScheduler: false,
+      limitationNote: 'Trên Vercel serverless không có scheduler chạy nền bền vững. Lịch được lưu cấu hình để chạy thủ công hoặc qua cron bên ngoài.',
+      schedules: store.automationSchedules || getDefaultAutomationSchedules(),
+    });
+  });
+
+  app.put('/api/ops/schedules/:id', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chỉnh lịch tự động.` });
+      return;
+    }
+    await syncStoreForRead();
+    const nowIso = new Date().toISOString();
+    let updated: import('./src/types.ts').AutomationScheduleConfig | null = null;
+    await commitStorePatch(() => {
+      store.automationSchedules = store.automationSchedules || getDefaultAutomationSchedules(nowIso);
+      const sch = store.automationSchedules.find((s) => s.id === req.params.id);
+      if (!sch) return;
+      if (typeof req.body?.enabled === 'boolean') sch.enabled = req.body.enabled;
+      const rawInt = Number(req.body?.intervalMinutes);
+      if (Number.isFinite(rawInt)) sch.intervalMinutes = Math.min(10080, Math.max(15, Math.round(rawInt)));
+      sch.updatedAt = nowIso;
+      sch.updatedBy = actor;
+      updated = { ...sch };
+      appendOpsEventLog(store, {
+        level: 'info',
+        category: 'scheduler',
+        actor,
+        role,
+        summary: `Cập nhật lịch ${sch.labelVi}`,
+        detail: `enabled=${sch.enabled}, interval=${sch.intervalMinutes}m`,
+        timestamp: nowIso,
+      });
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Không tìm thấy lịch tự động.' });
+      return;
+    }
+    res.json({ ok: true, schemaVersion: SCHEMA_VERSION, schedule: updated });
+  });
+
+  app.post('/api/ops/schedules/:id/run', async (req: Request, res: Response) => {
+    const { actor, role } = getActor(req);
+    const dryRun = req.body?.dryRun !== false;
+    if (!dryRun && !canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy lịch tự động.` });
+      return;
+    }
+    await syncStoreForRead();
+    ensureProjectResourceDefaults(store);
+    const nowIso = new Date().toISOString();
+    const list = store.automationSchedules || getDefaultAutomationSchedules(nowIso);
+    const sch = list.find((s) => s.id === req.params.id);
+    if (!sch) {
+      res.status(404).json({ error: 'Không tìm thấy lịch tự động.' });
+      return;
+    }
+    const goLive = buildGoLiveReport(store, SCHEMA_VERSION, nowIso);
+    const openInc = (store.repairIncidents || []).filter((i) => i.status !== 'closed' && i.status !== 'dismissed').length;
+    const summary =
+      sch.kind === 'health_check_periodic'
+        ? `Chạy thủ công: ${goLive.metrics.activeTotal} dự án active, Runtime VERIFIED ${goLive.metrics.runtimeVerified}.`
+        : sch.kind === 'ci_deploy_monitor'
+        ? `Theo dõi CI/Deploy: CI VERIFIED ${goLive.metrics.ciVerified}, Deploy VERIFIED ${goLive.metrics.deploymentHealthy}.`
+        : sch.kind === 'daily_incident_summary'
+        ? `Tổng hợp sự cố: ${openInc} sự cố đang mở, Audit logs ${(store.auditLogs || []).length}.`
+        : `Báo cáo sẵn sàng: Liên kết ${goLive.metrics.resourceLinkageVerified}/${goLive.metrics.activeTotal}, Production Ready ${goLive.metrics.productionReadyCount}.`;
+
+    if (!dryRun) {
+      await commitStorePatch(() => {
+        store.automationSchedules = list;
+        const target = store.automationSchedules.find((s) => s.id === req.params.id)!;
+        target.lastRunAt = nowIso;
+        target.lastRunStatus = 'ok';
+        target.lastRunSummary = summary;
+        target.updatedAt = nowIso;
+        target.updatedBy = actor;
+        appendOpsEventLog(store, {
+          level: 'info',
+          category: 'scheduler',
+          actor,
+          role,
+          summary: `Thực thi lịch ${target.labelVi}`,
+          detail: summary,
+          timestamp: nowIso,
+        });
+      });
+    }
+    res.json({ ok: true, dryRun, persisted: !dryRun, schemaVersion: SCHEMA_VERSION, scheduleId: sch.id, summary });
   });
 
   // --- V3.5.3: Ecosystem Priority Contracts Registry & Validator ---
@@ -11679,7 +12305,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.6.0',
+            'User-Agent': 'TIM-TECH-HUB/3.7.0',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),

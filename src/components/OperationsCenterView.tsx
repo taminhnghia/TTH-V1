@@ -3,39 +3,59 @@ import {
   Activity,
   AlertTriangle,
   Bot,
+  CalendarClock,
   CheckCircle2,
   ClipboardCopy,
   Download,
   GitBranch,
+  ListChecks,
   Loader2,
   Pause,
   Play,
   RefreshCw,
+  Rocket,
+  ScrollText,
+  Send,
   ShieldAlert,
   ShieldCheck,
+  Terminal,
   UserCheck,
   Wrench,
 } from 'lucide-react';
 import type {
   HubStore,
   Lang,
+  OneCommandPlan,
   OpsDashboardResponse,
   OpsIncident,
   OwnerFinalizationAction,
   OwnerFinalizationRecord,
   ProjectSetupChecklist,
+  RepairIncident,
+  RepairPipelineStage,
   RoleId,
+  V37OpsOverviewResponse,
 } from '../types.ts';
 import {
+  advanceRepairIncident,
   confirmOwnerFinalization,
+  createAgentCollabTask,
+  detectRepairIncidents,
   dispatchOpsAgentTask,
   fetchOperationalExport,
   fetchOpsOverview,
   fetchOwnerFinalization,
   fetchProjectSetupChecklist,
+  fetchV37OpsOverview,
+  handoverAgentCollabTask,
   investigateProjectVercel404,
+  resumeRepairJob,
+  retryRepairJob,
+  runAutomationScheduleNow,
+  runOneCommandOps,
   runOpsHealthCheck,
   transitionOpsIncident,
+  updateAutomationSchedule,
   updateOpsHealthMonitorConfig,
 } from '../api.ts';
 import { formatDateTime } from '../i18n.ts';
@@ -49,7 +69,15 @@ interface OperationsCenterViewProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-type OpsTab = 'overview' | 'owner_9' | 'health' | 'agents' | 'pilot' | 'sync';
+type OpsTab =
+  | 'overview'
+  | 'one_command'
+  | 'auto_repair'
+  | 'jobs_schedules'
+  | 'approvals_owner9'
+  | 'agents_orch'
+  | 'sync_pilot'
+  | 'logs_golive';
 
 const FRESHNESS_STYLE: Record<string, { label: string; cls: string }> = {
   fresh: { label: 'Mới (<24h)', cls: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900' },
@@ -66,6 +94,22 @@ const DIM_BADGE = (status: string) => {
   return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300';
 };
 
+const SEV_BADGE = (sev: string) => {
+  if (sev === 'critical') return 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800';
+  if (sev === 'high') return 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800';
+  return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700';
+};
+
+const SAMPLE_COMMANDS = [
+  'Kiểm tra toàn bộ dự án đang hoạt động',
+  'Phân tích lỗi BIZBOX',
+  'Kiểm tra khả năng Go Live của ROAR Coffee',
+  'Rà soát bảo mật NTRIP',
+  'Kiểm tra GitHub và Vercel của NEXA',
+  'Tạo prompt sửa lỗi cho AIS',
+  'Tổng hợp báo cáo vận hành hôm nay',
+];
+
 export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
   store,
   lang,
@@ -76,11 +120,14 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
   const [tab, setTab] = useState<OpsTab>('overview');
   const [loading, setLoading] = useState(true);
   const [dashboard, setDashboard] = useState<OpsDashboardResponse | null>(null);
+  const [v37, setV37] = useState<V37OpsOverviewResponse | null>(null);
   const [finalization, setFinalization] = useState<OwnerFinalizationRecord[]>([]);
   const [decisionMap, setDecisionMap] = useState<Record<string, OwnerFinalizationAction>>({});
   const [dryRun, setDryRun] = useState(true);
   const [busy, setBusy] = useState(false);
   const [filterMode, setFilterMode] = useState<'active' | 'all' | 'issues' | 'deferred'>('active');
+
+  // V3.6 preserved states
   const [checklistProjectId, setChecklistProjectId] = useState('TIM001');
   const [checklist, setChecklist] = useState<ProjectSetupChecklist | null>(null);
   const [nexoDiag, setNexoDiag] = useState<string | null>(null);
@@ -89,11 +136,26 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
   const [taskProjectCode, setTaskProjectCode] = useState('TIM001');
   const [taskTitle, setTaskTitle] = useState('');
 
+  // V3.7 new states
+  const [commandInput, setCommandInput] = useState(SAMPLE_COMMANDS[0]);
+  const [commandPlan, setCommandPlan] = useState<OneCommandPlan | null>(null);
+  const [verifyEvidenceMap, setVerifyEvidenceMap] = useState<Record<string, string>>({});
+  const [orchTitle, setOrchTitle] = useState('');
+  const [orchAgentId, setOrchAgentId] = useState('agent-09');
+  const [orchProjectCode, setOrchProjectCode] = useState('TIM001');
+  const [handoverMsgMap, setHandoverMsgMap] = useState<Record<string, string>>({});
+  const [handoverToMap, setHandoverToMap] = useState<Record<string, string>>({});
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, fin] = await Promise.all([fetchOpsOverview(), fetchOwnerFinalization()]);
+      const [ov, fin, v37Data] = await Promise.all([
+        fetchOpsOverview(),
+        fetchOwnerFinalization(),
+        fetchV37OpsOverview(),
+      ]);
       setDashboard(ov);
+      setV37(v37Data);
       setFinalization(fin.records);
       setIntervalInput(ov.healthMonitor.pollingIntervalMinutes || 30);
       setDecisionMap((prev) => {
@@ -104,7 +166,7 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
         return next;
       });
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Không tải được dữ liệu vận hành V3.6', 'error');
+      onNotify(err instanceof Error ? err.message : 'Không tải được dữ liệu vận hành', 'error');
     } finally {
       setLoading(false);
     }
@@ -127,7 +189,7 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
   }, [loadData]);
 
   useEffect(() => {
-    if (tab === 'pilot') {
+    if (tab === 'sync_pilot') {
       void loadChecklist(checklistProjectId);
     }
   }, [tab, checklistProjectId, loadChecklist]);
@@ -140,6 +202,14 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
     return list;
   }, [dashboard, filterMode]);
 
+  const copyText = (text: string, label: string) => {
+    navigator.clipboard?.writeText(text).then(
+      () => onNotify(`Đã sao chép ${label}.`),
+      () => onNotify('Không sao chép được vào clipboard.', 'error')
+    );
+  };
+
+  // V3.6 handlers
   const handleConfirmAllFinalization = async () => {
     if (!finalization.length) return;
     setBusy(true);
@@ -216,7 +286,7 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
         projectId: taskProjectCode,
         taskTitle: taskTitle.trim() || undefined,
       });
-      onNotify(`Đã ghi nhận đề xuất từ vai trò logic ${res.task.agentCode} (${res.task.projectCode || 'portfolio'}).`);
+      onNotify(`Đã ghi nhận đề xuất từ vai trò logic ${res.task.agentCode}.`);
       setTaskTitle('');
       await loadData();
     } catch (err) {
@@ -249,35 +319,192 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `tth-v360-operations-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `tth-v${v37?.schemaVersion || '3.7.0'}-operations-export-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      onNotify('Đã xuất báo cáo vận hành V3.6.0 (.json).');
+      onNotify(`Đã xuất báo cáo vận hành V${v37?.schemaVersion || '3.7.0'} (.json).`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Xuất báo cáo JSON thất bại', 'error');
     }
   };
 
-  const copyText = (text: string, label: string) => {
-    navigator.clipboard?.writeText(text).then(
-      () => onNotify(`Đã sao chép ${label}.`),
-      () => onNotify('Không sao chép được vào clipboard.', 'error')
-    );
+  // V3.7 handlers
+  const handleRunOneCommand = async (cmdOverride?: string) => {
+    const cmd = (cmdOverride ?? commandInput).trim();
+    if (!cmd) return;
+    setBusy(true);
+    try {
+      const res = await runOneCommandOps({ command: cmd, dryRun });
+      setCommandPlan(res.plan);
+      if (cmdOverride) setCommandInput(cmdOverride);
+      onNotify(`${dryRun ? '[Dry-run] ' : ''}Đã lập kế hoạch: ${res.plan.intent}${res.plan.resolvedProjectCode ? ` (${res.plan.resolvedProjectCode})` : ''}.`);
+      if (!dryRun) await loadData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không xử lý được lệnh điều hành', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDetectRepairs = async () => {
+    setBusy(true);
+    try {
+      const res = await detectRepairIncidents({ dryRun });
+      onNotify(
+        dryRun
+          ? `[Dry-run · chưa ghi] Quét ${res.scannedCount} dự án: phát hiện ${res.detectedCount} dấu hiệu sự cố.`
+          : `[Đã lưu] Quét ${res.scannedCount} dự án: ${res.createdCount} mới, ${res.dedupedCount} gộp trùng.`
+      );
+      if (!dryRun) await loadData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Quét phát hiện sự cố thất bại', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdvanceRepair = async (
+    inc: RepairIncident,
+    nextStage: RepairPipelineStage,
+    approve?: boolean
+  ) => {
+    setBusy(true);
+    try {
+      const verificationEvidence = nextStage === 'CLOSE' ? (verifyEvidenceMap[inc.id] || '').trim() : undefined;
+      await advanceRepairIncident(inc.id, {
+        nextStage,
+        approve,
+        verificationEvidence,
+        dryRun,
+      });
+      onNotify(`${dryRun ? '[Dry-run] ' : ''}${inc.projectCode}: chuyển sang ${nextStage}.`);
+      if (!dryRun) await loadData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể chuyển bước sửa lỗi', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetryJob = async (jobId: string) => {
+    setBusy(true);
+    try {
+      const res = await retryRepairJob(jobId);
+      onNotify(`Đã đặt thử lại (backoff ${res.backoffMs}ms).`);
+      await loadData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể thử lại tác vụ', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResumeJob = async (jobId: string) => {
+    setBusy(true);
+    try {
+      const res = await resumeRepairJob(jobId);
+      onNotify(res.idempotent ? 'Tác vụ đã hoàn tất trước đó (idempotent).' : 'Đã tiếp tục tác vụ từ bước bị gián đoạn.');
+      await loadData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không thể tiếp tục tác vụ', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateCollabTask = async () => {
+    if (!orchTitle.trim()) return;
+    setBusy(true);
+    try {
+      const res = await createAgentCollabTask({
+        title: orchTitle.trim(),
+        agentId: orchAgentId,
+        projectId: orchProjectCode,
+        dryRun,
+      });
+      onNotify(`${dryRun ? '[Dry-run] ' : ''}Đã giao nhiệm vụ cho ${res.task.assignedAgentCode}.`);
+      if (!dryRun) {
+        setOrchTitle('');
+        await loadData();
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Tạo nhiệm vụ phối hợp thất bại', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHandover = async (taskId: string) => {
+    const msg = (handoverMsgMap[taskId] || '').trim();
+    const toAgentId = handoverToMap[taskId] || 'agent-10';
+    if (!msg) return;
+    setBusy(true);
+    try {
+      await handoverAgentCollabTask(taskId, { toAgentId, message: msg });
+      onNotify('Đã bàn giao nhiệm vụ giữa tác nhân.');
+      setHandoverMsgMap((p) => ({ ...p, [taskId]: '' }));
+      await loadData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Bàn giao thất bại', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunSchedule = async (scheduleId: string) => {
+    setBusy(true);
+    try {
+      const res = await runAutomationScheduleNow(scheduleId, { dryRun });
+      onNotify(`${dryRun ? '[Dry-run] ' : ''}${res.summary}`);
+      if (!dryRun) await loadData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Chạy lịch tự động thất bại', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleSchedule = async (scheduleId: string, enabled: boolean) => {
+    setBusy(true);
+    try {
+      await updateAutomationSchedule(scheduleId, { enabled });
+      onNotify(enabled ? 'Đã bật cấu hình lịch.' : 'Đã tạm tắt cấu hình lịch.');
+      await loadData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Cập nhật lịch thất bại', 'error');
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (loading && !dashboard) {
     return (
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 flex items-center justify-center gap-2 text-xs text-slate-500">
         <Loader2 className="w-4 h-4 animate-spin" />
-        Đang tải Trung tâm Vận hành Tự chủ V3.6.0...
+        Đang tải Trung tâm Vận hành & AI Tự sửa lỗi...
       </div>
     );
   }
 
   const s = dashboard?.portfolioSummary;
+  const gm = v37?.goLiveReport.metrics;
   const pending9 = finalization.filter((r) => r.currentDecision === 'pending').length;
+  const openRepairs = (v37?.repairIncidents || []).filter((i) => i.status !== 'closed' && i.status !== 'dismissed');
+  const awaitingApprovals = openRepairs.filter((i) => !i.ownerApproved && (i.pipelineStage === 'APPROVAL' || i.autonomyLevel >= 5));
+  const versionLabel = v37?.schemaVersion || dashboard?.schemaVersion || '3.7.0';
+
+  const tabs: Array<{ id: OpsTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
+    { id: 'overview', label: 'Tổng quan', icon: Activity },
+    { id: 'one_command', label: 'One-Command', icon: Terminal },
+    { id: 'auto_repair', label: 'AI tự sửa lỗi', icon: Wrench, badge: openRepairs.length },
+    { id: 'jobs_schedules', label: 'Hàng đợi & Lịch', icon: CalendarClock, badge: v37?.repairJobs.length || 0 },
+    { id: 'approvals_owner9', label: 'Phê duyệt & 9 hồ sơ', icon: UserCheck, badge: pending9 + awaitingApprovals.length },
+    { id: 'agents_orch', label: 'Điều phối AI (18)', icon: Bot },
+    { id: 'sync_pilot', label: 'GitHub & Vercel', icon: GitBranch },
+    { id: 'logs_golive', label: 'Nhật ký & Go Live', icon: Rocket },
+  ];
 
   return (
     <div className="space-y-4 text-xs">
@@ -286,10 +513,10 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
         <div>
           <h1 className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
             <Activity className="w-5 h-5 text-blue-700 dark:text-blue-400" />
-            Trung tâm Vận hành Tự chủ · V{dashboard?.schemaVersion || '3.6.0'}
+            Trung tâm Vận hành & AI Tự sửa lỗi · V{versionLabel}
           </h1>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Phân biệt rõ <strong>Xác minh liên kết</strong> và <strong>Sẵn sàng vận hành 7 chiều</strong>. Chỉ hiển thị bằng chứng thực tế — không tự đánh dấu Production Ready khi thiếu dữ liệu.
+            Tách biệt 7 chỉ số Go Live: <strong>Liên kết tài nguyên</strong> không bao giờ đồng nghĩa <strong>Sẵn sàng Production</strong>. Mặc định <strong>Dry-run (chưa ghi)</strong>.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -312,165 +539,160 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white font-medium cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            Xuất JSON V3.6
+            Xuất JSON
           </button>
         </div>
       </div>
 
-      {/* KPI Strip */}
-      {s && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-          {[
-            { label: 'Danh mục chuẩn', value: `${s.totalProjects}`, sub: `${s.activeProjects} active · ${s.consolidatedPro} Pro` },
-            { label: 'Liên kết đã xác minh', value: `${s.verifiedLinks}/${s.eligibleLinks}`, sub: `${s.notRequiredLinks} không bắt buộc` },
-            { label: 'Nghiệm thu 7/7 chiều', value: `${s.fullOperational7of7}/${s.activeProjects}`, sub: 'Không tính nhầm link match' },
-            { label: 'Checkpoint Owner', value: `${pending9}`, sub: `${s.deferredProjects} đã tạm hoãn` },
-            { label: 'Sự cố đang mở', value: `${s.openIncidents}`, sub: `Tự động gộp trùng` },
-            { label: 'Audit log bảo toàn', value: `${s.auditEntriesPreserved}`, sub: 'Không reset dữ liệu' },
-          ].map((k) => (
-            <div key={k.label} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">{k.label}</p>
-              <p className="text-lg font-semibold font-mono text-slate-900 dark:text-white mt-0.5">{k.value}</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">{k.sub}</p>
-            </div>
-          ))}
+      {/* Separated 7-Metric Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+        {[
+          { k: 'Liên kết repo', v: `${gm?.resourceLinkageVerified ?? s?.verifiedLinks ?? 0}/${gm?.activeTotal ?? 20}`, c: 'text-emerald-700 dark:text-emerald-400' },
+          { k: 'CI Verified', v: `${gm?.ciVerified ?? 0}/${gm?.activeTotal ?? 20}`, c: 'text-blue-700 dark:text-blue-400' },
+          { k: 'Deploy OK', v: `${gm?.deploymentHealthy ?? 0}/${gm?.activeTotal ?? 20}`, c: 'text-blue-700 dark:text-blue-400' },
+          { k: 'Runtime OK', v: `${gm?.runtimeVerified ?? 0}/${gm?.activeTotal ?? 20}`, c: 'text-indigo-700 dark:text-indigo-400' },
+          { k: 'Database OK', v: `${gm?.databaseVerified ?? 0}/${gm?.activeTotal ?? 20}`, c: 'text-amber-700 dark:text-amber-400' },
+          { k: 'Auth/RBAC OK', v: `${gm?.authVerified ?? 0}/${gm?.activeTotal ?? 20}`, c: 'text-amber-700 dark:text-amber-400' },
+          { k: 'Go Live Đủ 7/7', v: `${gm?.productionReadyCount ?? s?.fullOperational7of7 ?? 0}/${gm?.activeTotal ?? 20}`, c: 'text-slate-900 dark:text-white' },
+        ].map((item) => (
+          <div key={item.k} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2">
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{item.k}</div>
+            <div className={`text-sm font-semibold tabular-nums mt-0.5 ${item.c}`}>{item.v}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Integration Honesty Strip */}
+      {v37 && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-3 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+          <span>GitHub: <strong>{v37.integrationCapabilities.githubLive ? 'LIVE' : 'NOT_CONFIGURED'}</strong></span>
+          <span>Vercel: <strong>{v37.integrationCapabilities.vercelLive ? 'LIVE' : 'NOT_CONFIGURED'}</strong></span>
+          <span>Supabase: <strong>{v37.integrationCapabilities.supabaseConfigured ? 'CONFIGURED' : 'LOCAL_FIXTURE'}</strong></span>
+          <span>Gemini: <strong>{v37.integrationCapabilities.geminiConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED'}</strong></span>
+          <span>Scheduler: <strong>manual_or_external_cron</strong></span>
+          <span>Hồ sơ: <strong>{v37.baselineCounts.totalRecords}</strong> ({v37.baselineCounts.activeProjects} active · {v37.baselineCounts.agentsCount} agent · {v37.baselineCounts.auditLogsCount} audit)</span>
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2">
-        {[
-          { id: 'overview' as OpsTab, label: 'Tổng quan vận hành', icon: Activity },
-          { id: 'owner_9' as OpsTab, label: `Chốt Owner (${pending9}/${finalization.length})`, icon: UserCheck },
-          { id: 'health' as OpsTab, label: `Giám sát & Sự cố (${s?.openIncidents ?? 0})`, icon: AlertTriangle },
-          { id: 'agents' as OpsTab, label: '18 Vai trò AI', icon: Bot },
-          { id: 'pilot' as OpsTab, label: 'Pilot TIM001 & Setup', icon: Wrench },
-          { id: 'sync' as OpsTab, label: 'Đồng bộ & Chính sách', icon: GitBranch },
-        ].map((t) => {
+      {/* Navigation Tabs */}
+      <div className="flex gap-1.5 overflow-x-auto pb-1 border-b border-slate-200 dark:border-slate-800">
+        {tabs.map((t) => {
           const Icon = t.icon;
+          const active = tab === t.id;
           return (
             <button
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${
-                tab === t.id
-                  ? 'border-blue-700 bg-blue-700 text-white'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition-colors ${
+                active
+                  ? 'border-blue-700 text-blue-800 dark:text-blue-300 bg-blue-50/60 dark:bg-blue-950/30'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
               {t.label}
+              {typeof t.badge === 'number' && t.badge > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">
+                  {t.badge}
+                </span>
+              )}
             </button>
           );
         })}
       </div>
 
-      {/* TAB 1: OPERATIONS OVERVIEW */}
+      {/* TAB 1: Overview */}
       {tab === 'overview' && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
-              {[
-                { id: 'active', label: `Active (${dashboard?.portfolioSummary.activeProjects || 0})` },
-                { id: 'issues', label: 'Có điểm nghẽn' },
-                { id: 'deferred', label: 'Tạm hoãn & Pro bảo toàn' },
-                { id: 'all', label: `Tất cả (${dashboard?.portfolioSummary.totalProjects || 0})` },
-              ].map((f) => (
+            <div className="flex gap-1.5">
+              {([
+                ['active', 'Active (20)'],
+                ['issues', 'Có blocker'],
+                ['deferred', 'Bảo toàn & Tạm hoãn'],
+                ['all', 'Tất cả (44)'],
+              ] as const).map(([id, label]) => (
                 <button
-                  key={f.id}
+                  key={id}
                   type="button"
-                  onClick={() => setFilterMode(f.id as typeof filterMode)}
-                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
-                    filterMode === f.id
-                      ? 'border-blue-700 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  onClick={() => setFilterMode(id)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                    filterMode === id
+                      ? 'bg-[#0B1E3B] dark:bg-blue-600 text-white border-transparent'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  {f.label}
+                  {label}
                 </button>
               ))}
             </div>
-            <span className="text-[11px] text-slate-500 font-mono">
-              Cập nhật: {dashboard?.generatedAt ? formatDateTime(dashboard.generatedAt, lang) : '—'}
-            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDetectRepairs()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-300 dark:border-blue-800 text-blue-800 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/30 font-medium cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Quét sự cố (12 nhóm)
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleHealthCheck(false)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium cursor-pointer"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                Health check
+              </button>
+            </div>
           </div>
 
-          <div className="hidden lg:block overflow-x-auto">
+          <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
             <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] uppercase tracking-wide text-slate-500">
-                  <th className="py-2 pr-3">Dự án</th>
-                  <th className="py-2 px-2">GitHub / Branch / SHA / CI</th>
-                  <th className="py-2 px-2">Vercel / Domain / SHA</th>
-                  <th className="py-2 px-2">7 chiều</th>
-                  <th className="py-2 px-2">Độ tươi bằng chứng</th>
-                  <th className="py-2 pl-2">Điểm nghẽn & Bước tiếp</th>
+              <thead className="bg-slate-50 dark:bg-slate-800/60 text-[10px] uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-3 py-2">Dự án</th>
+                  <th className="px-3 py-2">Repo / Nhánh / SHA</th>
+                  <th className="px-3 py-2">Vercel / Domain</th>
+                  <th className="px-3 py-2">Độ tươi bằng chứng</th>
+                  <th className="px-3 py-2">Sẵn sàng</th>
+                  <th className="px-3 py-2">Blocker chính</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {visibleProjects.map((p) => {
                   const fr = FRESHNESS_STYLE[p.evidenceFreshness] || FRESHNESS_STYLE.missing;
                   return (
-                    <tr key={p.projectId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 pr-3 align-top">
-                        <button
-                          type="button"
-                          onClick={() => onOpenProject(p.projectId)}
-                          className="text-left hover:underline cursor-pointer"
-                        >
-                          <div className="font-mono font-semibold text-slate-900 dark:text-white">{p.projectCode}</div>
-                          <div className="text-[11px] text-slate-600 dark:text-slate-300">{p.projectName}</div>
+                    <tr key={p.projectId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                      <td className="px-3 py-2">
+                        <button type="button" onClick={() => onOpenProject(p.projectId)} className="text-left font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer">
+                          {p.projectCode} · {p.projectName}
                         </button>
-                        {p.inheritedFrom && (
-                          <div className="text-[10px] text-violet-700 dark:text-violet-400">Kế thừa: {p.inheritedFrom}</div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2 align-top font-mono text-[10px] space-y-0.5">
-                        <div className="text-slate-800 dark:text-slate-200">{p.repoFullName || '—'}</div>
-                        <div className="text-slate-500">
-                          {p.branch} · {p.latestCommitSha ? p.latestCommitSha.slice(0, 7) : 'no-sha'} · CI: {p.ciStatus}
+                        <div className="text-[10px] text-slate-500">
+                          {p.registryClass}{p.inheritedFrom ? ` · kế thừa ${p.inheritedFrom}` : ''}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 align-top font-mono text-[10px] space-y-0.5">
-                        <div className="text-slate-800 dark:text-slate-200">{p.vercelProjectName || '—'}</div>
-                        <div className="text-slate-500">
-                          {p.domain || '—'} · {p.vercelDeploymentSha ? p.vercelDeploymentSha.slice(0, 7) : 'no-sha'}
-                          {p.shaMismatch ? <span className="text-rose-600 font-semibold"> LỆCH SHA</span> : null}
+                      <td className="px-3 py-2 font-mono text-[10px]">
+                        <div>{p.repoFullName || '—'}</div>
+                        <div className="text-slate-500">{p.branch} · {p.latestCommitSha ? p.latestCommitSha.slice(0, 7) : 'n/a'} · CI: {p.ciStatus}</div>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[10px]">
+                        <div>{p.vercelProjectName || '—'}</div>
+                        <div className={p.shaMismatch ? 'text-rose-600 font-semibold' : 'text-slate-500'}>
+                          {p.domain || 'chưa gắn domain'}{p.shaMismatch ? ' · LỆCH SHA' : ''}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 align-top">
-                        <div className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                          {p.verifiedApplicableDimensions}/{p.applicableDimensions} ({p.applicableReadinessPct}%)
-                        </div>
-                        <div className="flex flex-wrap gap-1 mt-1 text-[9px] font-mono">
-                          {[
-                            ['R', p.matrix.repository.status],
-                            ['D', p.matrix.deployment.status],
-                            ['RT', p.matrix.runtime.status],
-                            ['DB', p.matrix.database.status],
-                            ['AU', p.matrix.authentication.status],
-                            ['CI', p.matrix.ci.status],
-                            ['CM', p.matrix.commercialReadiness.status],
-                          ].map(([k, st]) => (
-                            <span key={k} className={`px-1 rounded ${DIM_BADGE(st)}`} title={`${k}: ${st}`}>
-                              {k}
-                            </span>
-                          ))}
-                        </div>
+                      <td className="px-3 py-2">
+                        <span className={`inline-block px-2 py-0.5 rounded border text-[10px] ${fr.cls}`}>{fr.label}</span>
                       </td>
-                      <td className="py-2.5 px-2 align-top">
-                        <span className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-medium ${fr.cls}`}>
-                          {fr.label}
-                        </span>
-                        <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                          {p.lastVerifiedAt ? formatDateTime(p.lastVerifiedAt, lang) : 'Chưa có'}
-                        </div>
+                      <td className="px-3 py-2 tabular-nums">
+                        <div className="font-semibold">{p.verifiedApplicableDimensions}/{p.applicableDimensions} chiều</div>
+                        <div className="text-[10px] text-slate-500">{p.linkVerified ? 'Liên kết VERIFIED' : 'Liên kết chờ'}</div>
                       </td>
-                      <td className="py-2.5 pl-2 align-top text-[10px] max-w-[260px] space-y-0.5">
-                        {p.blockers[0] && <p className="text-rose-700 dark:text-rose-400 truncate" title={p.blockers.join('; ')}>{p.blockers[0]}</p>}
-                        {p.nextActions[0] && <p className="text-slate-600 dark:text-slate-300 truncate" title={p.nextActions.join('; ')}>→ {p.nextActions[0]}</p>}
-                        {!p.blockers[0] && !p.nextActions[0] && <p className="text-emerald-700 dark:text-emerald-400">Không có điểm nghẽn nổi bật.</p>}
+                      <td className="px-3 py-2 text-[10px] text-slate-600 dark:text-slate-300 max-w-xs truncate">
+                        {p.blockers[0] || '—'}
                       </td>
                     </tr>
                   );
@@ -479,472 +701,633 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
             </table>
           </div>
 
-          {/* Mobile compact cards */}
-          <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
-            {visibleProjects.map((p) => {
-              const fr = FRESHNESS_STYLE[p.evidenceFreshness] || FRESHNESS_STYLE.missing;
-              return (
-                <div key={`m-${p.projectId}`} className="py-3 space-y-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <button type="button" onClick={() => onOpenProject(p.projectId)} className="text-left cursor-pointer">
-                      <span className="font-mono font-semibold text-slate-900 dark:text-white">{p.projectCode}</span> · {p.projectName}
+          {/* Mobile cards */}
+          <div className="grid grid-cols-1 gap-2 md:hidden">
+            {visibleProjects.map((p) => (
+              <div key={p.projectId} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <button type="button" onClick={() => onOpenProject(p.projectId)} className="font-semibold text-blue-700 dark:text-blue-400">
+                    {p.projectCode} · {p.projectName}
+                  </button>
+                  <span className="text-[10px] font-medium">{p.verifiedApplicableDimensions}/{p.applicableDimensions}</span>
+                </div>
+                <div className="text-[10px] font-mono text-slate-500 truncate">{p.repoFullName || 'Chưa liên kết repo'}</div>
+                <div className="text-[10px] text-slate-600 dark:text-slate-300">{p.blockers[0] || 'Không có blocker nổi bật'}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: One-Command Operations (VI / EN) */}
+      {tab === 'one_command' && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+              <Terminal className="w-4 h-4 text-blue-700" />
+              Điều hành một lệnh (Tiếng Việt / English)
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                value={commandInput}
+                onChange={(e) => setCommandInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void handleRunOneCommand(); }}
+                placeholder="VD: Kiểm tra khả năng Go Live của ROAR Coffee..."
+                className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRunOneCommand()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white font-medium cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {dryRun ? 'Lập kế hoạch (Dry-run)' : 'Thực thi & Ghi log'}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {SAMPLE_COMMANDS.map((cmd) => (
+                <button
+                  key={cmd}
+                  type="button"
+                  onClick={() => void handleRunOneCommand(cmd)}
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/30 text-[11px] cursor-pointer"
+                >
+                  {cmd}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {commandPlan && (
+            <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  Kế hoạch: {commandPlan.intent}
+                  {commandPlan.resolvedProjectCode && (
+                    <span className="ml-2 px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-200 text-[10px]">
+                      {commandPlan.resolvedProjectCode} · {commandPlan.resolvedProjectName}
+                    </span>
+                  )}
+                </div>
+                <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-medium">
+                  Cấp tự chủ {commandPlan.autonomyLevel} · {commandPlan.requiresApproval ? 'Cần Owner duyệt' : 'An toàn chỉ đọc/chuẩn bị'}
+                </span>
+              </div>
+              <p className="text-slate-800 dark:text-slate-200">{commandPlan.resultSummary}</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                <div>
+                  <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1">Quyền cần thiết</div>
+                  <div className="font-mono text-[10px] text-slate-600 dark:text-slate-400">{commandPlan.requiredPermissions.join(', ')}</div>
+                </div>
+                <div>
+                  <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1">Thay đổi dự kiến</div>
+                  <div className="text-slate-600 dark:text-slate-400">{commandPlan.expectedChanges.join(' · ')}</div>
+                </div>
+              </div>
+              {commandPlan.aisPrompt && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[11px]">Prompt sửa lỗi cho AIS</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(commandPlan.aisPrompt!, 'prompt AIS')}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] cursor-pointer"
+                    >
+                      <ClipboardCopy className="w-3 h-3" /> Sao chép
                     </button>
-                    <span className={`px-1.5 py-0.5 rounded border text-[10px] shrink-0 ${fr.cls}`}>{fr.label}</span>
                   </div>
-                  <div className="font-mono text-[10px] text-slate-500">
-                    GH: {p.repoFullName || '—'} · CI: {p.ciStatus} · VC: {p.vercelProjectName || '—'}
-                  </div>
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="font-mono font-medium">
-                      Áp dụng: {p.verifiedApplicableDimensions}/{p.applicableDimensions} ({p.applicableReadinessPct}%)
-                    </span>
-                    <span className="text-slate-500">DB: {p.databaseProvider}</span>
-                  </div>
-                  {p.blockers[0] && <p className="text-[10px] text-rose-700 dark:text-rose-400">{p.blockers[0]}</p>}
+                  <pre className="p-2.5 rounded-lg bg-slate-900 text-slate-100 text-[10px] overflow-x-auto whitespace-pre-wrap">{commandPlan.aisPrompt}</pre>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: OWNER CHECKPOINT FINALIZATION (9 RECORDS) */}
-      {tab === 'owner_9' && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Chốt 9 Hồ sơ Checkpoint Owner còn lại
-              </h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Khuyến nghị bảo toàn độc lập cho <strong>TIM016/TIM018</strong> (không tự hợp nhất bản consumer) và tạm hoãn kết nối cho <strong>TIM007, TIM013, TIM027, TIM033, TIM034, TIM036, TIM037</strong> (không đánh dấu vĩnh viễn mất mã nguồn).
-              </p>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => void handleConfirmAllFinalization()}
-              disabled={busy || finalization.length === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold disabled:opacity-50 cursor-pointer shrink-0"
-            >
-              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-              {dryRun ? 'Xem trước chốt (Dry-run)' : 'Xác nhận 1 chạm các quyết định'}
-            </button>
-          </div>
+          )}
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
-            {finalization.map((r) => (
-              <div key={r.projectCode} className="p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-semibold text-slate-900 dark:text-white">{r.projectCode}</span>
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">{r.projectName}</span>
-                    <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-                      r.group === 'pro_preservation'
-                        ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
-                        : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
-                    }`}>
-                      {r.recommendedLabelVi}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-500">
-                      Hiện tại: {r.currentDecision}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">{r.rationaleVi}</p>
-                  {r.preservedIdentities.length > 0 && (
-                    <p className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
-                      Bảo toàn riêng: {r.preservedIdentities.join(' · ')}
-                    </p>
-                  )}
+          {(v37?.oneCommandHistory || []).length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-1.5">
+              <div className="font-semibold text-[11px]">Lịch sử One-Command</div>
+              {v37!.oneCommandHistory.slice(0, 8).map((h) => (
+                <div key={h.id} className="flex flex-wrap justify-between gap-2 text-[11px] border-t border-slate-100 dark:border-slate-800 pt-1.5">
+                  <span className="font-medium">{h.command}</span>
+                  <span className="text-slate-500">{formatDateTime(h.executedAt, lang)}</span>
                 </div>
-                <select
-                  value={decisionMap[r.projectCode] || r.recommendedAction}
-                  onChange={(e) =>
-                    setDecisionMap((prev) => ({
-                      ...prev,
-                      [r.projectCode]: e.target.value as OwnerFinalizationAction,
-                    }))
-                  }
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] shrink-0"
-                >
-                  {r.group === 'pro_preservation' ? (
-                    <>
-                      <option value="independent_preservation">Bảo toàn độc lập (Khuyến nghị)</option>
-                      <option value="deferred">Tạm hoãn kết nối</option>
-                      <option value="pending">Giữ chờ rà soát</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="deferred">Tạm hoãn kết nối (Khuyến nghị)</option>
-                      <option value="pending">Từ chối khuyến nghị / giữ chờ</option>
-                      <option value="no_source">Xác nhận tường minh chưa có mã nguồn</option>
-                    </>
-                  )}
-                </select>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: HEALTH MONITORING & INCIDENTS */}
-      {tab === 'health' && dashboard && (
-        <div className="space-y-4">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Giám sát sức khỏe & Hàng đợi chống chạy trùng
-                </h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">{dashboard.healthMonitor.serverlessNote}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="number"
-                  min={5}
-                  max={1440}
-                  value={intervalInput}
-                  onChange={(e) => setIntervalInput(Math.max(5, Number(e.target.value) || 30))}
-                  className="w-20 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 font-mono text-[11px]"
-                />
-                <span className="text-[11px] text-slate-500">phút</span>
-                <button
-                  type="button"
-                  onClick={() => void handleTogglePause()}
-                  disabled={busy}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-medium cursor-pointer"
-                >
-                  {dashboard.healthMonitor.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                  {dashboard.healthMonitor.paused ? 'Tiếp tục' : 'Tạm dừng'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleHealthCheck(false)}
-                  disabled={busy}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-300 dark:border-blue-800 text-blue-800 dark:text-blue-200 font-medium cursor-pointer"
-                >
-                  Kiểm tra nhanh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleHealthCheck(true)}
-                  disabled={busy}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-700 text-white font-semibold cursor-pointer"
-                >
-                  Probe URL live
-                </button>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-4 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-              <span>Trạng thái: <strong>{dashboard.healthMonitor.paused ? 'TẠM DỪNG' : dashboard.healthMonitor.lastRunStatus.toUpperCase()}</strong></span>
-              <span>Lần chạy gần nhất: <strong>{dashboard.healthMonitor.lastRunAt ? formatDateTime(dashboard.healthMonitor.lastRunAt, lang) : 'Chưa chạy'}</strong></span>
-              <span>Số dự án: <strong>{dashboard.healthMonitor.lastRunCheckedCount}</strong></span>
-              <span>Độ trễ: <strong>{dashboard.healthMonitor.lastRunDurationMs ?? 0}ms</strong></span>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Sự cố & Quy trình Sửa lỗi (DETECT → DIAGNOSE → PROPOSE → REVIEW → EXECUTE → VERIFY → REPORT)
-            </h3>
-            {dashboard.incidents.length === 0 ? (
-              <p className="text-[11px] text-slate-500 py-4 text-center">
-                Chưa có sự cố mở nào được ghi nhận. Khi kiểm tra sức khỏe phát hiện lỗi, hệ thống sẽ tự gộp trùng và sinh đề xuất AIS prompt.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {dashboard.incidents.map((inc) => (
-                  <div key={inc.id} className="py-3 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-semibold text-slate-900 dark:text-white">{inc.projectCode}</span>
-                        <span className="font-medium">{inc.title}</span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">
-                          {inc.stage}
-                        </span>
-                        <span className="text-[10px] text-slate-500">Lặp lại: {inc.occurrences}x</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => copyText(inc.aisPrompt, `AIS prompt ${inc.projectCode}`)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] cursor-pointer"
-                        >
-                          <ClipboardCopy className="w-3 h-3" />
-                          Copy AIS prompt
-                        </button>
-                        {!inc.ownerApproved && inc.status === 'open' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleIncidentAction(inc, { approve: true })}
-                            disabled={busy}
-                            className="px-2 py-1 rounded bg-amber-600 text-white text-[10px] font-semibold cursor-pointer"
-                          >
-                            Duyệt (REVIEW)
-                          </button>
-                        )}
-                        {inc.ownerApproved && inc.status === 'open' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleIncidentAction(inc, { resolve: true })}
-                            disabled={busy}
-                            className="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-semibold cursor-pointer"
-                          >
-                            Đánh dấu đã xác minh
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400">{inc.diagnosis}</p>
-                    <p className="text-[11px] text-blue-800 dark:text-blue-300">Đề xuất: {inc.repairProposal}</p>
-                    <p className="text-[10px] text-slate-500 italic">{inc.executionHonestyNote}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: 18 LOGICAL AI AGENT ROLES */}
-      {tab === 'agents' && dashboard && (
-        <div className="space-y-4">
-          <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/20 p-3 text-[11px] text-amber-900 dark:text-amber-200">
-            <strong>Trung thực kiến trúc:</strong> 18 vai trò AI dưới đây là <strong>vai trò logic</strong> có phạm vi quyền và nhật ký kiểm toán riêng — không phải 18 tiến trình chạy nền độc lập khi chưa cấu hình worker/cron.
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col sm:flex-row gap-2">
-            <select
-              value={taskAgentId}
-              onChange={(e) => setTaskAgentId(e.target.value)}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px]"
-            >
-              {dashboard.agentRoles.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {String(a.index).padStart(2, '0')}. {a.nameVi} ({a.code})
-                </option>
               ))}
-            </select>
-            <select
-              value={taskProjectCode}
-              onChange={(e) => setTaskProjectCode(e.target.value)}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-mono"
-            >
-              {dashboard.projects.filter((p) => p.registryClass === 'active').map((p) => (
-                <option key={p.projectId} value={p.projectCode}>
-                  {p.projectCode} · {p.projectName}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              value={taskTitle}
-              onChange={(e) => setTaskTitle(e.target.value)}
-              placeholder="Nội dung rà soát (không nhập secret)..."
-              className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-[11px]"
-            />
-            <button
-              type="button"
-              onClick={() => void handleDispatchAgent()}
-              disabled={busy}
-              className="px-3 py-1.5 rounded-lg bg-blue-700 text-white font-semibold cursor-pointer"
-            >
-              Ghi đề xuất tác vụ
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-            {dashboard.agentRoles.map((a) => (
-              <div key={a.id} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900 dark:text-white">
-                    <span className="font-mono text-slate-400 mr-1">{String(a.index).padStart(2, '0')}</span>
-                    {a.nameVi}
-                  </span>
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                    {a.code} · logic
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400">{a.descriptionVi}</p>
-                <p className="text-[10px] font-mono text-slate-500">Quyền: {a.permissionScope}</p>
-                <p className="text-[10px] text-amber-700 dark:text-amber-400">
-                  Cần duyệt: {a.approvalRequiredFor.join(', ')}
-                </p>
-              </div>
-            ))}
-          </div>
-
-          {dashboard.recentAgentTasks.length > 0 && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
-              <h3 className="font-semibold text-slate-900 dark:text-white">Lịch sử đề xuất gần đây</h3>
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {dashboard.recentAgentTasks.slice(0, 10).map((t) => (
-                  <div key={t.id} className="py-2 flex flex-wrap justify-between gap-2 text-[11px]">
-                    <span>
-                      <strong className="font-mono">{t.agentCode}</strong> · {t.projectCode || 'portfolio'} — {t.taskTitle}
-                    </span>
-                    <span className="text-slate-400 font-mono">{formatDateTime(t.createdAt, lang)}</span>
-                  </div>
-                ))}
-              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* TAB 5: CUSTOMER ZERO TIM001 PILOT & ONE-TIME SETUP */}
-      {tab === 'pilot' && dashboard && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Pilot Customer Zero: TIM001 ({dashboard.tim001Pilot.verifiedDimensions}/7 chiều)
-              </h2>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
-                Thương mại: TẮT
-              </span>
+      {/* TAB 3: AI Auto Repair & 10-Stage Pipeline */}
+      {tab === 'auto_repair' && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-semibold text-slate-900 dark:text-white">
+                Quy trình tự sửa lỗi 10 bước: DETECT → ANALYZE → PLAN → GENERATE PATCH → REVIEW → TEST → APPROVAL → DEPLOY → VERIFY → CLOSE
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Phát hiện dựa trên bằng chứng thật (12 nhóm lỗi). Bắt buộc Owner duyệt trước <strong>DEPLOY/VERIFY</strong> và phải có bằng chứng trước khi <strong>CLOSE</strong>.
+              </div>
             </div>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {dashboard.tim001Pilot.priorities.map((pr) => (
-                <div key={pr.id} className="py-2 space-y-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-slate-800 dark:text-slate-200">{pr.labelVi}</span>
-                    <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${DIM_BADGE(pr.status)}`}>
-                      {pr.status}
-                    </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDetectRepairs()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white font-medium cursor-pointer"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              {dryRun ? 'Quét thử (Dry-run)' : 'Quét & Lưu sự cố'}
+            </button>
+          </div>
+
+          {(v37?.repairIncidents || []).length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-slate-500">
+              Chưa có sự cố V3.7 nào được lưu. Tắt <strong>Dry-run</strong> và bấm <strong>Quét & Lưu sự cố</strong> để ghi nhận phát hiện thực tế.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {v37!.repairIncidents.map((inc) => (
+                <div key={inc.id} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold uppercase ${SEV_BADGE(inc.severity)}`}>{inc.severity}</span>
+                        <span className="font-semibold text-slate-900 dark:text-white">{inc.projectCode} · {inc.category}</span>
+                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px]">Bước: <strong>{inc.pipelineStage}</strong></span>
+                        <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[10px]">Agent {inc.responsibleAgentCode}</span>
+                        <span className="text-[10px] text-slate-500">x{inc.occurrences} · {inc.verificationStatus}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1"><strong>Bằng chứng:</strong> {inc.evidence}</div>
+                      <div className="text-[11px] text-slate-500"><strong>Đề xuất:</strong> {inc.recommendedRepair}</div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        Nhánh đề xuất: <span className="font-mono">{inc.branchPrep.suggestedBranch}</span> ({inc.branchPrep.status}) · Rollback: <span className="font-mono">{inc.rollbackRef}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => copyText(inc.aisPrompt, `prompt sửa lỗi ${inc.projectCode}`)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] cursor-pointer"
+                      >
+                        <ClipboardCopy className="w-3 h-3" /> Prompt AIS
+                      </button>
+                      {inc.pipelineStage !== 'APPROVAL' && inc.status !== 'closed' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleAdvanceRepair(inc, 'APPROVAL')}
+                          className="px-2 py-1 rounded border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[10px] cursor-pointer"
+                        >
+                          Đưa vào duyệt
+                        </button>
+                      )}
+                      {!inc.ownerApproved && inc.status !== 'closed' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleAdvanceRepair(inc, 'VERIFY', true)}
+                          className="px-2 py-1 rounded bg-emerald-700 text-white text-[10px] cursor-pointer"
+                        >
+                          Owner duyệt → VERIFY
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-[10px] font-mono text-slate-500">{pr.evidence}</p>
-                  <p className="text-[10px] text-slate-600 dark:text-slate-400">→ {pr.nextAction}</p>
+                  {inc.status !== 'closed' && (
+                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <input
+                        value={verifyEvidenceMap[inc.id] || ''}
+                        onChange={(e) => setVerifyEvidenceMap((p) => ({ ...p, [inc.id]: e.target.value }))}
+                        placeholder="Bằng chứng xác minh thực tế để CLOSE (bắt buộc)..."
+                        className="flex-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 text-[11px]"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleAdvanceRepair(inc, 'CLOSE')}
+                        className="px-3 py-1 rounded border border-slate-300 dark:border-slate-700 font-medium text-[11px] cursor-pointer"
+                      >
+                        Xác minh & Đóng
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
-            <div className="rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50/50 dark:bg-rose-950/20 p-3 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <strong className="text-rose-800 dark:text-rose-300">Điều tra NEXO ONE (TIM005) HTTP 404</strong>
-                <button
-                  type="button"
-                  onClick={() => void handleInvestigateNexo404()}
-                  disabled={busy}
-                  className="px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-semibold cursor-pointer"
-                >
-                  Điều tra chỉ đọc
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-700 dark:text-slate-300">
-                {nexoDiag || `${dashboard.tim001Pilot.nexoOne404Summary.diagnosis} ${dashboard.tim001Pilot.nexoOne404Summary.remediation}`}
-              </p>
-              <p className="text-[10px] text-emerald-700 dark:text-emerald-400">
-                Không ghi đè mapping đã xác minh của TIM005.
-              </p>
-            </div>
-          </div>
+          )}
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                One-Time Setup Checklist (Code First → Services Last)
-              </h2>
-              <select
-                value={checklistProjectId}
-                onChange={(e) => setChecklistProjectId(e.target.value)}
-                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-mono"
-              >
-                {dashboard.projects.map((p) => (
-                  <option key={p.projectId} value={p.projectCode}>
-                    {p.projectCode} · {p.projectName}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {checklist && (
-              <>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {checklist.items.map((it) => (
-                    <div key={it.provider} className="py-2 space-y-0.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-slate-900 dark:text-white">{it.label}</span>
-                        <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
-                          it.status === 'verified'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
-                            : it.status === 'approval_required'
-                            ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                        }`}>
-                          {it.status}
-                        </span>
-                      </div>
-                      <p className="text-[10px] text-slate-500">{it.note}</p>
-                      <p className="text-[10px] text-blue-700 dark:text-blue-400">→ {it.ownerAction}</p>
-                    </div>
-                  ))}
-                </div>
-                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-2.5">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300">
-                      Template biến môi trường thiếu (không chứa secret)
-                    </span>
+          {/* Legacy V3.6 health incidents preserved */}
+          {(dashboard?.incidents || []).length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+              <div className="font-semibold text-[11px]">Sự cố Health Check V3.6 (bảo toàn)</div>
+              {dashboard!.incidents.slice(0, 10).map((inc) => (
+                <div key={inc.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2">
+                  <div>
+                    <span className="font-medium">{inc.projectCode} · {inc.title}</span>
+                    <span className="ml-2 text-[10px] text-slate-500">{inc.stage} · {inc.status}</span>
+                  </div>
+                  {inc.status === 'open' && !inc.ownerApproved && (
                     <button
                       type="button"
-                      onClick={() => copyText(checklist.envTemplateSnippet, 'template biến môi trường')}
-                      className="text-[10px] text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                      disabled={busy}
+                      onClick={() => void handleIncidentAction(inc, { approve: true, nextStage: 'REVIEW' })}
+                      className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] cursor-pointer"
                     >
-                      Sao chép
+                      Duyệt
                     </button>
-                  </div>
-                  <pre className="text-[10px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
-                    {checklist.envTemplateSnippet}
-                  </pre>
+                  )}
                 </div>
-              </>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: Persistent Job Queue & Automation Scheduler */}
+      {tab === 'jobs_schedules' && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/50 dark:bg-amber-950/20 p-3 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{v37?.integrationCapabilities.schedulerLimitationNote}</span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {(v37?.automationSchedules || []).map((sch) => (
+              <div key={sch.id} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-900 dark:text-white">{sch.labelVi}</div>
+                  <span className="font-mono text-[10px] text-slate-500">{sch.cronHint}</span>
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  Runtime: <strong>{sch.schedulerRuntime}</strong> · Lần cuối: {sch.lastRunAt ? formatDateTime(sch.lastRunAt, lang) : 'chưa chạy'}
+                </div>
+                {sch.lastRunSummary && <div className="text-[11px] text-slate-600 dark:text-slate-300">{sch.lastRunSummary}</div>}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRunSchedule(sch.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0B1E3B] dark:bg-blue-600 text-white text-[10px] font-medium cursor-pointer"
+                  >
+                    <Play className="w-3 h-3" /> Chạy thủ công
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleToggleSchedule(sch.id, !sch.enabled)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] cursor-pointer"
+                  >
+                    {sch.enabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                    {sch.enabled ? 'Đang bật' : 'Đã tắt'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ListChecks className="w-4 h-4 text-blue-700" />
+                Hàng đợi & Lịch sử Job Sửa lỗi ({v37?.repairJobs.length || 0})
+              </div>
+              {dashboard && (
+                <div className="flex items-center gap-2 text-[11px]">
+                  <input
+                    type="number"
+                    min={5}
+                    max={1440}
+                    value={intervalInput}
+                    onChange={(e) => setIntervalInput(Number(e.target.value) || 30)}
+                    className="w-16 rounded border border-slate-300 dark:border-slate-700 px-2 py-0.5 bg-white dark:bg-slate-950"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleTogglePause()}
+                    className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                  >
+                    {dashboard.healthMonitor.paused ? 'Tiếp tục Health' : 'Tạm dừng Health'}
+                  </button>
+                </div>
+              )}
+            </div>
+            {(v37?.repairJobs || []).length === 0 ? (
+              <div className="text-[11px] text-slate-500">Chưa có job nào trong hàng đợi.</div>
+            ) : (
+              <div className="space-y-1.5">
+                {v37!.repairJobs.map((job) => (
+                  <div key={job.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2">
+                    <div>
+                      <div className="font-medium">{job.projectCode || 'ALL'} · {job.jobKind} · <span className="font-mono text-[10px]">{job.status}</span></div>
+                      <div className="text-[10px] text-slate-500">Lần {job.attempt}/{job.maxAttempts} · {job.resultSummary || job.idempotencyKey}</div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      {job.status !== 'completed' && (
+                        <button type="button" disabled={busy} onClick={() => void handleResumeJob(job.id)} className="px-2 py-0.5 rounded border border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[10px] cursor-pointer">
+                          Tiếp tục
+                        </button>
+                      )}
+                      {job.attempt < job.maxAttempts && job.status !== 'completed' && (
+                        <button type="button" disabled={busy} onClick={() => void handleRetryJob(job.id)} className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[10px] cursor-pointer">
+                          Thử lại
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>
       )}
 
-      {/* TAB 6: SYNC GOVERNANCE & APPROVAL POLICY */}
-      {tab === 'sync' && dashboard && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <GitBranch className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-              Đồng bộ GitHub – AIS – Vercel
-            </h2>
-            <div className="space-y-1 font-mono text-[11px] text-slate-700 dark:text-slate-300">
-              <p>Nguồn chuẩn: <strong>{dashboard.syncGovernance.canonicalSource}</strong> ({dashboard.syncGovernance.canonicalBranch})</p>
-              <p>GitHub SHA: <strong>{dashboard.syncGovernance.latestKnownMainSha?.slice(0, 7) || 'chưa đọc live'}</strong></p>
-              <p>Vercel SHA: <strong>{dashboard.syncGovernance.productionDeploymentSha?.slice(0, 7) || 'chưa đọc live'}</strong></p>
-              <p>Rollback: <strong>{dashboard.syncGovernance.rollbackReference}</strong></p>
-              <p>Kiểm tra PR mở: <strong>{dashboard.syncGovernance.openPrCheckStatus}</strong></p>
-            </div>
-            <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
-              {dashboard.syncGovernance.syncStepsVi.map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ul>
+      {/* TAB 5: Approvals (5 Autonomy Levels) + Owner 9 Finalization (V3.6 preserved) */}
+      {tab === 'approvals_owner9' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            {(v37?.autonomyLevels || []).map((lv) => (
+              <div key={lv.level} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-1">
+                <div className="font-semibold text-slate-900 dark:text-white">{lv.nameVi}</div>
+                <div className={`text-[10px] font-medium ${lv.requiresApproval ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                  {lv.requiresApproval ? 'Cần Owner duyệt' : 'Tự động an toàn'}
+                </div>
+                <p className="text-[10px] text-slate-500">{lv.descriptionVi}</p>
+              </div>
+            ))}
           </div>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              Chính sách Bảo mật & Phê duyệt Owner
-            </h2>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {dashboard.approvalPolicies.map((pol) => (
-                <div key={pol.id} className="py-2 flex items-start justify-between gap-2">
+          {/* Pending V3.7 repair approvals */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+            <div className="font-semibold flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 text-amber-600" />
+              Yêu cầu phê duyệt sửa lỗi ({awaitingApprovals.length})
+            </div>
+            {awaitingApprovals.length === 0 ? (
+              <div className="text-[11px] text-slate-500">Không có yêu cầu sửa lỗi nào đang chờ duyệt.</div>
+            ) : (
+              awaitingApprovals.map((inc) => (
+                <div key={inc.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2">
                   <div>
-                    <p className="font-medium text-slate-900 dark:text-white">{pol.labelVi}</p>
-                    <p className="text-[10px] text-slate-500">{pol.noteVi}</p>
+                    <div className="font-medium">{inc.projectCode} · {inc.category} (Cấp {inc.autonomyLevel})</div>
+                    <div className="text-[10px] text-slate-500">{inc.evidence}</div>
                   </div>
-                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 flex items-center gap-1 ${
-                    pol.mode === 'auto_permitted'
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-                  }`}>
-                    {pol.mode === 'owner_approval_required' ? <ShieldAlert className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
-                    {pol.mode === 'auto_permitted' ? 'Tự động (rủi ro thấp)' : 'Cần Owner duyệt'}
-                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAdvanceRepair(inc, 'VERIFY', true)}
+                    className="px-2.5 py-1 rounded bg-emerald-700 text-white text-[10px] font-medium cursor-pointer"
+                  >
+                    Phê duyệt & Chuyển VERIFY
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Preserved V3.6 Owner 9 Finalization */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <UserCheck className="w-4 h-4 text-blue-700" />
+                  Chốt 9 hồ sơ Owner (Bảo toàn V3.6)
+                </div>
+                <div className="text-[10px] text-slate-500">TIM016/TIM018 bảo toàn độc lập; 7 hồ sơ còn lại khuyến nghị tạm hoãn (không đánh dấu vĩnh viễn no-source).</div>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmAllFinalization()}
+                className="px-3 py-1.5 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white font-medium text-[11px] cursor-pointer"
+              >
+                {dryRun ? 'Xem trước chốt 9 (Dry-run)' : 'Xác nhận chốt 9 hồ sơ'}
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {finalization.map((r) => (
+                <div key={r.projectCode} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2">
+                  <div>
+                    <div className="font-medium">{r.projectCode} · {r.projectName} <span className="text-[10px] text-slate-500">({r.group === 'pro_preservation' ? 'Bảo toàn Pro' : 'Tạm hoãn'})</span></div>
+                    <div className="text-[10px] text-slate-500">{r.rationaleVi}</div>
+                  </div>
+                  <select
+                    value={decisionMap[r.projectCode] || r.recommendedAction}
+                    onChange={(e) => setDecisionMap((p) => ({ ...p, [r.projectCode]: e.target.value as OwnerFinalizationAction }))}
+                    className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px]"
+                  >
+                    {r.group === 'pro_preservation' ? (
+                      <>
+                        <option value="independent_preservation">Bảo toàn độc lập</option>
+                        <option value="deferred">Tạm hoãn</option>
+                        <option value="pending">Giữ chờ Owner</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="deferred">Tạm hoãn kết nối</option>
+                        <option value="pending">Giữ chờ Owner</option>
+                        <option value="no_source">Xác nhận no-source</option>
+                      </>
+                    )}
+                  </select>
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: Multi-Agent Orchestration (Reuses Exact 18 Agents) */}
+      {tab === 'agents_orch' && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+            <div className="text-[11px] text-slate-600 dark:text-slate-300">{v37?.integrationCapabilities.aiExecutionNote}</div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <select value={orchAgentId} onChange={(e) => setOrchAgentId(e.target.value)} className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5">
+                {(v37?.agentRoles || []).map((a) => (
+                  <option key={a.id} value={a.id}>{String(a.index).padStart(2, '0')} · {a.code} — {a.nameVi}</option>
+                ))}
+              </select>
+              <input value={orchProjectCode} onChange={(e) => setOrchProjectCode(e.target.value)} placeholder="TIM001" className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5" />
+              <input value={orchTitle} onChange={(e) => setOrchTitle(e.target.value)} placeholder="Nhiệm vụ phối hợp / rà soát..." className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5" />
+              <button type="button" disabled={busy} onClick={() => void handleCreateCollabTask()} className="rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white font-medium px-3 py-1.5 cursor-pointer">
+                {dryRun ? 'Xem trước giao việc' : 'Giao việc phối hợp'}
+              </button>
+            </div>
+          </div>
+
+          {(v37?.agentCollabTasks || []).length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+              <div className="font-semibold">Nhiệm vụ & Bàn giao ({v37!.agentCollabTasks.length})</div>
+              {v37!.agentCollabTasks.map((t) => (
+                <div key={t.id} className="border-t border-slate-100 dark:border-slate-800 pt-2 space-y-1.5">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <div className="font-medium">{t.assignedAgentCode} · {t.title} {t.projectCode ? `(${t.projectCode})` : ''}</div>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{t.executionState} · {t.executionMode}</span>
+                  </div>
+                  {t.integrationLimitation && <div className="text-[10px] text-amber-700 dark:text-amber-300">{t.integrationLimitation}</div>}
+                  {t.handoverMessages.map((h) => (
+                    <div key={h.id} className="text-[10px] text-slate-600 dark:text-slate-400 pl-2 border-l-2 border-blue-400">
+                      {h.fromAgentCode} → {h.toAgentCode}: {h.message}
+                    </div>
+                  ))}
+                  <div className="flex flex-col sm:flex-row gap-1.5">
+                    <select value={handoverToMap[t.id] || 'agent-10'} onChange={(e) => setHandoverToMap((p) => ({ ...p, [t.id]: e.target.value }))} className="rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[10px] bg-white dark:bg-slate-950">
+                      {(v37?.agentRoles || []).map((a) => (
+                        <option key={a.id} value={a.id}>{a.code} — {a.nameVi}</option>
+                      ))}
+                    </select>
+                    <input value={handoverMsgMap[t.id] || ''} onChange={(e) => setHandoverMsgMap((p) => ({ ...p, [t.id]: e.target.value }))} placeholder="Thông điệp bàn giao..." className="flex-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[10px] bg-white dark:bg-slate-950" />
+                    <button type="button" disabled={busy} onClick={() => void handleHandover(t.id)} className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] cursor-pointer">
+                      Bàn giao
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 18 Existing Agents Directory */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {(v37?.agentRoles || []).map((a) => (
+              <div key={a.id} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">{String(a.index).padStart(2, '0')} · {a.code} — {a.nameVi}</span>
+                  <span className="text-[10px] text-slate-500">{a.executionMode}</span>
+                </div>
+                <div className="text-[10px] text-slate-500">{a.descriptionVi}</div>
+                <div className="text-[10px] font-mono text-blue-700 dark:text-blue-400">{a.capabilities.join(', ')}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Legacy V3.6 single-task quick logger */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col sm:flex-row gap-2">
+            <select value={taskAgentId} onChange={(e) => setTaskAgentId(e.target.value)} className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1">
+              {(dashboard?.agentRoles || []).map((a) => <option key={a.id} value={a.id}>{a.code} · {a.nameVi}</option>)}
+            </select>
+            <input value={taskProjectCode} onChange={(e) => setTaskProjectCode(e.target.value)} className="w-24 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1" />
+            <input value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder="Ghi nhanh đề xuất V3.6..." className="flex-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1" />
+            <button type="button" disabled={busy} onClick={() => void handleDispatchAgent()} className="px-3 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer">Ghi đề xuất</button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: GitHub & Vercel Sync + TIM001 Pilot & Setup Checklist */}
+      {tab === 'sync_pilot' && dashboard && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+            <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <GitBranch className="w-4 h-4 text-blue-700" />
+              Đồng bộ GitHub — AIS — Vercel ({dashboard.syncGovernance.canonicalSource})
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+              <div>Nhánh chuẩn: <strong className="font-mono">{dashboard.syncGovernance.canonicalBranch}</strong></div>
+              <div>Phiên bản Hub: <strong>{versionLabel}</strong></div>
+              <div>GitHub token: <strong>{dashboard.syncGovernance.githubTokenConfigured ? 'CÓ' : 'THIẾU'}</strong></div>
+              <div>Vercel token: <strong>{dashboard.syncGovernance.vercelTokenConfigured ? 'CÓ' : 'THIẾU'}</strong></div>
+            </div>
+            <div className="text-[10px] text-slate-500">Rollback reference: <span className="font-mono">{dashboard.syncGovernance.rollbackReference}</span></div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                Customer Zero TIM001 Pilot & Điều tra chỉ đọc TIM005 (Vercel 404)
+              </div>
+              <button type="button" disabled={busy} onClick={() => void handleInvestigateNexo404()} className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] cursor-pointer">
+                Chẩn đoán TIM005 404
+              </button>
+            </div>
+            {nexoDiag && <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-[11px]">{nexoDiag}</div>}
+            <div className="flex items-center gap-2">
+              <span className="text-[11px]">Checklist One-Time Setup:</span>
+              <input value={checklistProjectId} onChange={(e) => setChecklistProjectId(e.target.value.toUpperCase())} className="w-24 rounded border border-slate-300 dark:border-slate-700 px-2 py-0.5 font-mono text-[11px] bg-white dark:bg-slate-950" />
+              <button type="button" onClick={() => void loadChecklist(checklistProjectId)} className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[10px] cursor-pointer">Tải</button>
+            </div>
+            {checklist && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                {checklist.items.map((it) => (
+                  <div key={it.provider} className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+                    <div className="flex justify-between font-semibold"><span>{it.label}</span><span className="text-[10px] uppercase">{it.status}</span></div>
+                    <div className="text-[10px] text-slate-500">{it.note}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 8: Operations Event Logs & Separated Go-Live Report */}
+      {tab === 'logs_golive' && v37 && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+            <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Rocket className="w-4 h-4 text-blue-700" />
+              Báo cáo Go Live (7 chiều tách biệt)
+            </div>
+            <p className="text-[11px] text-slate-500">{v37.goLiveReport.honestyBannerVi}</p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[11px]">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-[10px] uppercase text-slate-500">
+                  <tr>
+                    <th className="px-2 py-1.5">Dự án</th>
+                    <th className="px-2 py-1.5">Link</th>
+                    <th className="px-2 py-1.5">CI</th>
+                    <th className="px-2 py-1.5">Deploy</th>
+                    <th className="px-2 py-1.5">Runtime</th>
+                    <th className="px-2 py-1.5">DB</th>
+                    <th className="px-2 py-1.5">Auth</th>
+                    <th className="px-2 py-1.5">TM</th>
+                    <th className="px-2 py-1.5">Go Live</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {v37.goLiveReport.rows.map((r) => (
+                    <tr key={r.projectId}>
+                      <td className="px-2 py-1.5 font-medium">{r.projectCode} · {r.projectName}</td>
+                      {[r.resourceLinkage, r.ciStatus, r.deploymentHealth, r.runtimeReadiness, r.databaseReadiness, r.authReadiness, r.commercialReadiness].map((st, idx) => (
+                        <td key={idx} className="px-2 py-1.5">
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-medium ${DIM_BADGE(st)}`}>{st}</span>
+                        </td>
+                      ))}
+                      <td className="px-2 py-1.5">
+                        {r.productionReady ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold"><CheckCircle2 className="w-3 h-3" /> ĐẠT</span>
+                        ) : (
+                          <span className="text-slate-500">CHƯA</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+            <div className="font-semibold flex items-center gap-1.5">
+              <ScrollText className="w-4 h-4 text-slate-600" />
+              Nhật ký vận hành V3.7 ({v37.opsEventLogs.length})
+            </div>
+            {v37.opsEventLogs.length === 0 ? (
+              <div className="text-[11px] text-slate-500">Chưa có sự kiện ghi (mặc định đang ở chế độ Dry-run).</div>
+            ) : (
+              <div className="space-y-1.5 max-h-72 overflow-y-auto">
+                {v37.opsEventLogs.map((ev) => (
+                  <div key={ev.id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-1.5 text-[11px]">
+                    <div>
+                      <span className="font-mono text-[10px] text-slate-500 mr-1.5">[{ev.category}]</span>
+                      <span className="font-medium">{ev.summary}</span>
+                      {ev.projectCode && <span className="ml-1.5 text-[10px] text-blue-700 dark:text-blue-400">{ev.projectCode}</span>}
+                    </div>
+                    <span className="text-[10px] text-slate-500">{ev.actor} · {formatDateTime(ev.timestamp, lang)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

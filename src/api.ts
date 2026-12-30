@@ -1141,3 +1141,154 @@ export function fetchOperationalExport(): Promise<Record<string, unknown>> {
   return apiRequest('/api/ops/export');
 }
 
+// --- V3.7.0 Autonomous Operations & AI Auto Repair Helpers ---
+export function fetchV37OpsOverview(): Promise<import('./types.ts').V37OpsOverviewResponse> {
+  return apiRequest('/api/ops/v37/overview');
+}
+
+export function detectRepairIncidents(payload?: {
+  projectIds?: string[];
+  dryRun?: boolean;
+  idempotencyKey?: string;
+}): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted: boolean;
+  schemaVersion: string;
+  scannedCount: number;
+  detectedCount: number;
+  createdCount: number;
+  dedupedCount: number;
+  preview?: unknown[];
+  incidents?: import('./types.ts').RepairIncident[];
+  job: import('./types.ts').RepairJob | null;
+}> {
+  return apiRequest('/api/ops/repairs/detect', {
+    method: 'POST',
+    body: JSON.stringify(payload || { dryRun: true }),
+  });
+}
+
+export function advanceRepairIncident(
+  incidentId: string,
+  payload: {
+    nextStage?: import('./types.ts').RepairPipelineStage;
+    approve?: boolean;
+    note?: string;
+    verificationEvidence?: string;
+    dryRun?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted: boolean;
+  schemaVersion: string;
+  incident: import('./types.ts').RepairIncident;
+}> {
+  return apiRequest(`/api/ops/repairs/incidents/${encodeURIComponent(incidentId)}/advance`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function retryRepairJob(jobId: string): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  backoffMs: number;
+  job: import('./types.ts').RepairJob;
+}> {
+  return apiRequest(`/api/ops/repairs/jobs/${encodeURIComponent(jobId)}/retry`, { method: 'POST' });
+}
+
+export function resumeRepairJob(jobId: string): Promise<{
+  ok: boolean;
+  idempotent: boolean;
+  schemaVersion: string;
+  job: import('./types.ts').RepairJob;
+}> {
+  return apiRequest(`/api/ops/repairs/jobs/${encodeURIComponent(jobId)}/resume`, { method: 'POST' });
+}
+
+export function createAgentCollabTask(payload: {
+  title: string;
+  agentId: string;
+  projectId?: string;
+  incidentId?: string;
+  dependsOnTaskIds?: string[];
+  dryRun?: boolean;
+}): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted: boolean;
+  schemaVersion: string;
+  task: import('./types.ts').AgentCollaborationTask;
+}> {
+  return apiRequest('/api/ops/orchestration/tasks', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function handoverAgentCollabTask(
+  taskId: string,
+  payload: { toAgentId: string; message: string; evidenceRef?: string }
+): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  task: import('./types.ts').AgentCollaborationTask;
+  handover: import('./types.ts').AgentHandoverMessage;
+}> {
+  return apiRequest(`/api/ops/orchestration/tasks/${encodeURIComponent(taskId)}/handover`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runOneCommandOps(payload: {
+  command: string;
+  dryRun?: boolean;
+}): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted: boolean;
+  schemaVersion: string;
+  plan: import('./types.ts').OneCommandPlan;
+}> {
+  return apiRequest('/api/ops/one-command', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAutomationSchedule(
+  scheduleId: string,
+  payload: { enabled?: boolean; intervalMinutes?: number }
+): Promise<{
+  ok: boolean;
+  schemaVersion: string;
+  schedule: import('./types.ts').AutomationScheduleConfig;
+}> {
+  return apiRequest(`/api/ops/schedules/${encodeURIComponent(scheduleId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runAutomationScheduleNow(
+  scheduleId: string,
+  payload?: { dryRun?: boolean }
+): Promise<{
+  ok: boolean;
+  dryRun: boolean;
+  persisted: boolean;
+  schemaVersion: string;
+  scheduleId: string;
+  summary: string;
+}> {
+  return apiRequest(`/api/ops/schedules/${encodeURIComponent(scheduleId)}/run`, {
+    method: 'POST',
+    body: JSON.stringify(payload || { dryRun: true }),
+  });
+}
+
+

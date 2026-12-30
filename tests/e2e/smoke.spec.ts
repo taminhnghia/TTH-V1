@@ -1,18 +1,18 @@
 import { test, expect } from '@playwright/test';
 
-test.describe('TIM TECH HUB V3.6.0 Smoke E2E', () => {
+test.describe('TIM TECH HUB V3.7.0 Smoke E2E', () => {
   test('API health, adapters status, and testing matrix respond honestly', async ({ request }) => {
     const health = await request.get('/api/health');
     expect(health.status()).toBe(200);
     const hJson = await health.json();
     expect(hJson.ok).toBe(true);
-    expect(hJson.schemaVersion).toBe('3.6.0');
+    expect(hJson.schemaVersion).toBe('3.7.0');
 
     const live = await request.get('/api/health/live');
     expect(live.status()).toBe(200);
     const lJson = await live.json();
     expect(lJson.ok).toBe(true);
-    expect(lJson.version).toBe('3.6.0');
+    expect(lJson.version).toBe('3.7.0');
 
     const ready = await request.get('/api/health/ready');
     expect(ready.status()).toBe(200);

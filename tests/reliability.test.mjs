@@ -95,6 +95,19 @@ import {
   canTransitionIncidentStage,
   buildProjectSetupChecklist,
 } from '../operationsEngine.ts';
+import {
+  AUTONOMY_LEVELS_5,
+  REPAIR_INCIDENT_CATEGORIES,
+  REPAIR_PIPELINE_STAGES,
+  buildGoLiveReport,
+  canAdvanceRepairStage,
+  computeBackoffMs,
+  detectProjectIncidents,
+  getDefaultAutomationSchedules,
+  getEnrichedAgentRoles18,
+  parseAndPlanOneCommand,
+  upsertRepairIncident,
+} from '../autoRepairEngine.ts';
 
 async function withApp(app, fn) {
   const server = http.createServer(app);
@@ -530,7 +543,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.6.0');
+    assert.equal(live.version, '3.7.0');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1033,7 +1046,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.6.0');
+      assert.equal(statusJson.schemaVersion, '3.7.0');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1596,7 +1609,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.6.0');
+  assert.equal(ev.sourceVersion, '3.7.0');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1695,7 +1708,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.6.0');
+  assert.equal(tim001.resources.github.sourceVersion, '3.7.0');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1809,7 +1822,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.6.0');
+      assert.equal(gwHealth.hubVersion, '3.7.0');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2751,7 +2764,7 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
       const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
       assert.equal(regRes.status, 200);
       const regJson = await regRes.json();
-      assert.equal(regJson.schemaVersion, '3.6.0');
+      assert.equal(regJson.schemaVersion, '3.7.0');
       assert.equal(regJson.total, 44);
       assert.equal(regJson.preservedVerifiedCodes.length, 5);
       assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
@@ -2828,8 +2841,8 @@ test('V3.5.2 Unit: Active Projects First, TIM001 version sync 3.4.0->3.5.2, TIM0
   const tim001 = seed.projects.find((p) => p.code === 'TIM001');
   tim001.version = '3.4.0';
   ensureProjectResourceDefaults(seed);
-  assert.equal(tim001.version, '3.6.0');
-  assert.equal(tim001.resources.github.sourceVersion, '3.6.0');
+  assert.equal(tim001.version, '3.7.0');
+  assert.equal(tim001.resources.github.sourceVersion, '3.7.0');
   assert.notEqual(tim001.resources.runtimeHealth?.status, 'healthy', 'Must not fake runtimeHealth on sync');
 
   // 2. TIM026 candidate taminhnghia/iMix- stays no_source without live proof, promotes only with live_api + verified
@@ -2993,7 +3006,7 @@ test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/ap
       });
       assert.equal(analyzeRes.status, 200);
       const analyzeJson = await analyzeRes.json();
-      assert.equal(analyzeJson.schemaVersion, '3.6.0');
+      assert.equal(analyzeJson.schemaVersion, '3.7.0');
       assert.equal(analyzeJson.total, 44);
       assert.equal(analyzeJson.items[0].registryClass, 'active');
       assert.equal(analyzeJson.activeSummary.activeTotal, 20);
@@ -3305,7 +3318,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       assert.equal(dryRes.status, 200);
       const dryJson = await dryRes.json();
       assert.equal(dryJson.dryRun, true);
-      assert.equal(dryJson.schemaVersion, '3.6.0');
+      assert.equal(dryJson.schemaVersion, '3.7.0');
 
       // 3. Cancel active job then run batch -> returns 6-stage results & separated metrics
       const cancelRes = await fetch(`${baseUrl}/api/jobs/${activeJobId}/cancel`, {
@@ -3321,7 +3334,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       });
       assert.equal(batchRes.status, 201);
       const batchJson = await batchRes.json();
-      assert.equal(batchJson.schemaVersion, '3.6.0');
+      assert.equal(batchJson.schemaVersion, '3.7.0');
       assert.equal(batchJson.executionMetrics.processingProgressPct, 100);
       assert.equal(batchJson.stageResults.length, 6);
       assert.equal(batchJson.job.progressPct, 100);
@@ -3348,7 +3361,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       const ecRes = await fetch(`${baseUrl}/api/ecosystem/contracts`, { headers: ownerHeaders });
       assert.equal(ecRes.status, 200);
       const ecJson = await ecRes.json();
-      assert.equal(ecJson.schemaVersion, '3.6.0');
+      assert.equal(ecJson.schemaVersion, '3.7.0');
       assert.equal(ecJson.total, 5);
       assert.equal(ecJson.autoCrossProjectAccess, false);
 
@@ -3655,7 +3668,7 @@ test('V3.5.4 Integration: PureOils unified flow, paginated search (>60 repos), T
 
       // 7. Owner Resolution Queue excludes confirmed, shared_platform, no_source & deferred by default
       const queueDefault = await (await fetch(`${baseUrl}/api/owner/resolution-queue`, { headers: ownerHeaders })).json();
-      assert.equal(queueDefault.schemaVersion, '3.6.0');
+      assert.equal(queueDefault.schemaVersion, '3.7.0');
       const codesInQueue = new Set(queueDefault.items.map((x) => x.projectCode));
       assert.equal(codesInQueue.has('TIM014'), false);
       assert.equal(codesInQueue.has('TIM002'), false);
@@ -4082,7 +4095,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
       // 1. Deep readiness check on /api/health/ready
       const ready = await (await fetch(`${baseUrl}/api/health/ready`)).json();
       assert.equal(ready.ok, true);
-      assert.equal(ready.schemaVersion, '3.6.0');
+      assert.equal(ready.schemaVersion, '3.7.0');
       assert.ok(ready.deepReadiness);
       assert.equal(typeof ready.deepReadiness.dbLatencyMs, 'number');
       assert.equal(ready.deepReadiness.auditLogCount, baselineAuditCount);
@@ -4090,7 +4103,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 2. Operations Center overview
       const ov = await (await fetch(`${baseUrl}/api/ops/overview`, { headers: ownerHeaders })).json();
-      assert.equal(ov.schemaVersion, '3.6.0');
+      assert.equal(ov.schemaVersion, '3.7.0');
       assert.equal(ov.projects.length, 44);
       assert.equal(ov.agentRoles.length, 18);
       assert.ok(ov.agentRoles.every((a) => a.executionMode === 'logical_role'));
@@ -4216,13 +4229,248 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 6. Operational JSON export preserves schemaVersion 3.6.0 & TIM002->TIM004 without duplicate TIM004
       const exp = await (await fetch(`${baseUrl}/api/ops/export`, { headers: ownerHeaders })).json();
-      assert.equal(exp.schemaVersion, '3.6.0');
+      assert.equal(exp.schemaVersion, '3.7.0');
       assert.ok(exp.exportedAt);
       const expTim002 = exp.projects.find((p) => p.projectCode === 'TIM002');
       const expTim004 = exp.projects.filter((p) => p.projectCode === 'TIM004');
       assert.equal(expTim004.length, 1);
       assert.ok(expTim002);
       assert.equal(expTim002.inheritedFrom, 'TIM004');
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// --- V3.7.0: AUTONOMOUS OPERATIONS & AI AUTO REPAIR ---
+
+test('V3.7.0 Unit: 12 incident categories, 10 pipeline stages, 5 autonomy levels, 18 reused agents, dedupe, backoff, approval/close gates & One-Command VI/EN', () => {
+  assert.equal(REPAIR_INCIDENT_CATEGORIES.length, 12);
+  assert.equal(REPAIR_PIPELINE_STAGES.length, 10);
+  assert.equal(REPAIR_PIPELINE_STAGES[0], 'DETECT');
+  assert.equal(REPAIR_PIPELINE_STAGES[9], 'CLOSE');
+  assert.equal(AUTONOMY_LEVELS_5.length, 5);
+  assert.equal(AUTONOMY_LEVELS_5[4].requiresApproval, true);
+
+  // Reuses exact 18 existing agents — zero duplicates
+  const roles = getEnrichedAgentRoles18();
+  assert.equal(roles.length, 18);
+  assert.equal(new Set(roles.map((r) => r.id)).size, 18);
+  assert.ok(roles.every((r) => r.capabilities.length >= 1));
+
+  // Exponential backoff
+  assert.equal(computeBackoffMs(1), 1000);
+  assert.equal(computeBackoffMs(2), 2000);
+  assert.equal(computeBackoffMs(3), 4000);
+
+  // Incident detection & deduplication + approval/evidence gates
+  const seed = createSeedStore();
+  ensureProjectResourceDefaults(seed);
+  const tim006 = seed.projects.find((p) => p.code === 'TIM006');
+  assert.ok(tim006);
+  tim006.resources.github.ciStatus = 'failure';
+  tim006.resources.runtimeHealth = { status: 'down', httpStatus: 503, latencyMs: 500, url: 'https://bizbox.example', checkedAt: '2026-12-30T10:00:00.000Z' };
+  const detected = detectProjectIncidents({ store: seed, projects: [tim006], env: {}, nowIso: '2026-12-30T10:00:00.000Z' });
+  assert.ok(detected.some((d) => d.category === 'github_actions_failure'));
+  assert.ok(detected.some((d) => d.category === 'http_error_404_500_503'));
+
+  const list = [];
+  const up1 = upsertRepairIncident(list, { ...detected[0], nowIso: '2026-12-30T10:00:00.000Z' });
+  const up2 = upsertRepairIncident(list, { ...detected[0], nowIso: '2026-12-30T10:05:00.000Z' });
+  assert.equal(up1.created, true);
+  assert.equal(up2.created, false);
+  assert.equal(up2.incident.occurrences, 2);
+
+  // Approval gate blocks DEPLOY & VERIFY without Owner approval
+  assert.equal(canAdvanceRepairStage({ incident: up2.incident, nextStage: 'DEPLOY', ownerApproved: false }).ok, false);
+  assert.equal(canAdvanceRepairStage({ incident: up2.incident, nextStage: 'VERIFY', ownerApproved: false }).ok, false);
+  // Close gate blocks CLOSE without verificationEvidence
+  assert.equal(canAdvanceRepairStage({ incident: { ...up2.incident, ownerApproved: true }, nextStage: 'CLOSE', verificationEvidence: '' }).ok, false);
+  assert.equal(canAdvanceRepairStage({ incident: { ...up2.incident, ownerApproved: true }, nextStage: 'CLOSE', verificationEvidence: 'CI green run #123' }).ok, true);
+
+  // One-Command VI/EN canonical project resolution
+  const cmdBiz = parseAndPlanOneCommand({ store: seed, command: 'Phân tích lỗi BIZBOX', env: {} });
+  assert.equal(cmdBiz.intent, 'analyze_project_errors');
+  assert.equal(cmdBiz.resolvedProjectCode, 'TIM006');
+  assert.equal(cmdBiz.dryRunDefault, true);
+  const cmdNtrip = parseAndPlanOneCommand({ store: seed, command: 'Rà soát bảo mật NTRIP', env: {} });
+  assert.equal(cmdNtrip.intent, 'security_audit');
+  assert.equal(cmdNtrip.resolvedProjectCode, 'TIM017');
+  const cmdPrompt = parseAndPlanOneCommand({ store: seed, command: 'Tạo prompt sửa lỗi cho AIS', env: {} });
+  assert.equal(cmdPrompt.intent, 'generate_ais_prompt');
+  assert.ok(cmdPrompt.aisPrompt && cmdPrompt.aisPrompt.includes('AI AUTO REPAIR PROMPT'));
+  const cmdDaily = parseAndPlanOneCommand({ store: seed, command: 'Tổng hợp báo cáo vận hành hôm nay', env: {} });
+  assert.equal(cmdDaily.intent, 'daily_ops_summary');
+
+  // Schedules honestly report manual_or_external_cron
+  const scheds = getDefaultAutomationSchedules('2026-12-30T10:00:00.000Z');
+  assert.equal(scheds.length, 4);
+  assert.ok(scheds.every((s) => s.schedulerRuntime === 'manual_or_external_cron'));
+
+  // Go-Live report never equates repo VERIFIED with productionReady
+  tim006.resources.github.status = 'verified';
+  tim006.resources.github.verifiedAt = '2026-12-30T10:00:00.000Z';
+  const gl = buildGoLiveReport(seed);
+  const row6 = gl.rows.find((r) => r.projectCode === 'TIM006');
+  assert.ok(row6);
+  assert.equal(row6.resourceLinkage, 'VERIFIED');
+  assert.equal(row6.productionReady, false);
+});
+
+test('V3.7.0 Integration: dry-run mutation guard, dedupe/idempotency, approval/close gates, retry/resume jobs, orchestration handover, One-Command, schedules & secret blocking', async () => {
+  const prevAppMode = process.env.APP_MODE;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v370-'));
+  try {
+    process.env.APP_MODE = 'experience_demo';
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    ensureProjectResourceDefaults(seed);
+    const tim006 = seed.projects.find((p) => p.code === 'TIM006');
+    const tim002 = seed.projects.find((p) => p.code === 'TIM002');
+    assert.ok(tim006 && tim002);
+    tim006.resources.github.ciStatus = 'failure';
+    tim002.resources.sharedPlatformWith = 'TIM004';
+    tim002.resources.sharedPlatformConfirmed = true;
+    tim002.resources.ownerDecision = 'shared_platform';
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+      const viewerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'viewer' };
+
+      // 1. V3.7 Overview preserves 44 records, 20 active, 18 agents & TIM002->TIM004
+      const ov = await (await fetch(`${baseUrl}/api/ops/v37/overview`, { headers: ownerHeaders })).json();
+      assert.equal(ov.baselineCounts.totalRecords, 44);
+      assert.equal(ov.baselineCounts.activeProjects, 20);
+      assert.equal(ov.baselineCounts.agentsCount, 18);
+      assert.equal(ov.baselineCounts.tim002SharedWith, 'TIM004');
+      assert.equal(ov.integrationCapabilities.durableScheduler, false);
+
+      // 2. Dry-run detection writes NOTHING
+      const dryDet = await (await fetch(`${baseUrl}/api/ops/repairs/detect`, {
+        method: 'POST',
+        headers: viewerHeaders,
+        body: JSON.stringify({ dryRun: true }),
+      })).json();
+      assert.equal(dryDet.dryRun, true);
+      assert.equal(dryDet.persisted, false);
+      assert.ok(dryDet.detectedCount > 0);
+      assert.equal((await (await fetch(`${baseUrl}/api/ops/repairs/incidents`)).json()).incidents.length, 0);
+
+      // Viewer blocked from persisting 403
+      const vDet = await fetch(`${baseUrl}/api/ops/repairs/detect`, {
+        method: 'POST',
+        headers: viewerHeaders,
+        body: JSON.stringify({ dryRun: false }),
+      });
+      assert.equal(vDet.status, 403);
+
+      // 3. Persist detection + idempotency + dedupe
+      const apply1 = await (await fetch(`${baseUrl}/api/ops/repairs/detect`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ dryRun: false, idempotencyKey: 'scan-v37-idem-1' }),
+      })).json();
+      assert.equal(apply1.persisted, true);
+      assert.ok(apply1.createdCount > 0);
+      const countAfter1 = apply1.incidents.length;
+
+      // Second call with different key deduplicates open incidents instead of duplicating rows
+      const apply2 = await (await fetch(`${baseUrl}/api/ops/repairs/detect`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ dryRun: false, idempotencyKey: 'scan-v37-idem-2' }),
+      })).json();
+      assert.equal(apply2.createdCount, 0);
+      assert.ok(apply2.dedupedCount > 0);
+      assert.equal(apply2.incidents.length, countAfter1);
+
+      // 4. Pipeline approval gate & close evidence gate
+      const inc = apply2.incidents.find((i) => i.projectCode === 'TIM006' && i.category === 'github_actions_failure');
+      assert.ok(inc);
+      const blockedDeploy = await fetch(`${baseUrl}/api/ops/repairs/incidents/${inc.id}/advance`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ nextStage: 'DEPLOY' }),
+      });
+      assert.equal(blockedDeploy.status, 403);
+
+      const approvedVerify = await (await fetch(`${baseUrl}/api/ops/repairs/incidents/${inc.id}/advance`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ nextStage: 'VERIFY', approve: true }),
+      })).json();
+      assert.equal(approvedVerify.incident.ownerApproved, true);
+
+      const blockedClose = await fetch(`${baseUrl}/api/ops/repairs/incidents/${inc.id}/advance`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ nextStage: 'CLOSE', verificationEvidence: '' }),
+      });
+      assert.equal(blockedClose.status, 400);
+
+      const okClose = await (await fetch(`${baseUrl}/api/ops/repairs/incidents/${inc.id}/advance`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ nextStage: 'CLOSE', verificationEvidence: 'GitHub Actions run green #999' }),
+      })).json();
+      assert.equal(okClose.incident.status, 'closed');
+
+      // 5. Job resume idempotency & retry backoff
+      const jobId = apply1.job.id;
+      const resumeCompleted = await (await fetch(`${baseUrl}/api/ops/repairs/jobs/${jobId}/resume`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      })).json();
+      assert.equal(resumeCompleted.idempotent, true);
+
+      const retry1 = await (await fetch(`${baseUrl}/api/ops/repairs/jobs/${jobId}/retry`, { method: 'POST', headers: ownerHeaders })).json();
+      assert.equal(retry1.backoffMs, 2000);
+      await fetch(`${baseUrl}/api/ops/repairs/jobs/${jobId}/retry`, { method: 'POST', headers: ownerHeaders });
+      const retryBlocked = await fetch(`${baseUrl}/api/ops/repairs/jobs/${jobId}/retry`, { method: 'POST', headers: ownerHeaders });
+      assert.equal(retryBlocked.status, 409);
+
+      // 6. Multi-agent orchestration & handover
+      const taskRes = await (await fetch(`${baseUrl}/api/ops/orchestration/tasks`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ title: 'Review TIM006 CI failure', agentId: 'agent-09', projectId: 'TIM006', dryRun: false }),
+      })).json();
+      assert.equal(taskRes.persisted, true);
+      const handoverRes = await (await fetch(`${baseUrl}/api/ops/orchestration/tasks/${taskRes.task.id}/handover`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ toAgentId: 'agent-10', message: 'Please verify regression tests.' }),
+      })).json();
+      assert.equal(handoverRes.task.assignedAgentCode, 'QA');
+      assert.equal(handoverRes.task.handoverMessages.length, 1);
+
+      // 7. One-Command & runtime secret blocking
+      const syntheticTok = ['gh', 'p_', 'Z'.repeat(36)].join('');
+      const secretCmd = await fetch(`${baseUrl}/api/ops/one-command`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ command: `check ${syntheticTok}` }),
+      });
+      assert.equal(secretCmd.status, 400);
+
+      const oc = await (await fetch(`${baseUrl}/api/ops/one-command`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ command: 'Kiểm tra toàn bộ dự án đang hoạt động', dryRun: true }),
+      })).json();
+      assert.equal(oc.dryRun, true);
+      assert.equal(oc.plan.intent, 'check_active_projects');
+
+      // 8. Schedules config & manual execution
+      const schRun = await (await fetch(`${baseUrl}/api/ops/schedules/sched-daily-incidents/run`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ dryRun: false }),
+      })).json();
+      assert.equal(schRun.persisted, true);
     });
   } finally {
     if (prevAppMode === undefined) delete process.env.APP_MODE;

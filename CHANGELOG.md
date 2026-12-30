@@ -1,5 +1,25 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.7.0 (2026-12-30) — Autonomous Operations & AI Auto Repair
+
+### Added & Upgraded
+- **AI Auto Repair Engine & 10-Stage Pipeline (`autoRepairEngine.ts`, `server.ts`, `src/types.ts`)**:
+  - Added evidence-based detector covering **12 incident categories** (`github_actions_failure`, `typescript_build_error`, `vercel_deploy_failure`, `http_error_404_500_503`, `runtime_health_failure`, `github_ais_sync_conflict`, `missing_env_config`, `database_connectivity_failure`, `auth_authorization_failure`, `security_secret_hygiene`, `dependency_vulnerability`, `deployment_version_mismatch`). Unsupported checks explicitly remain `UNKNOWN` or `NOT_CONFIGURED`.
+  - Implemented **10-stage pipeline**: `DETECT → ANALYZE → PLAN → GENERATE_PATCH → REVIEW → TEST → APPROVAL → DEPLOY → VERIFY → CLOSE` with server-side Owner approval gate blocking `DEPLOY`/`VERIFY` (`403`) and mandatory `verificationEvidence` before `CLOSE` (`400`).
+  - Added SHA-1 incident deduplication, idempotent scan keys, AIS repair prompt generation, branch/PR preparation metadata (honest `requires_token` when no live token), rollback reference, retry limits with exponential backoff (`409` past max attempts), and resumable persistent `repairJobs`.
+- **Multi-Agent Orchestration (Reuses Exact 18 Existing Agents)**:
+  - Mapped all **18 existing V3.6 agents** (zero duplicates) across 12 capabilities with persistent `agentCollabTasks`, dependencies, handover messages (`POST /api/ops/orchestration/tasks/:id/handover`), and honest `logical_role` execution state.
+- **One-Command Operations (VI / EN)**:
+  - Added `POST /api/ops/one-command` resolving canonical projects (`TIM001`, `BIZBOX`/`TIM006`, `ROAR Coffee`, `NTRIP`/`TIM017`, `NEXA`, `NEXO`, `PURE-GLOBAL`/`TIM014`), emitting structured `autonomyLevel`, `requiredPermissions`, `expectedChanges`, and optional AIS prompt with `dryRun: true` default and secret blocking (`400`).
+- **5-Level Autonomy Policy, Scheduler & Separated 7-Metric Go-Live Report**:
+  - Added `AUTONOMY_LEVELS_5` (Level 1 Observe → Level 5 Production Owner-approval gate).
+  - Added 4 configurable schedules (`GET/PUT /api/ops/schedules`, `POST /api/ops/schedules/:id/run`) honestly exposing `manual_or_external_cron` serverless runtime limitations.
+  - Added `GET /api/ops/go-live-report` separating Resource Linkage, CI, Deploy, Runtime, Database, Auth, and Commercial metrics so `VERIFIED` linkage is never equated with Production Ready.
+- **Operations Center Dashboard V3.7 (`src/components/OperationsCenterView.tsx`, `src/api.ts`)**:
+  - Upgraded to 8 compact Vietnamese-first responsive tabs preserving all V3.6 Owner 9 Finalization, health monitor, TIM001 pilot, Setup Checklist, TIM005 404 read-only diagnostic, and JSON export capabilities.
+- **Version Bump & Tests**:
+  - Bumped version to `3.7.0` after local acceptance passed; added unit & integration tests in `tests/reliability.test.mjs` (**16/16** smoke + **38/38** reliability passing).
+
 ## V3.6.0 (2026-12-30) — Autonomous Project Operations (Customer Zero)
 
 ### Added & Upgraded
