@@ -26,6 +26,9 @@ import {
 } from 'recharts';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
   AlertTriangle,
   RefreshCw,
   Clock,
@@ -50,6 +53,7 @@ import {
   ApiError,
   apiRequest,
   fetchFactoryProjectContext,
+  reverifyOneCommandEvidence,
   runOneCommandV2,
   type OneCommandPreviewResponse,
 } from '../api.ts';
@@ -125,6 +129,10 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
   const [selectedMode, setSelectedMode] = useState<OneCommandMode | 'auto'>('auto');
   const [selectedScope, setSelectedScope] = useState<OneCommandScope>('SINGLE_PROJECT');
   const [targetProjectId, setTargetProjectId] = useState<string>('');
+  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
+  const [multiProjectSearch, setMultiProjectSearch] = useState<string>('');
+  const [expandedAuditReportId, setExpandedAuditReportId] = useState<string | null>(null);
+  const [reverifyingKey, setReverifyingKey] = useState<string | null>(null);
   const [latestModeOutput, setLatestModeOutput] = useState<ModeSpecificOutput | null>(null);
   const [latestConsolidated, setLatestConsolidated] = useState<ConsolidatedPortfolioAuditReport | null>(null);
   const [liveCtx, setLiveCtx] = useState<OneCommandPreviewResponse['context'] | null>(null);
@@ -153,6 +161,18 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
   const [steppingIterId, setSteppingIterId] = useState<string | null>(null);
 
   const activeProjects = useMemo(() => store.projects.filter((p) => !p.isDeleted), [store.projects]);
+  const trashedProjectsCount = useMemo(() => store.projects.filter((p) => p.isDeleted).length, [store.projects]);
+  const filteredMultiProjects = useMemo(() => {
+    const q = multiProjectSearch.trim().toLowerCase();
+    if (!q) return activeProjects;
+    return activeProjects.filter(
+      (p) =>
+        p.code.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        (p.status || '').toLowerCase().includes(q) ||
+        (p.resources?.registryClass || '').toLowerCase().includes(q)
+    );
+  }, [activeProjects, multiProjectSearch]);
   const totalAgentSpent = useMemo(
     () => store.factoryAgents.reduce((s, a) => s + a.spentUsd, 0),
     [store.factoryAgents]
@@ -237,20 +257,33 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
       );
       return;
     }
+    const effectiveScope: OneCommandScope = selectedMode === 'new_project' ? 'NEW_PROJECT' : selectedScope;
+    if (selectedMode !== 'new_project' && effectiveScope === 'SELECTED_PROJECTS' && selectedProjectIds.length === 0) {
+      onNotify(
+        tr(
+          lang,
+          'Vui lòng tích chọn ít nhất 1 dự án trong danh sách "Chọn nhiều" trước khi chạy.',
+          'Please check at least 1 project in the multi-select list before running.'
+        ),
+        'error'
+      );
+      return;
+    }
     setRunningOneCmd(true);
     setOneCmdError(null);
     try {
-      const effectiveScope: OneCommandScope = selectedMode === 'new_project' ? 'NEW_PROJECT' : selectedScope;
       const res = await runOneCommandV2({
         requestText: ideaText.trim(),
         mode: selectedMode === 'auto' ? null : selectedMode,
         scope: effectiveScope,
         targetProjectId: effectiveScope === 'SINGLE_PROJECT' ? (targetProjectId || null) : null,
+        selectedProjectIds: effectiveScope === 'SELECTED_PROJECTS' ? selectedProjectIds : undefined,
       });
       setActiveRun(res.run);
       setLiveCtx(res.projectContext);
       setLatestModeOutput(res.modeOutput || res.run.modeOutput || null);
       setLatestConsolidated(res.consolidatedReport || res.run.consolidatedReport || null);
+      setExpandedAuditReportId(null);
       try {
         sessionStorage.setItem('tim-onecmd-active-run', res.run.id);
       } catch {
@@ -287,6 +320,132 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
     } finally {
       setRunningOneCmd(false);
     }
+  };
+
+  const toggleMultiProjectId = (projectId: string) => {
+    setSelectedProjectIds((prev) =>
+      prev.includes(projectId) ? prev.filter((id) => id !== projectId) : [...prev, projectId]
+    );
+  };
+
+  const handleSelectAllFiltered = () => {
+    const filteredIds = filteredMultiProjects.map((p) => p.id);
+    setSelectedProjectIds((prev) => [...new Set([...prev, ...filteredIds])]);
+  };
+
+  const handleClearSelectedProjects = () => {
+    setSelectedProjectIds([]);
+  };
+
+  const handleReverifyAudit = async (
+    scope: 'SINGLE_PROJECT' | 'ALL_ACTIVE_PROJECTS',
+    projectId?: string
+  ) => {
+    const key = scope === 'ALL_ACTIVE_PROJECTS' ? 'ALL_ACTIVE' : projectId || 'single';
+    setReverifyingKey(key);
+    try {
+      const res = await reverifyOneCommandEvidence({
+        scope,
+        projectId: scope === 'SINGLE_PROJECT' ? projectId : null,
+      });
+      if (scope === 'ALL_ACTIVE_PROJECTS') {
+        setLatestConsolidated(res.consolidatedReport);
+        setExpandedAuditReportId(null);
+      } else if (res.reports[0]) {
+        const fresh = res.reports[0];
+        setLatestConsolidated((prev) => {
+          if (!prev) return res.consolidatedReport;
+          const nextDetails = (prev.detailedReports || []).filter((r) => r.projectId !== fresh.projectId);
+          nextDetails.push(fresh);
+          return {
+            ...prev,
+            detailedReports: nextDetails,
+            projectSummaries: prev.projectSummaries.map((ps) =>
+              ps.projectId === fresh.projectId
+                ? {
+                    ...ps,
+                    pass: fresh.machineEvidenceSummary.pass,
+                    fail: fresh.machineEvidenceSummary.fail,
+                    warning: fresh.machineEvidenceSummary.warning,
+                    unknown: fresh.machineEvidenceSummary.unknown,
+                    operationalReadiness: fresh.operationalReadiness,
+                    evidenceFreshness: fresh.evidenceFreshness,
+                    reportId: fresh.id,
+                  }
+                : ps
+            ),
+          };
+        });
+        setExpandedAuditReportId(fresh.id);
+      }
+      onNotify(
+        scope === 'ALL_ACTIVE_PROJECTS'
+          ? `Đã kiểm tra lại bằng chứng cho ${res.consolidatedReport.totalProjectsAudited} dự án Active (chỉ đọc).`
+          : `Đã kiểm tra lại bằng chứng cho ${res.reports[0]?.projectCode || 'dự án'} (chỉ đọc).`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Kiểm tra lại bằng chứng thất bại.', 'error');
+    } finally {
+      setReverifyingKey(null);
+    }
+  };
+
+  const exportConsolidatedReport = (
+    report: ConsolidatedPortfolioAuditReport,
+    format: 'json' | 'csv'
+  ) => {
+    const esc = (v: unknown) => {
+      const s = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    let content: string;
+    let mime: string;
+    let ext: string;
+    if (format === 'csv') {
+      const headers = [
+        'projectCode',
+        'projectName',
+        'lifecycleStatus',
+        'operationalReadiness',
+        'pass',
+        'fail',
+        'warning',
+        'unknown',
+        'evidenceFreshness',
+        'reportId',
+      ];
+      const rows = report.projectSummaries.map((p) =>
+        [
+          p.projectCode,
+          p.projectName,
+          p.lifecycleStatus,
+          p.operationalReadiness,
+          p.pass,
+          p.fail,
+          p.warning,
+          p.unknown,
+          p.evidenceFreshness,
+          p.reportId,
+        ]
+          .map(esc)
+          .join(',')
+      );
+      content = [headers.map(esc).join(','), ...rows].join('\n');
+      mime = 'text/csv;charset=utf-8';
+      ext = 'csv';
+    } else {
+      content = JSON.stringify(report, null, 2);
+      mime = 'application/json;charset=utf-8';
+      ext = 'json';
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tth-one-command-audit-${report.id}.${ext}`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handlePromote = async (bpId: string, isAttachExisting = false) => {
@@ -442,7 +601,7 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            {tr(lang, 'AI Software Factory · V3.8.1', 'AI Software Factory · V3.8.1')}
+            {tr(lang, 'AI Software Factory · V3.8.2', 'AI Software Factory · V3.8.2')}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {tr(
@@ -561,18 +720,96 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
               ))}
             </div>
 
+            {/* Multi-project checkbox selector — ALWAYS visible when scope === 'SELECTED_PROJECTS' regardless of mode! */}
+            {selectedScope === 'SELECTED_PROJECTS' && (
+              <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-3 space-y-2 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-blue-900 dark:text-blue-200">
+                      {tr(lang, 'Chọn nhiều dự án thực thi', 'Select Multiple Projects')}
+                    </span>
+                    <span className="rounded border border-blue-300 dark:border-blue-800 bg-white dark:bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                      Đã chọn: {selectedProjectIds.length} dự án
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      (Hiện hữu: {activeProjects.length} · Thùng rác tách riêng: {trashedProjectsCount})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSelectAllFiltered}
+                      className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Chọn tất cả
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearSelectedProjects}
+                      className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Bỏ chọn tất cả
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={multiProjectSearch}
+                  onChange={(e) => setMultiProjectSearch(e.target.value)}
+                  placeholder="Tìm mã TIMxxx, tên dự án, trạng thái..."
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-900 dark:text-white"
+                />
+                <div className="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pr-1">
+                  {filteredMultiProjects.map((p) => {
+                    const checked = selectedProjectIds.includes(p.id);
+                    return (
+                      <label
+                        key={p.id}
+                        className={`flex items-start gap-2 rounded-md border px-2 py-1.5 cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-blue-500 bg-blue-100/70 dark:bg-blue-900/40 dark:border-blue-600'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleMultiProjectId(p.id)}
+                          className="mt-0.5 rounded border-slate-300"
+                        />
+                        <span className="min-w-0">
+                          <span className="block font-medium text-slate-900 dark:text-white truncate">
+                            {p.code} — {p.name}
+                          </span>
+                          <span className="block font-mono text-[10px] text-slate-500 truncate">
+                            {p.status} · {p.resources?.registryClass || 'active'}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Existing project picker + Live Context badge */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                   {selectedScope === 'ALL_ACTIVE_PROJECTS'
                     ? tr(lang, 'Áp dụng cho toàn bộ dự án Active (tự loại trừ phi phần mềm / đã lưu trữ)', 'Targets all canonical Active projects (excludes non-software / archived)')
+                    : selectedScope === 'SELECTED_PROJECTS'
+                    ? tr(lang, `Chế độ chọn nhiều đang hoạt động (${selectedProjectIds.length} dự án đã chọn)`, `Multi-project scope active (${selectedProjectIds.length} selected)`)
                     : tr(lang, `Liên kết dự án hiện hữu (${activeProjects.length} dự án)`, `Target existing project (${activeProjects.length})`)}
                 </label>
                 <select
                   value={targetProjectId}
                   onChange={(e) => setTargetProjectId(e.target.value)}
-                  disabled={selectedScope === 'ALL_ACTIVE_PROJECTS' || selectedScope === 'NEW_PROJECT'}
+                  disabled={
+                    selectedScope === 'ALL_ACTIVE_PROJECTS' ||
+                    selectedScope === 'SELECTED_PROJECTS' ||
+                    selectedScope === 'NEW_PROJECT'
+                  }
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white disabled:opacity-50"
                 >
                   <option value="">{tr(lang, '— Toàn hệ sinh thái / Khởi tạo mới —', '— Ecosystem / New Project —')}</option>
@@ -694,7 +931,7 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
               <div className="space-y-3">
                 {shownCons && (
                   <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-slate-900 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
                         <p className="text-xs font-semibold text-slate-900 dark:text-white">
                           {tr(lang, `Báo cáo Kiểm toán Tổng hợp (${shownCons.scope})`, `Consolidated Portfolio Audit (${shownCons.scope})`)}
@@ -702,10 +939,42 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                           {shownCons.honestyBannerVi}
                         </p>
+                        {shownCons.reconciliationNoteVi && (
+                          <p className="text-[11px] font-mono text-blue-700 dark:text-blue-300 mt-0.5">
+                            {shownCons.reconciliationNoteVi}
+                          </p>
+                        )}
                       </div>
-                      <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                        {shownCons.totalProjectsAudited} Active · loại trừ {shownCons.excludedCount}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold mr-1">
+                          {shownCons.totalProjectsAudited} kiểm toán · loại trừ {Math.max(0, shownCons.excludedCount - (shownCons.trashedCount || 0))} · thùng rác {shownCons.trashedCount ?? (shownCons.excludedReasonsSummary.deleted || 0)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={role === 'viewer' || reverifyingKey === 'ALL_ACTIVE'}
+                          onClick={() => void handleReverifyAudit('ALL_ACTIVE_PROJECTS')}
+                          className="inline-flex items-center gap-1 rounded border border-emerald-300 dark:border-emerald-800 px-2 py-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${reverifyingKey === 'ALL_ACTIVE' ? 'animate-spin' : ''}`} />
+                          Kiểm tra lại toàn bộ Active
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => exportConsolidatedReport(shownCons, 'json')}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[10px] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          JSON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => exportConsolidatedReport(shownCons, 'csv')}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[10px] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          CSV
+                        </button>
+                      </div>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono tabular-nums">
                       <div className="rounded-lg border border-emerald-200/70 dark:border-emerald-900/50 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-400">PASS: {shownCons.totals.pass}</div>
@@ -714,27 +983,95 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
                       <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-slate-600 dark:text-slate-400">UNKNOWN: {shownCons.totals.unknown}</div>
                       <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-slate-500">N/A: {shownCons.totals.notApplicable}</div>
                     </div>
+                    <p className="text-[10px] text-slate-500">
+                      Bấm vào từng dòng dự án để xem chi tiết tiêu chí PASS / FAIL / WARN / UNKNOWN.
+                    </p>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-[11px] border-collapse">
                         <thead>
                           <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                            <th className="py-1.5 pr-1 w-5"></th>
                             <th className="py-1.5 pr-2">Dự án</th>
                             <th className="py-1.5 pr-2">Vòng đời</th>
                             <th className="py-1.5 pr-2">Sẵn sàng VH</th>
                             <th className="py-1.5 pr-2">PASS/FAIL/WARN/UNK</th>
-                            <th className="py-1.5">Độ mới</th>
+                            <th className="py-1.5 pr-2">Độ mới</th>
+                            <th className="py-1.5 text-right">Bằng chứng</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {shownCons.projectSummaries.map((ps) => (
-                            <tr key={ps.reportId} className="border-b border-slate-100 dark:border-slate-800/60">
-                              <td className="py-1.5 pr-2 font-medium text-slate-800 dark:text-slate-200">{ps.projectCode} — {ps.projectName}</td>
-                              <td className="py-1.5 pr-2 font-mono text-slate-500">{ps.lifecycleStatus}</td>
-                              <td className="py-1.5 pr-2 font-mono">{ps.operationalReadiness}</td>
-                              <td className="py-1.5 pr-2 font-mono tabular-nums">{ps.pass}/{ps.fail}/{ps.warning}/{ps.unknown}</td>
-                              <td className="py-1.5 font-mono text-slate-500">{ps.evidenceFreshness}</td>
-                            </tr>
-                          ))}
+                          {shownCons.projectSummaries.map((ps) => {
+                            const expanded = expandedAuditReportId === ps.reportId;
+                            const detail =
+                              (shownCons.detailedReports || []).find((r) => r.id === ps.reportId || r.projectId === ps.projectId) ||
+                              null;
+                            return (
+                              <React.Fragment key={ps.reportId}>
+                                <tr
+                                  onClick={() => setExpandedAuditReportId(expanded ? null : ps.reportId)}
+                                  className="border-b border-slate-100 dark:border-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
+                                >
+                                  <td className="py-1.5 pr-1 text-slate-400">
+                                    {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                  </td>
+                                  <td className="py-1.5 pr-2 font-medium text-slate-800 dark:text-slate-200">
+                                    {ps.projectCode} — {ps.projectName}
+                                  </td>
+                                  <td className="py-1.5 pr-2 font-mono text-slate-500">{ps.lifecycleStatus}</td>
+                                  <td className="py-1.5 pr-2 font-mono">{ps.operationalReadiness}</td>
+                                  <td className="py-1.5 pr-2 font-mono tabular-nums">{ps.pass}/{ps.fail}/{ps.warning}/{ps.unknown}</td>
+                                  <td className="py-1.5 pr-2 font-mono text-slate-500">{ps.evidenceFreshness}</td>
+                                  <td className="py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
+                                    <button
+                                      type="button"
+                                      disabled={role === 'viewer' || reverifyingKey === ps.projectId}
+                                      onClick={() => void handleReverifyAudit('SINGLE_PROJECT', ps.projectId)}
+                                      className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[10px] hover:bg-white dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <RefreshCw className={`w-2.5 h-2.5 ${reverifyingKey === ps.projectId ? 'animate-spin' : ''}`} />
+                                      Kiểm tra lại
+                                    </button>
+                                  </td>
+                                </tr>
+                                {expanded && (
+                                  <tr className="bg-slate-50/80 dark:bg-slate-950/60">
+                                    <td colSpan={7} className="p-3">
+                                      {detail ? (
+                                        <div className="space-y-1.5">
+                                          {detail.findings.map((f) => (
+                                            <div key={f.id} className="grid grid-cols-1 md:grid-cols-12 gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-1 text-[11px]">
+                                              <span
+                                                className={`md:col-span-1 font-mono font-semibold ${
+                                                  f.status === 'PASS'
+                                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                                    : f.status === 'FAIL'
+                                                      ? 'text-rose-700 dark:text-rose-400'
+                                                      : f.status === 'WARNING'
+                                                        ? 'text-amber-700 dark:text-amber-400'
+                                                        : 'text-slate-500'
+                                                }`}
+                                              >
+                                                {f.status}
+                                              </span>
+                                              <span className="md:col-span-3 font-medium text-slate-800 dark:text-slate-200">{f.title}</span>
+                                              <span className="md:col-span-5 text-slate-600 dark:text-slate-400">
+                                                {f.detail} <span className="font-mono text-[10px] text-slate-400">[{f.source}]</span>
+                                              </span>
+                                              <span className="md:col-span-3 text-slate-500">{f.nextAction}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      ) : (
+                                        <p className="text-[11px] text-slate-500">
+                                          Báo cáo chi tiết chưa đính kèm — nhấn <strong>Kiểm tra lại</strong> để nạp bằng chứng mới nhất.
+                                        </p>
+                                      )}
+                                    </td>
+                                  </tr>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

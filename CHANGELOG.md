@@ -1,5 +1,30 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.8.2 (2026-12-30) — Resource Cleanup Center, Cost Control & One Command 2.0 Hotfix
+
+### Added & Fixed
+- **Resource Cleanup Center & Cost Control (`cleanupEngine.ts`, `src/components/ResourceCleanupPanel.tsx`, `src/components/ControlCentersView.tsx`, `server.ts`, `src/api.ts`, `src/types.ts`)**:
+  - Embedded **Trung tâm dọn dẹp tài nguyên & Kiểm soát chi phí** directly inside the existing **Kho tài nguyên** (`inventory` tab) — zero duplicate dashboards.
+  - Paginated read-only GitHub & Vercel inventory scan reconciled against the TTH canonical registry, checking exact ID, owner/team, linked repo/project ID, commit, deployment, domains, aliases, webhooks, workflows, cron jobs, API integration, DB dependency, and shared projects.
+  - Deterministic 7-class classification (`ACTIVE_PROTECTED`, `SHARED_PROTECTED`, `HISTORICAL_ARCHIVE`, `DUPLICATE_CANDIDATE`, `TEST_CANDIDATE`, `ORPHAN_CANDIDATE`, `UNKNOWN_BLOCKED`). Missing evidence/permissions always mark `UNKNOWN_BLOCKED` and block deletion — never assumes unlinked == orphan.
+  - Absolute anti-delete protection for `TTH-V1`/`TIM001`, ALL Active/Consolidated projects, shared platforms (`TIM002↔TIM004`), independent Pro products (`TIM016` NESTRA Pro & `TIM018` NTRIP Pro), and Vercel projects with custom domains.
+  - Complete 7-view Vietnamese bulk review UI (`Quét toàn bộ`, `Tài nguyên nghi ngờ mồ côi`, `Tài nguyên tạo trùng`, `Tài nguyên cần lưu trữ`, `Tài nguyên được bảo vệ`, `Tài nguyên chờ phê duyệt`, `Nhật ký dọn dẹp`) with search, filter, multi-select (only eligible items), expandable evidence, and JSON/CSV export (formula-injection safe).
+  - Safe execution guardrails: **Dry-run ON by default**, GitHub prefers **Archive** (`PATCH { archived: true }`), Vercel prefers **Pause**, **NO Supabase, Neon, or Firebase deletion**, AI/Gemini strictly blocked (`403 AI_EXECUTION_FORBIDDEN`), Owner-only approve/execute with `confirmExactIds`, live fingerprint re-verification before execution (`409 STALE_APPROVAL_EVIDENCE`), duplicate-execution guard (`409 DUPLICATE_EXECUTION_BLOCKED`), full audit trail, and main-site post-check.
+  - Honest Cost Control summary displaying actual API-returned usage only — never invents savings or billing figures (`autoUpgradeAllowed: false`).
+- **MANDATORY HOTFIX — One Command 2.0 `MULTI_PROJECT_SCOPE` (`src/components/FactoryView.tsx`, `modeOutputEngine.ts`, `server.ts`, `src/api.ts`, `src/types.ts`)**:
+  - Root cause fixed: `FactoryView.tsx` previously never rendered checkboxes for `"Chọn nhiều"` (`SELECTED_PROJECTS`) and never sent `selectedProjectIds` to `/api/factory/one-command`, triggering `EMPTY_EXECUTION_SCOPE`.
+  - Always displays project checkbox list whenever `"Chọn nhiều"` is active (regardless of Auto-detect or Audit mode), with search, select-all, deselect-all, selected count, and separate trashed/deleted count.
+  - Forwards exact `selectedProjectIds` to backend; in Auto-detect mode with `SELECTED_PROJECTS` / `ALL_ACTIVE_PROJECTS`, defaults safely to read-only `audit_project` (never creates Blueprint or `GATE_01`).
+  - Reconciles `44` canonical records vs `20` Active + excluded records and explicitly separates trashed (`isDeleted`) records in `reconciliationNoteVi`.
+  - Clickable project rows in the Consolidated Portfolio Audit table expand detailed `PASS`, `FAIL`, `WARN`, `UNKNOWN` findings; added per-project & `ALL_ACTIVE_PROJECTS` read-only `Kiểm tra lại` buttons (`POST /api/v38/one-command/reverify`) and JSON/CSV export (`GET /api/v38/one-command/runs/:id/export` + client download).
+- **Tests & Version Bump (`3.8.2`)**:
+  - Added V3.8.2 unit & integration tests for Resource Cleanup Center and One Command 2.0 multi-project hotfix (`TIM011`, `TIM021`, `TIM023`) plus `resetRateLimitBucketsForTests()` test-only helper in `auth.ts` without weakening production rate limits.
+  - Bumped runtime version from `3.8.1` → `3.8.2` only after local acceptance passed.
+
+### Production Read-Only Acceptance & Rollback Notes
+- **First-time acceptance**: Sync V3.8.2 to `taminhnghia/TTH-V1`, deploy to `https://tth-v1.vercel.app/`, run **Quét toàn bộ** inside **Kho tài nguyên → Trung tâm dọn dẹp** in read-only mode (Dry-Run stays ON), and test One Command 2.0 **"Chọn nhiều"** with `TIM011`, `TIM021`, `TIM023`. **Zero real resources are deleted.**
+- **Rollback**: Redeploy previous V3.8.1 commit if needed. `HubStore.cleanupState` and the new `ConsolidatedPortfolioAuditReport` fields are optional and backward-compatible; Supabase, Neon, 44 project records, and 18 AI agents remain untouched.
+
 ## V3.8.1 (2026-12-30) — Neon PostgreSQL Live Read-Only Integration
 
 ### Added & Upgraded

@@ -29,7 +29,7 @@ import type {
 import { redactErrorMessage } from './storage.ts';
 
 export const NEON_API_BASE_URL = 'https://console.neon.tech/api/v2';
-export const NEON_ADAPTER_VERSION = '3.8.1';
+export const NEON_ADAPTER_VERSION = '3.8.2';
 export const NEON_REQUEST_TIMEOUT_MS = 8_000;
 export const NEON_SQL_TIMEOUT_MS = 6_000;
 

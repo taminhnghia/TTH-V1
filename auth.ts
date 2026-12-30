@@ -468,3 +468,7 @@ export function apiRateLimitMiddleware(req: Request, res: Response, next: NextFu
   }
   next();
 }
+
+export function resetRateLimitBucketsForTests(): void {
+  RATE_BUCKETS.clear();
+}

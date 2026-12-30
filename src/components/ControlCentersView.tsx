@@ -37,6 +37,7 @@ import {
 } from '../api.ts';
 import { AdaptersStatusPanel } from './AdaptersStatusPanel.tsx';
 import { NeonIntegrationPanel } from './NeonIntegrationPanel.tsx';
+import { ResourceCleanupPanel } from './ResourceCleanupPanel.tsx';
 import { DeploymentProbeAndEnvPanel } from './Smp05Workbench.tsx';
 
 interface ControlCentersProps {
@@ -419,6 +420,9 @@ export const ControlCentersView: React.FC<ControlCentersProps> = ({
                 </div>
               </>
             )}
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+              <ResourceCleanupPanel lang={lang} role={role} onNotify={onNotify} />
+            </div>
           </section>
         )}
 

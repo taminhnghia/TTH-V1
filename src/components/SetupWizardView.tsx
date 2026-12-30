@@ -952,7 +952,7 @@ export const SetupWizardView: React.FC<SetupWizardProps> = ({
       }
     }
     const payload = {
-      schemaVersion: '3.8.1',
+      schemaVersion: '3.8.2',
       exportedAt: new Date().toISOString(),
       job: lastBatchJob,
       executionMetrics: lastBatchJob?.executionMetrics || null,

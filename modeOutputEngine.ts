@@ -39,7 +39,7 @@ import {
 import { OPS_AGENT_ROLES_18 } from './operationsEngine.ts';
 import { containsPlaintextSecret, redactSecrets } from './security.ts';
 
-export const V38_VERSION = '3.8.1';
+export const V38_VERSION = '3.8.2';
 export const EVIDENCE_STALE_THRESHOLD_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 export const MODE_TO_OUTPUT_KIND: Record<OneCommandMode, ModeOutputKind> = {
@@ -112,7 +112,7 @@ export function normalizeOneCommandScope(params: {
   if (params.mode === 'new_project') {
     return 'NEW_PROJECT';
   }
-  if (Array.isArray(params.selectedProjectIds) && params.selectedProjectIds.length > 1) {
+  if (Array.isArray(params.selectedProjectIds) && params.selectedProjectIds.some((id) => String(id || '').trim())) {
     return 'SELECTED_PROJECTS';
   }
   if (params.targetProjectId) {
@@ -138,11 +138,15 @@ export interface ScopeResolutionResult {
   targetProjects: Project[];
   excludedProjects: Array<{ projectId: string; projectCode: string; reason: string }>;
   excludedReasonsSummary: Record<string, number>;
+  canonicalTotal: number;
+  nonDeletedTotal: number;
+  trashedCount: number;
 }
 
 /**
  * Resolves execution scope strictly from the canonical registry.
  * Never hardcodes project arrays; excludes archived/merged/deleted/non-software unless explicitly requested.
+ * Explicitly separates trashed (isDeleted) records from canonical non-deleted exclusions.
  */
 export function resolveOneCommandScope(params: {
   store: HubStore;
@@ -154,6 +158,11 @@ export function resolveOneCommandScope(params: {
   const { store, scope, targetProjectId, selectedProjectIds, includeNonSoftware } = params;
   const excludedProjects: Array<{ projectId: string; projectCode: string; reason: string }> = [];
   const excludedReasonsSummary: Record<string, number> = {};
+  const trashedCount = store.projects.filter((p) => p.isDeleted).length;
+  const nonDeletedTotal = store.projects.length - trashedCount;
+  const canonicalTotal = store.projects.filter(
+    (p) => !p.isDeleted && Boolean(getCanonicalRegistryEntry(p.code))
+  ).length;
 
   const recordExcluded = (p: Project, reason: string) => {
     excludedProjects.push({ projectId: p.id, projectCode: p.code, reason });
@@ -161,7 +170,15 @@ export function resolveOneCommandScope(params: {
   };
 
   if (scope === 'NEW_PROJECT') {
-    return { scope, targetProjects: [], excludedProjects, excludedReasonsSummary };
+    return {
+      scope,
+      targetProjects: [],
+      excludedProjects,
+      excludedReasonsSummary,
+      canonicalTotal,
+      nonDeletedTotal,
+      trashedCount,
+    };
   }
 
   if (scope === 'SINGLE_PROJECT') {
@@ -175,6 +192,9 @@ export function resolveOneCommandScope(params: {
       targetProjects: match ? [match] : [],
       excludedProjects,
       excludedReasonsSummary,
+      canonicalTotal,
+      nonDeletedTotal,
+      trashedCount,
     };
   }
 
@@ -184,15 +204,16 @@ export function resolveOneCommandScope(params: {
     );
     const chosen: Project[] = [];
     for (const p of store.projects) {
+      const matches = wanted.has(p.id.toLowerCase()) || wanted.has(p.code.toLowerCase());
       if (p.isDeleted) {
-        if (wanted.has(p.id.toLowerCase()) || wanted.has(p.code.toLowerCase())) {
+        if (matches) {
           recordExcluded(p, 'deleted');
         }
         continue;
       }
-      if (wanted.has(p.id.toLowerCase()) || wanted.has(p.code.toLowerCase())) {
+      if (matches) {
         const reg = getCanonicalRegistryEntry(p.code);
-        const cls = reg?.registryClass || 'active';
+        const cls = reg?.registryClass || p.resources?.registryClass || 'active';
         if (!includeNonSoftware && cls === 'non_software') {
           recordExcluded(p, 'non_software');
           continue;
@@ -200,7 +221,15 @@ export function resolveOneCommandScope(params: {
         chosen.push(p);
       }
     }
-    return { scope, targetProjects: chosen, excludedProjects, excludedReasonsSummary };
+    return {
+      scope,
+      targetProjects: chosen,
+      excludedProjects,
+      excludedReasonsSummary,
+      canonicalTotal,
+      nonDeletedTotal,
+      trashedCount,
+    };
   }
 
   // ALL_ACTIVE_PROJECTS: resolved strictly from canonical registry
@@ -216,7 +245,7 @@ export function resolveOneCommandScope(params: {
       continue;
     }
     const reg = getCanonicalRegistryEntry(p.code);
-    const cls: ProjectRegistryClass = reg?.registryClass || 'active';
+    const cls: ProjectRegistryClass = reg?.registryClass || p.resources?.registryClass || 'active';
     if (cls === 'active') {
       activeTargets.push(p);
     } else if (includeNonSoftware && cls === 'non_software') {
@@ -231,6 +260,9 @@ export function resolveOneCommandScope(params: {
     targetProjects: activeTargets,
     excludedProjects,
     excludedReasonsSummary,
+    canonicalTotal,
+    nonDeletedTotal,
+    trashedCount,
   };
 }
 
@@ -1116,8 +1148,20 @@ export function buildConsolidatedPortfolioAuditReport(params: {
   excludedReasonsSummary: Record<string, number>;
   excludedCount: number;
   aiAnalysisNote?: string | null;
+  canonicalTotal?: number;
+  nonDeletedTotal?: number;
+  trashedCount?: number;
 }): ConsolidatedPortfolioAuditReport {
-  const { scope, reports, excludedReasonsSummary, excludedCount, aiAnalysisNote } = params;
+  const {
+    scope,
+    reports,
+    excludedReasonsSummary,
+    excludedCount,
+    aiAnalysisNote,
+    canonicalTotal,
+    nonDeletedTotal,
+    trashedCount,
+  } = params;
   const totals = {
     pass: 0,
     fail: 0,
@@ -1168,6 +1212,13 @@ export function buildConsolidatedPortfolioAuditReport(params: {
     };
   });
 
+  const nonTrashedExcluded = Math.max(0, excludedCount - (excludedReasonsSummary.deleted || 0));
+  const trashed = typeof trashedCount === 'number' ? trashedCount : (excludedReasonsSummary.deleted || 0);
+  const reconciliationNoteVi =
+    typeof canonicalTotal === 'number'
+      ? `Đối chiếu: ${nonDeletedTotal ?? canonicalTotal} hồ sơ hiện hữu (${canonicalTotal} canonical) = ${reports.length} đã kiểm toán + ${nonTrashedExcluded} loại trừ (phi phần mềm/lịch sử/không nguồn/Pro hợp nhất). Thùng rác (isDeleted): ${trashed} hồ sơ.`
+      : `Đã kiểm toán ${reports.length} hồ sơ, loại trừ ${nonTrashedExcluded} hồ sơ (thùng rác riêng: ${trashed}).`;
+
   return {
     id: makeV38Id('consaud'),
     scope,
@@ -1180,7 +1231,49 @@ export function buildConsolidatedPortfolioAuditReport(params: {
     projectSummaries,
     aiAnalysisNote: sanitizeAiAnalysisNote(aiAnalysisNote),
     honestyBannerVi: 'Báo cáo tổng hợp dựa 100% trên bằng chứng máy thu thập từng dự án. Các mục thiếu token/probe live được ghi rõ UNKNOWN — không tạo Blueprint, không tạo GATE_01.',
+    canonicalTotal,
+    nonDeletedTotal,
+    trashedCount: trashed,
+    reconciliationNoteVi,
+    detailedReports: reports,
   };
+}
+
+export function formatConsolidatedAuditCsv(report: ConsolidatedPortfolioAuditReport): string {
+  const esc = (v: unknown) => {
+    const s = String(v ?? '');
+    const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+  const headers = [
+    'projectCode',
+    'projectName',
+    'lifecycleStatus',
+    'operationalReadiness',
+    'pass',
+    'fail',
+    'warning',
+    'unknown',
+    'evidenceFreshness',
+    'reportId',
+  ];
+  const rows = report.projectSummaries.map((p) =>
+    [
+      p.projectCode,
+      p.projectName,
+      p.lifecycleStatus,
+      p.operationalReadiness,
+      p.pass,
+      p.fail,
+      p.warning,
+      p.unknown,
+      p.evidenceFreshness,
+      p.reportId,
+    ]
+      .map(esc)
+      .join(',')
+  );
+  return [headers.map(esc).join(','), ...rows].join('\n');
 }
 
 /**

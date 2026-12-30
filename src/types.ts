@@ -1468,6 +1468,12 @@ export interface HubStore {
     lastSnapshot: NeonStatusSnapshot | null;
     logs: NeonLogEntry[];
   };
+  // V3.8.2 Resource Cleanup & Cost Control (dry-run default, owner-approved, zero DB deletion)
+  cleanupState?: {
+    lastScan: CleanupScanReport | null;
+    proposals: CleanupApprovalProposal[];
+    logs: CleanupAuditLogEntry[];
+  };
 }
 
 export interface PersistedAdapterVerification {
@@ -2870,6 +2876,12 @@ export interface ConsolidatedPortfolioAuditReport {
   }>;
   aiAnalysisNote: string | null;
   honestyBannerVi: string;
+  // V3.8.2 One Command 2.0 Hotfix: explicit reconciliation & clickable detail drilldown
+  canonicalTotal?: number;
+  nonDeletedTotal?: number;
+  trashedCount?: number;
+  reconciliationNoteVi?: string;
+  detailedReports?: TechnicalAuditReport[];
 }
 
 export type SetupEngineIntegrationId =
@@ -3177,6 +3189,142 @@ export interface DatabaseProviderRecommendation {
   autoSwitchAllowed: false;
   primaryHubProvider: 'supabase_postgres';
 }
+
+// ============================================================
+// V3.8.2 — Resource Cleanup Center & Cost Control
+// ============================================================
+
+export type CleanupResourceKind = 'github_repo' | 'vercel_project';
+
+export type CleanupClassification =
+  | 'ACTIVE_PROTECTED'
+  | 'SHARED_PROTECTED'
+  | 'HISTORICAL_ARCHIVE'
+  | 'DUPLICATE_CANDIDATE'
+  | 'TEST_CANDIDATE'
+  | 'ORPHAN_CANDIDATE'
+  | 'UNKNOWN_BLOCKED';
+
+export type CleanupActionType =
+  | 'none_protected'
+  | 'archive_repo'
+  | 'pause_vercel'
+  | 'delete_repo'
+  | 'delete_vercel'
+  | 'review_manual';
+
+export type CleanupRiskLevel = 'none' | 'low' | 'medium' | 'high' | 'critical';
+
+export interface CleanupDependencyEvidence {
+  exactId: string;
+  ownerOrTeam: string | null;
+  linkedRepoId: number | string | null;
+  linkedRepoFullName: string | null;
+  latestCommitSha: string | null;
+  latestCommitAt: string | null;
+  deploymentUrl: string | null;
+  deploymentState: string | null;
+  domains: string[];
+  aliases: string[];
+  webhooksCount: number | null;
+  workflowsCount: number | null;
+  cronJobsCount: number | null;
+  hasApiIntegration: boolean | 'unknown';
+  hasDatabaseDependency: boolean | 'unknown';
+  sharedProjectCodes: string[];
+  proPreservedFlag: boolean;
+  isArchived: boolean;
+  evidenceComplete: boolean;
+  missingEvidenceReasons: string[];
+}
+
+export interface CleanupResourceItem {
+  id: string;
+  kind: CleanupResourceKind;
+  exactId: string;
+  name: string;
+  ownerOrTeam: string | null;
+  url: string | null;
+  classification: CleanupClassification;
+  recommendedAction: CleanupActionType;
+  riskLevel: CleanupRiskLevel;
+  reasonVi: string;
+  backupPlanVi: string;
+  canDelete: boolean;
+  blockedReasonVi: string | null;
+  matchedProjectCodes: string[];
+  dependencyEvidence: CleanupDependencyEvidence;
+  evidenceFingerprint: string;
+  lastCheckedAt: string;
+}
+
+export interface CleanupCostControlSummary {
+  actualMonthlyCostUsd: number | null;
+  estimatedMonthlyCostUsd: number | null;
+  actualSavingsUsd: number | null;
+  estimatedSavingsUsd: number | null;
+  savingsNoteVi: string;
+  autoUpgradeAllowed: false;
+  providerUsage: Array<{
+    provider: 'github' | 'vercel' | 'supabase' | 'neon' | 'firebase';
+    status: 'AVAILABLE' | 'PARTIAL' | 'UNKNOWN' | 'NOT_CONFIGURED';
+    summaryVi: string;
+  }>;
+}
+
+export interface CleanupScanReport {
+  scanId: string;
+  schemaVersion: string;
+  scannedAt: string;
+  source: 'live_api' | 'cached_inventory' | 'mixed';
+  readOnly: true;
+  paginationSummary: {
+    githubPages: number;
+    githubCount: number;
+    vercelPages: number;
+    vercelCount: number;
+    warnings: string[];
+  };
+  countsByClass: Record<CleanupClassification, number>;
+  totalResources: number;
+  items: CleanupResourceItem[];
+  costControl: CleanupCostControlSummary;
+  databaseDeletionBlockedNoteVi: string;
+}
+
+export interface CleanupApprovalProposal {
+  id: string;
+  scanId: string;
+  createdAt: string;
+  createdBy: string;
+  createdRole: RoleId;
+  status: 'pending_owner_approval' | 'approved' | 'executed' | 'rejected' | 'invalidated_changed';
+  dryRunDefault: true;
+  resourceIds: string[];
+  actionByResourceId: Record<string, CleanupActionType>;
+  fingerprintByResourceId: Record<string, string>;
+  reasonVi: string;
+  ownerApprovedBy: string | null;
+  ownerApprovedAt: string | null;
+  rejectedReason: string | null;
+  executedAt: string | null;
+  executionSummary: string | null;
+  postCheckStatus: 'healthy' | 'warning' | 'skipped' | null;
+}
+
+export interface CleanupAuditLogEntry {
+  id: string;
+  at: string;
+  actor: string;
+  role: RoleId;
+  action: 'scan' | 'propose' | 'approve' | 'reject' | 'execute_dry_run' | 'execute_live' | 'blocked';
+  dryRun: boolean;
+  targetIds: string[];
+  resultSummary: string;
+  postCheckStatus: 'healthy' | 'warning' | 'skipped' | null;
+  warnings: string[];
+}
+
 
 
 

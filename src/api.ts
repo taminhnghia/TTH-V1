@@ -1446,3 +1446,100 @@ export function fetchDatabaseProviders(): Promise<{
 }> {
   return apiRequest('/api/v38/database-providers');
 }
+
+// --- V3.8.2 Resource Cleanup Center & Cost Control Helpers ---
+export function fetchCleanupStatus(): Promise<{
+  schemaVersion: string;
+  cleanupState: {
+    lastScan: import('./types.ts').CleanupScanReport | null;
+    proposals: import('./types.ts').CleanupApprovalProposal[];
+    logs: import('./types.ts').CleanupAuditLogEntry[];
+  };
+  databaseDeletionBlocked: boolean;
+  dryRunDefault: boolean;
+}> {
+  return apiRequest('/api/v38/cleanup/status');
+}
+
+export function runCleanupScan(): Promise<{
+  schemaVersion: string;
+  report: import('./types.ts').CleanupScanReport;
+  log: import('./types.ts').CleanupAuditLogEntry;
+}> {
+  return apiRequest('/api/v38/cleanup/scan', { method: 'POST' });
+}
+
+export function createCleanupProposalApi(payload: {
+  resourceIds: string[];
+  reasonVi: string;
+  actionOverrides?: Record<string, import('./types.ts').CleanupActionType>;
+}): Promise<{
+  schemaVersion: string;
+  proposal: import('./types.ts').CleanupApprovalProposal;
+  log: import('./types.ts').CleanupAuditLogEntry;
+}> {
+  return apiRequest('/api/v38/cleanup/proposals', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function approveCleanupProposalApi(proposalId: string): Promise<{
+  schemaVersion: string;
+  proposal: import('./types.ts').CleanupApprovalProposal;
+  log: import('./types.ts').CleanupAuditLogEntry;
+}> {
+  return apiRequest(`/api/v38/cleanup/proposals/${encodeURIComponent(proposalId)}/approve`, {
+    method: 'POST',
+  });
+}
+
+export function rejectCleanupProposalApi(proposalId: string, reason: string): Promise<{
+  schemaVersion: string;
+  proposal: import('./types.ts').CleanupApprovalProposal;
+  log: import('./types.ts').CleanupAuditLogEntry;
+}> {
+  return apiRequest(`/api/v38/cleanup/proposals/${encodeURIComponent(proposalId)}/reject`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export function executeCleanupProposalApi(
+  proposalId: string,
+  payload: { dryRun?: boolean; confirmExactIds?: string[] }
+): Promise<{
+  schemaVersion: string;
+  dryRun: boolean;
+  executed: boolean;
+  proposal: import('./types.ts').CleanupApprovalProposal;
+  simulatedActions?: Array<{ id: string; action: string; fingerprint: string }>;
+  results?: Array<{ id: string; action: string; ok: boolean; detail: string }>;
+  postCheckStatus?: string | null;
+  log: import('./types.ts').CleanupAuditLogEntry;
+}> {
+  return apiRequest(`/api/v38/cleanup/proposals/${encodeURIComponent(proposalId)}/execute`, {
+    method: 'POST',
+    body: JSON.stringify({ dryRun: payload.dryRun !== false, confirmExactIds: payload.confirmExactIds }),
+  });
+}
+
+// --- V3.8.2 One Command 2.0 Hotfix Helper ---
+export function reverifyOneCommandEvidence(payload: {
+  scope: 'SINGLE_PROJECT' | 'SELECTED_PROJECTS' | 'ALL_ACTIVE_PROJECTS';
+  projectId?: string | null;
+  selectedProjectIds?: string[];
+}): Promise<{
+  ok: boolean;
+  readOnly: true;
+  requiresGate01: false;
+  schemaVersion: string;
+  reports: import('./types.ts').TechnicalAuditReport[];
+  consolidatedReport: import('./types.ts').ConsolidatedPortfolioAuditReport;
+}> {
+  return apiRequest('/api/v38/one-command/reverify', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
