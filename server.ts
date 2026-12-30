@@ -134,6 +134,28 @@ import {
   upsertRepairIncident,
 } from './autoRepairEngine.ts';
 import {
+  MODE_TO_OUTPUT_KIND,
+  V38_VERSION,
+  buildConnectionCenterReport,
+  buildConsolidatedPortfolioAuditReport,
+  buildFixPlanReport,
+  buildGoLiveAssessmentReport,
+  buildModeJsonSchema,
+  buildOperateMonitorReport,
+  buildOwnerCheckpointCenterReport,
+  buildProjectSetupPlan12,
+  buildTechnicalAuditReport,
+  buildUpgradeGapReport,
+  createBatchAuditJob,
+  guardSafeInput,
+  isReadOnlyOneCommandMode,
+  normalizeOneCommandScope,
+  planSafeEnvImport,
+  requiresGate01ForMode,
+  resolveOneCommandScope,
+} from './modeOutputEngine.ts';
+import type { ModeSpecificOutput, TechnicalAuditReport } from './src/types.ts';
+import {
   ECOSYSTEM_PRIORITY_CONTRACTS,
   ONE_CLICK_PIPELINE_STAGES,
   SOCIVI_CONTRACT,
@@ -235,7 +257,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.7.0';
+const SCHEMA_VERSION = '3.8.0';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1071,6 +1093,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     reqPath === '/factory/one-command' ||
     reqPath === '/factory/one-command/preview-intent' ||
     reqPath === '/connect/v1/events' ||
+    reqPath.startsWith('/v38/') ||
     reqPath.startsWith('/session/');
 
   /**
@@ -2056,7 +2079,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.7.0',
+          'User-Agent': 'TIM-TECH-HUB/3.8.0',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2469,7 +2492,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.7.0',
+              'User-Agent': 'TIM-TECH-HUB/3.8.0',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -9471,7 +9494,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
     });
   };
 
-  // TH61-66 / V3.3.0: One Command 2.0 (6 business modes, Live Context Engine, durable run steps, zero lock during AI call)
+  // TH61-66 / V3.8.0: One Command 2.0 — Separated Scope, Read-Only Audit without GATE_01, 6 Mode-Specific Output Schemas
   app.post('/api/factory/one-command', async (req: Request, res: Response) => {
     const startedAtMs = Date.now();
     await syncStoreForRead();
@@ -9487,12 +9510,19 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       res.status(400).json({ error: 'Vui lòng mô tả ý tưởng hoặc yêu cầu dự án tối thiểu 10 ký tự.' });
       return;
     }
-    if (containsPlaintextSecret(requestText)) {
-      res.status(400).json({ error: 'Bị chặn: Không được nhập API key, mật khẩu hoặc token bí mật vào yêu cầu AI.' });
+    const safeCheck = guardSafeInput(requestText);
+    if (!safeCheck.ok) {
+      res.status(400).json({ error: safeCheck.error });
       return;
     }
 
     const explicitMode = typeof req.body?.mode === 'string' && req.body.mode.trim() ? req.body.mode.trim() : null;
+    const explicitScope = typeof req.body?.scope === 'string' && req.body.scope.trim() ? req.body.scope.trim() : null;
+    const forceRefresh = Boolean(req.body?.forceRefresh);
+    const includeNonSoftware = Boolean(req.body?.includeNonSoftware);
+    const selectedProjectIds = Array.isArray(req.body?.selectedProjectIds)
+      ? req.body.selectedProjectIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+      : [];
     const requestedProjectId = typeof req.body?.targetProjectId === 'string' && req.body.targetProjectId.trim()
       ? req.body.targetProjectId.trim()
       : null;
@@ -9503,7 +9533,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       return;
     }
 
-    // STEP 1: Intent detection & anti-duplicate project linking
+    // STEP 1: Separate intent (mode) from execution scope (SINGLE_PROJECT / SELECTED_PROJECTS / ALL_ACTIVE_PROJECTS / NEW_PROJECT)
     const step1Start = new Date().toISOString();
     const step1Ms = Date.now();
     const intent = classifyOneCommandIntent({
@@ -9513,23 +9543,55 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       projects: store.projects,
     });
     const modeDef = ONE_COMMAND_MODES[intent.mode];
-    const targetProject = intent.matchedProjectId
-      ? store.projects.find((p) => p.id === intent.matchedProjectId && !p.isDeleted) || null
-      : null;
+    const resolvedScopeKind = normalizeOneCommandScope({
+      explicitScope,
+      mode: intent.mode,
+      targetProjectId: requestedProjectId || intent.matchedProjectId,
+      selectedProjectIds,
+      requestText,
+    });
+    const scopeResult = resolveOneCommandScope({
+      store,
+      scope: resolvedScopeKind,
+      targetProjectId: requestedProjectId || intent.matchedProjectId,
+      selectedProjectIds,
+      includeNonSoftware,
+    });
 
-    if (modeDef.requiresExistingProject && !targetProject) {
+    const outputKind = MODE_TO_OUTPUT_KIND[intent.mode];
+    const needsGate01 = requiresGate01ForMode(intent.mode);
+    const targetProject = scopeResult.targetProjects[0] || null;
+
+    // Only SINGLE_PROJECT non-new modes require an existing project ID; ALL_ACTIVE_PROJECTS / SELECTED_PROJECTS work without single targetProjectId!
+    if (
+      intent.mode !== 'new_project' &&
+      scopeResult.scope === 'SINGLE_PROJECT' &&
+      !targetProject
+    ) {
       res.status(400).json({
-        error: `Chế độ "${modeDef.labelVi}" yêu cầu chọn dự án hiện hữu trong danh mục 44 dự án để tránh tạo trùng Project 360.`,
+        error: `Chế độ "${modeDef.labelVi}" phạm vi SINGLE_PROJECT yêu cầu chọn một dự án hiện hữu (hoặc đổi sang ALL_ACTIVE_PROJECTS / SELECTED_PROJECTS để rà soát toàn hệ sinh thái).`,
         code: 'EXISTING_PROJECT_REQUIRED',
         detectedMode: intent.mode,
+        scope: scopeResult.scope,
+      });
+      return;
+    }
+    if (
+      (scopeResult.scope === 'SELECTED_PROJECTS' || scopeResult.scope === 'ALL_ACTIVE_PROJECTS') &&
+      scopeResult.targetProjects.length === 0
+    ) {
+      res.status(400).json({
+        error: 'Không có dự án phù hợp trong phạm vi đã chọn (các hồ sơ phi phần mềm / đã lưu trữ / đã xóa được loại trừ mặc định).',
+        code: 'EMPTY_EXECUTION_SCOPE',
+        scope: scopeResult.scope,
       });
       return;
     }
 
-    // Anti-duplicate run guard (idempotencyKey or identical in-flight run)
+    // Anti-duplicate run guard
     const idempotencyKey = parseIdempotencyKey(req) || computeOneCommandFingerprint({
       mode: intent.mode,
-      targetProjectId: targetProject?.id || null,
+      targetProjectId: scopeResult.scope === 'SINGLE_PROJECT' ? (targetProject?.id || null) : scopeResult.scope,
       requestText,
     });
     const existingActiveRun = (store.oneCommandRuns || []).find(
@@ -9547,27 +9609,422 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       return;
     }
 
-    // STEP 2: Live Context Engine (normalized, secret-free, cached, VERIFIED/INFERRED/UNKNOWN)
+    // STEP 2: Live Context Engine with freshness, cache age & optional forceRefresh
     const step2Start = new Date().toISOString();
     const step2Ms = Date.now();
+    const rtRaw = buildRuntimeMetadata(storageAdapter);
+    const runtimeSnap = {
+      appMode: rtRaw.appMode,
+      persistenceMode: rtRaw.persistenceMode,
+      dbReady: rtRaw.dbReady,
+      dbHealthy: rtRaw.dbHealthy,
+      supabaseProjectHost: rtRaw.supabaseProjectHost,
+      geminiModelLabel: rtRaw.geminiModelLabel,
+      geminiConfigured: rtRaw.geminiConfigured,
+      githubTokenPresent: Boolean(process.env.GITHUB_TOKEN?.trim()),
+      vercelTokenPresent: Boolean(process.env.VERCEL_TOKEN?.trim()),
+    };
     const projectContext = buildNormalizedProjectContext({
       store,
       storeVersion: getCurrentVersion(),
-      projectId: targetProject?.id || null,
-      runtime: buildRuntimeMetadata(storageAdapter),
+      projectId: scopeResult.scope === 'SINGLE_PROJECT' ? (targetProject?.id || null) : null,
+      runtime: runtimeSnap,
+      skipCache: forceRefresh,
     });
 
     const nowIso = new Date().toISOString();
     const runId = makeId('ocr');
+
+    // =========================================================================
+    // BRANCH A: NON-BLUEPRINT MODES (Section L — dedicated output schemas!)
+    // audit_project & operate_project NEVER create Blueprints or GATE_01.
+    // =========================================================================
+    if (intent.mode !== 'new_project') {
+      const modeSchema = buildModeJsonSchema(intent.mode);
+      let aiParsed: Record<string, unknown> | null = null;
+      let modelUsed: string | null = null;
+      let totalTokens = 0;
+      let aiDurationMs = 0;
+      let cacheHitDiscovery = false;
+      const aiStartMs = Date.now();
+
+      // Only enrich via Gemini when configured and scope is SINGLE_PROJECT (never cram 20 projects into one Gemini prompt!)
+      if (runtimeSnap.geminiConfigured && scopeResult.scope === 'SINGLE_PROJECT' && targetProject) {
+        try {
+          const systemPrompt = [
+            `Bạn là chuyên gia kỹ thuật TIM TECH HUB V${SCHEMA_VERSION}. Chế độ: ${modeDef.labelEn} (${outputKind}).`,
+            'CHỈ trả về JSON đúng schema bằng tiếng Việt ngắn gọn.',
+            'TUYỆT ĐỐI KHÔNG tự tạo dữ liệu thị trường/đối thủ/chi phí/doanh thu và KHÔNG tự gắn nhãn [VERIFIED]. Đánh dấu thiếu dữ liệu là UNKNOWN.',
+          ].join(' ');
+          const userPrompt = [
+            `=== MACHINE CONTEXT (${projectContext.summaryLine}) ===`,
+            projectContext.compactPromptText,
+            `=== YÊU CẦU (${modeDef.labelEn} · ${targetProject.code}) ===`,
+            requestText,
+          ].join('\n');
+          const result = await runGeminiGenerateContent({
+            system: systemPrompt,
+            prompt: userPrompt,
+            responseJsonSchema: modeSchema,
+            timeoutMs: 25_000,
+            maxOutputTokens: 1024,
+            temperature: 0.15,
+            baseUrl: geminiBaseUrl,
+            requireText: true,
+          });
+          aiDurationMs = Date.now() - aiStartMs;
+          aiParsed = JSON.parse(result.text) as Record<string, unknown>;
+          modelUsed = result.model;
+          totalTokens = result.inputTokens + result.outputTokens;
+          cacheHitDiscovery = result.cacheHitDiscovery;
+        } catch (aiErr) {
+          // Non-fatal for read-only machine-evidence modes! Always preserve machine findings honestly.
+          console.warn(`[one-command/${intent.mode}] Optional AI enrichment skipped:`, redactErrorMessage(aiErr));
+        }
+      }
+
+      const doneIso = new Date().toISOString();
+      const totalElapsedMs = Date.now() - startedAtMs;
+
+      // Multi-project ecosystem audit (SELECTED_PROJECTS / ALL_ACTIVE_PROJECTS)
+      if (intent.mode === 'audit_project' && scopeResult.scope !== 'SINGLE_PROJECT') {
+        const individualReports = scopeResult.targetProjects.map((proj) =>
+          buildTechnicalAuditReport({
+            store,
+            project: proj,
+            scope: scopeResult.scope,
+            runtime: runtimeSnap,
+            actor,
+            aiAnalysis: null,
+          })
+        );
+        const consolidated = buildConsolidatedPortfolioAuditReport({
+          scope: scopeResult.scope === 'SELECTED_PROJECTS' ? 'SELECTED_PROJECTS' : 'ALL_ACTIVE_PROJECTS',
+          reports: individualReports,
+          excludedReasonsSummary: scopeResult.excludedReasonsSummary,
+          excludedCount: scopeResult.excludedProjects.length,
+        });
+
+        const steps: OneCommandStep[] = [
+          {
+            id: 'intent_detection',
+            label: 'Tách chế độ & phạm vi thực thi',
+            status: 'completed',
+            startedAt: step1Start,
+            completedAt: nowIso,
+            durationMs: Math.max(1, Date.now() - step1Ms),
+            detail: `${modeDef.labelEn} · scope=${scopeResult.scope} (${individualReports.length} dự án, loại trừ ${scopeResult.excludedProjects.length})`,
+          },
+          {
+            id: 'context_collection',
+            label: 'Thu thập bằng chứng máy (Machine Evidence)',
+            status: 'completed',
+            startedAt: step2Start,
+            completedAt: doneIso,
+            durationMs: Math.max(1, Date.now() - step2Ms),
+            detail: `${projectContext.summaryLine}${projectContext.cacheHit ? ' · cache' : ''}`,
+          },
+          {
+            id: 'ai_analysis',
+            label: 'Phân tích AI từng dự án (không nhồi 1 request)',
+            status: 'skipped',
+            detail: 'Chạy chế độ bằng chứng máy an toàn (bỏ qua gộp 20 dự án vào 1 prompt Gemini).',
+          },
+          {
+            id: 'report_persist',
+            label: 'Lưu báo cáo kiểm toán & lịch sử dự án (không tạo GATE_01)',
+            status: 'completed',
+            startedAt: doneIso,
+            completedAt: doneIso,
+            durationMs: 1,
+            detail: `Đã lưu ${individualReports.length} báo cáo dự án + 1 báo cáo tổng hợp portfolio.`,
+          },
+        ];
+
+        const completedRun: OneCommandRun = {
+          id: runId,
+          idempotencyKey,
+          requestText: requestText.slice(0, 1200),
+          mode: intent.mode,
+          scope: scopeResult.scope,
+          selectedProjectIds: scopeResult.targetProjects.map((p) => p.id),
+          outputKind: 'TECHNICAL_AUDIT',
+          requiresGate01: false,
+          intentSource: intent.intentSource,
+          targetProjectId: null,
+          targetProjectCode: null,
+          status: 'completed',
+          steps,
+          modelUsed: null,
+          usageTokens: null,
+          elapsedMs: totalElapsedMs,
+          cacheHitContext: projectContext.cacheHit,
+          blueprintId: null,
+          gateId: null,
+          contextCounts: projectContext.counts,
+          errorCode: null,
+          errorMessage: null,
+          remediation: null,
+          assignedAgents: modeDef.primaryAgents,
+          modeOutput: individualReports[0] || null,
+          consolidatedReport: consolidated,
+          createdBy: actor,
+          createdAt: nowIso,
+          updatedAt: doneIso,
+        };
+
+        const persisted = await commitStorePatch(() => {
+          const map = store.projectAuditReports ? { ...store.projectAuditReports } : {};
+          for (const rep of individualReports) {
+            if (!rep.projectId) continue;
+            const prev = Array.isArray(map[rep.projectId]) ? map[rep.projectId] : [];
+            map[rep.projectId] = [rep, ...prev].slice(0, 20);
+          }
+          store.projectAuditReports = map;
+          store.modeReports = [...individualReports, ...(store.modeReports || [])].slice(0, 120);
+          store.oneCommandRuns = [completedRun, ...(store.oneCommandRuns || [])].slice(0, 80);
+          appendAudit(store, {
+            actor,
+            role,
+            action: 'factory.ecosystem_audit_completed',
+            resourceType: 'factory',
+            resourceId: consolidated.id,
+            resourceName: `Audit ${scopeResult.scope} (${individualReports.length} dự án)`,
+            detail: `Kiểm toán chỉ đọc hoàn tất cho ${individualReports.length} dự án (loại trừ ${scopeResult.excludedProjects.length}). Không tạo Blueprint, không tạo GATE_01.`,
+            severity: 'info',
+          });
+        });
+
+        if (!persisted) {
+          res.status(503).json({ error: 'Không thể lưu báo cáo kiểm toán vào database.', code: 'PERSISTENCE_UNAVAILABLE' });
+          return;
+        }
+        res.status(200).json({
+          run: completedRun,
+          outputKind: 'TECHNICAL_AUDIT',
+          requiresGate01: false,
+          blueprint: null,
+          gate: null,
+          modeOutput: individualReports[0] || null,
+          individualReports,
+          consolidatedReport: consolidated,
+          projectContext,
+          mode: intent.mode,
+          scope: scopeResult.scope,
+          modelUsed: null,
+          elapsedMs: totalElapsedMs,
+        });
+        return;
+      }
+
+      // Single-project mode-specific output
+      const singleProject = targetProject!;
+      const aiNoteStr = typeof aiParsed?.aiAnalysisNote === 'string' ? aiParsed.aiAnalysisNote : null;
+      let modeOutput: ModeSpecificOutput;
+      if (intent.mode === 'audit_project') {
+        modeOutput = buildTechnicalAuditReport({
+          store,
+          project: singleProject,
+          scope: scopeResult.scope,
+          context: projectContext,
+          runtime: runtimeSnap,
+          actor,
+          aiAnalysis: aiParsed
+            ? {
+                note: aiNoteStr,
+                model: modelUsed,
+                additionalRisks: Array.isArray(aiParsed.additionalRisks) ? aiParsed.additionalRisks.map(String) : undefined,
+                prioritizedActions: Array.isArray(aiParsed.prioritizedActions) ? aiParsed.prioritizedActions.map(String) : undefined,
+              }
+            : null,
+        });
+      } else if (intent.mode === 'upgrade_project') {
+        modeOutput = buildUpgradeGapReport({
+          store,
+          project: singleProject,
+          scope: scopeResult.scope,
+          requestText,
+          aiAnalysis: aiParsed
+            ? {
+                note: aiNoteStr,
+                model: modelUsed,
+                upgradeSteps: Array.isArray(aiParsed.upgradeSteps) ? aiParsed.upgradeSteps.map(String) : undefined,
+                regressionRisks: Array.isArray(aiParsed.regressionRisks) ? aiParsed.regressionRisks.map(String) : undefined,
+              }
+            : null,
+        });
+      } else if (intent.mode === 'fix_project') {
+        modeOutput = buildFixPlanReport({
+          store,
+          project: singleProject,
+          scope: scopeResult.scope,
+          aiAnalysis: aiParsed
+            ? {
+                note: aiNoteStr,
+                model: modelUsed,
+                rootCauseHypotheses: Array.isArray(aiParsed.rootCauseHypotheses) ? aiParsed.rootCauseHypotheses.map(String) : undefined,
+                isolatedRepairSteps: Array.isArray(aiParsed.isolatedRepairSteps) ? aiParsed.isolatedRepairSteps.map(String) : undefined,
+                verificationChecklist: Array.isArray(aiParsed.verificationChecklist) ? aiParsed.verificationChecklist.map(String) : undefined,
+              }
+            : null,
+        });
+      } else if (intent.mode === 'golive_project') {
+        modeOutput = buildGoLiveAssessmentReport({
+          store,
+          project: singleProject,
+          scope: scopeResult.scope,
+          runtime: runtimeSnap,
+          aiAnalysis: aiParsed
+            ? {
+                note: aiNoteStr,
+                model: modelUsed,
+                preReleaseChecklist: Array.isArray(aiParsed.preReleaseChecklist) ? aiParsed.preReleaseChecklist.map(String) : undefined,
+                ownerSignOffRequired: Array.isArray(aiParsed.ownerSignOffRequired) ? aiParsed.ownerSignOffRequired.map(String) : undefined,
+              }
+            : null,
+        });
+      } else {
+        modeOutput = buildOperateMonitorReport({
+          store,
+          project: singleProject,
+          scope: scopeResult.scope,
+          aiAnalysis: aiParsed
+            ? {
+                note: aiNoteStr,
+                model: modelUsed,
+                optimizationActions: Array.isArray(aiParsed.optimizationActions) ? aiParsed.optimizationActions.map(String) : undefined,
+              }
+            : null,
+        });
+      }
+
+      const steps: OneCommandStep[] = [
+        {
+          id: 'intent_detection',
+          label: 'Nhận diện chế độ & phạm vi thực thi',
+          status: 'completed',
+          startedAt: step1Start,
+          completedAt: nowIso,
+          durationMs: Math.max(1, Date.now() - step1Ms),
+          detail: `${modeDef.labelEn} → ${singleProject.code} (${outputKind})`,
+        },
+        {
+          id: 'context_collection',
+          label: 'Thu thập Live Context & bằng chứng máy',
+          status: 'completed',
+          startedAt: step2Start,
+          completedAt: doneIso,
+          durationMs: Math.max(1, Date.now() - step2Ms),
+          detail: `${projectContext.summaryLine}${projectContext.cacheHit ? ' · cache' : ''}${forceRefresh ? ' · forced' : ''}`,
+        },
+        {
+          id: 'ai_analysis',
+          label: 'Phân tích bổ sung bằng AI (tùy chọn, không bịa VERIFIED)',
+          status: modelUsed ? 'completed' : 'skipped',
+          startedAt: nowIso,
+          completedAt: doneIso,
+          durationMs: modelUsed ? aiDurationMs : 0,
+          detail: modelUsed ? `${modelUsed} · ${aiDurationMs}ms` : 'Báo cáo bằng chứng máy (không cần AI để chạy chỉ đọc).',
+        },
+        {
+          id: 'report_persist',
+          label: 'Lưu báo cáo chuyên biệt & audit history (không tạo GATE_01)',
+          status: 'completed',
+          startedAt: doneIso,
+          completedAt: doneIso,
+          durationMs: 1,
+          detail: `Đã lưu ${outputKind} trực tiếp cho ${singleProject.code} — không tạo Blueprint trùng.`,
+        },
+      ];
+
+      const completedRun: OneCommandRun = {
+        id: runId,
+        idempotencyKey,
+        requestText: requestText.slice(0, 1200),
+        mode: intent.mode,
+        scope: scopeResult.scope,
+        selectedProjectIds: [singleProject.id],
+        outputKind,
+        requiresGate01: false,
+        intentSource: intent.intentSource,
+        targetProjectId: singleProject.id,
+        targetProjectCode: singleProject.code,
+        status: 'completed',
+        steps,
+        modelUsed,
+        usageTokens: totalTokens || null,
+        elapsedMs: totalElapsedMs,
+        cacheHitContext: projectContext.cacheHit,
+        cacheHitModelDiscovery: cacheHitDiscovery,
+        blueprintId: null,
+        gateId: null,
+        contextCounts: projectContext.counts,
+        errorCode: null,
+        errorMessage: null,
+        remediation: null,
+        assignedAgents: modeDef.primaryAgents,
+        modeOutput,
+        createdBy: actor,
+        createdAt: nowIso,
+        updatedAt: doneIso,
+      };
+
+      const persisted = await commitStorePatch(() => {
+        if (modeOutput.outputKind === 'TECHNICAL_AUDIT') {
+          const map = store.projectAuditReports ? { ...store.projectAuditReports } : {};
+          const prev = Array.isArray(map[singleProject.id]) ? map[singleProject.id] : [];
+          map[singleProject.id] = [modeOutput, ...prev].slice(0, 20);
+          store.projectAuditReports = map;
+        }
+        store.modeReports = [modeOutput, ...(store.modeReports || [])].slice(0, 120);
+        store.oneCommandRuns = [completedRun, ...(store.oneCommandRuns || [])].slice(0, 80);
+        appendAudit(store, {
+          actor,
+          role,
+          action: isReadOnlyOneCommandMode(intent.mode) ? 'factory.one_command_readonly_completed' : 'factory.one_command_plan_created',
+          resourceType: 'project',
+          resourceId: singleProject.id,
+          resourceName: `${singleProject.code} — ${outputKind}`,
+          detail: `[${modeDef.labelEn}] Lưu ${outputKind} (${modeOutput.id}) không tạo Blueprint/GATE_01. ${projectContext.summaryLine}`,
+          severity: 'info',
+        });
+      });
+
+      if (!persisted) {
+        res.status(503).json({ error: 'Không thể lưu báo cáo vào database.', code: 'PERSISTENCE_UNAVAILABLE' });
+        return;
+      }
+
+      if (forceRefresh) clearProjectContextCache();
+      res.status(200).json({
+        run: completedRun,
+        outputKind,
+        requiresGate01: false,
+        blueprint: null,
+        gate: null,
+        modeOutput,
+        projectContext,
+        mode: intent.mode,
+        scope: scopeResult.scope,
+        modelUsed,
+        usageTokens: totalTokens || null,
+        elapsedMs: totalElapsedMs,
+      });
+      return;
+    }
+
+    // =========================================================================
+    // BRANCH B: NEW_PROJECT (creates Business Blueprint + GATE_01 as before)
+    // =========================================================================
     const steps: OneCommandStep[] = [
       {
         id: 'intent_detection',
-        label: 'Nhận diện chế độ & liên kết Project ID',
+        label: 'Nhận diện chế độ & phạm vi khởi tạo dự án mới',
         status: 'completed',
         startedAt: step1Start,
         completedAt: nowIso,
         durationMs: Math.max(1, Date.now() - step1Ms),
-        detail: `${modeDef.labelEn}${targetProject ? ` → ${targetProject.code}` : ' (Ecosystem)'} (${intent.reasonVi})`,
+        detail: `${modeDef.labelEn} · scope=NEW_PROJECT (${intent.reasonVi})`,
       },
       {
         id: 'context_collection',
@@ -9580,7 +10037,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       },
       {
         id: 'ai_analysis',
-        label: 'Phân tích AI & sinh Blueprint cấu trúc',
+        label: 'Phân tích AI & sinh Business Blueprint',
         status: 'running',
         startedAt: nowIso,
         completedAt: null,
@@ -9604,9 +10061,12 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       idempotencyKey,
       requestText: requestText.slice(0, 1200),
       mode: intent.mode,
+      scope: 'NEW_PROJECT',
+      outputKind: 'BUSINESS_BLUEPRINT',
+      requiresGate01: needsGate01,
       intentSource: intent.intentSource,
-      targetProjectId: targetProject?.id || null,
-      targetProjectCode: targetProject?.code || null,
+      targetProjectId: null,
+      targetProjectCode: null,
       status: 'running',
       steps,
       modelUsed: null,
@@ -9625,52 +10085,19 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       updatedAt: nowIso,
     };
 
-    // Persist initial running state briefly so page reloads can track real progress!
     await commitStorePatch(() => {
       const list = Array.isArray(store.oneCommandRuns) ? store.oneCommandRuns : [];
       store.oneCommandRuns = [structuredClone(runRecord), ...list].slice(0, 80);
     });
 
-    const schema = {
-      type: 'object',
-      properties: {
-        title: { type: 'string' },
-        code: { type: 'string' },
-        summary: { type: 'string' },
-        market: { type: 'string' },
-        customers: { type: 'string' },
-        competitors: { type: 'string' },
-        businessModel: { type: 'string' },
-        positioning: { type: 'string' },
-        features: { type: 'array', items: { type: 'string' } },
-        businessArch: { type: 'string' },
-        techArch: { type: 'string' },
-        uiUxPlan: { type: 'string' },
-        roadmap: { type: 'array', items: { type: 'string' } },
-        estimatedCostUsd: { type: 'number' },
-        risks: { type: 'array', items: { type: 'string' } },
-        acceptanceCriteria: { type: 'array', items: { type: 'string' } },
-        recommendedServices: { type: 'array', items: { type: 'string' } },
-        recommendedStack: { type: 'array', items: { type: 'string' } },
-      },
-      required: [
-        'title', 'code', 'summary', 'market', 'customers', 'competitors',
-        'businessModel', 'positioning', 'features', 'businessArch', 'techArch',
-        'uiUxPlan', 'roadmap', 'estimatedCostUsd', 'risks', 'acceptanceCriteria',
-        'recommendedServices', 'recommendedStack',
-      ],
-    };
-
-    // STEP 3: Call Gemini OUTSIDE mutationMutex (fast, compact, cached discovery, bounded output tokens)
+    const schema = buildModeJsonSchema('new_project');
     const aiStartMs = Date.now();
     try {
       const systemPrompt = [
-        `Bạn là AI Project Director của TIM TECH HUB V3.3.0. Chế độ hiện tại: ${modeDef.labelEn} (${modeDef.labelVi}).`,
+        `Bạn là AI Project Director của TIM TECH HUB V${SCHEMA_VERSION}. Chế độ hiện tại: ${modeDef.labelEn} (${modeDef.labelVi}).`,
         'Trả về JSON đúng schema bằng tiếng Việt ngắn gọn, súc tích (mỗi chuỗi 1–2 câu, mảng tối đa 5 mục để phản hồi nhanh).',
         'BẮT BUỘC phân biệt bằng nhãn [VERIFIED], [INFERRED] hoặc [UNKNOWN] theo Context thật được cung cấp; tuyệt đối không bịa kết nối hay URL/key giả.',
-        targetProject
-          ? `Dự án mục tiêu HIỆN HỮU: ${targetProject.code} – ${targetProject.name}. Giữ nguyên code "${targetProject.code}", không tạo dự án trùng lặp.`
-          : 'Không trùng lặp với 44 dự án hiện hữu nếu có thể.',
+        'Không trùng lặp với 44 dự án hiện hữu nếu có thể.',
         'recommendedServices chỉ dùng ID: github, vercel, supabase, base44, firebase, payos, cloudflare, resend, brevo, gcp, gemini, cloudinary, sentry, upstash, n8n, postiz.',
       ].join(' ');
 
@@ -9697,11 +10124,9 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       const parsed = JSON.parse(result.text) as Partial<FactoryBlueprint>;
       const doneIso = new Date().toISOString();
       const totalTokens = result.inputTokens + result.outputTokens;
-      const bpCode = targetProject
-        ? targetProject.code
-        : String(parsed.code || 'TIM-AI').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'TIM-AI';
-      const bpTitle = String(parsed.title || (targetProject ? `${targetProject.name} — ${modeDef.labelVi}` : 'Dự án AI Factory mới')).slice(0, 120);
-      const potentialDup = !targetProject ? findPotentialDuplicateProject(store.projects, bpTitle, bpCode) : null;
+      const bpCode = String(parsed.code || 'TIM-AI').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'TIM-AI';
+      const bpTitle = String(parsed.title || 'Dự án AI Factory mới').slice(0, 120);
+      const potentialDup = findPotentialDuplicateProject(store.projects, bpTitle, bpCode);
 
       const validServices = new Set(store.services.map((s) => s.id));
       const blueprint: FactoryBlueprint = {
@@ -9728,12 +10153,12 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           : ['github', 'vercel'],
         recommendedStack: Array.isArray(parsed.recommendedStack) ? parsed.recommendedStack.map(String) : ['TypeScript'],
         status: 'awaiting_gate01',
-        linkedProjectId: targetProject?.id || null,
+        linkedProjectId: null,
         modelUsed: result.model,
         createdBy: actor,
         createdAt: doneIso,
         mode: intent.mode,
-        targetProjectId: targetProject?.id || null,
+        targetProjectId: null,
         intentSource: intent.intentSource,
         runId,
         usageTokens: totalTokens || null,
@@ -9746,25 +10171,17 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       const gate: ApprovalGateItem = {
         id: makeId('gate'),
         gateCode: 'GATE_01',
-        projectId: targetProject?.id || null,
+        projectId: null,
         blueprintId: blueprint.id,
-        title: targetProject
-          ? `GATE 01 – ${modeDef.labelVi}: ${targetProject.code}`
-          : `Duyệt chiến lược & kiến trúc: ${blueprint.title}`,
+        title: `Duyệt chiến lược & kiến trúc: ${blueprint.title}`,
         scopeSummary: blueprint.summary.slice(0, 220),
         ownerOnly: false,
         status: 'pending',
-        checklist: targetProject
-          ? [
-              `Xác nhận cập nhật trực tiếp trên dự án hiện hữu ${targetProject.code} (không tạo trùng)`,
-              `Đối chiếu bằng chứng Live Context (${projectContext.summaryLine})`,
-              `Rà soát chi phí dự kiến ~$${blueprint.estimatedCostUsd}/tháng`,
-            ]
-          : [
-              'Xác nhận thị trường, khách hàng & định vị',
-              potentialDup ? `Kiểm tra trùng lặp với dự án ${potentialDup.code} (${potentialDup.name})` : 'Chốt phạm vi tính năng & kiến trúc',
-              `Rà soát chi phí dự kiến ~$${blueprint.estimatedCostUsd}/tháng`,
-            ],
+        checklist: [
+          'Xác nhận thị trường, khách hàng & định vị',
+          potentialDup ? `Kiểm tra trùng lặp với dự án ${potentialDup.code} (${potentialDup.name})` : 'Chốt phạm vi tính năng & kiến trúc',
+          `Rà soát chi phí dự kiến ~$${blueprint.estimatedCostUsd}/tháng`,
+        ],
         requestedBy: 'AI Project Director',
         requestedAt: doneIso,
       };
@@ -9787,11 +10204,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           startedAt: doneIso,
           completedAt: doneIso,
           durationMs: 1,
-          detail: targetProject
-            ? `Gắn trực tiếp Project ID ${targetProject.code} (không tạo mới)`
-            : potentialDup
-            ? `Cảnh báo khả năng trùng với ${potentialDup.code}`
-            : `Blueprint ${blueprint.code} sẵn sàng`,
+          detail: potentialDup ? `Cảnh báo khả năng trùng với ${potentialDup.code}` : `Blueprint ${blueprint.code} sẵn sàng`,
         },
         {
           id: 'gate01_queue',
@@ -9814,6 +10227,16 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         cacheHitModelDiscovery: result.cacheHitDiscovery,
         blueprintId: blueprint.id,
         gateId: gate.id,
+        modeOutput: {
+          id: blueprint.id,
+          outputKind: 'BUSINESS_BLUEPRINT',
+          mode: 'new_project',
+          scope: 'NEW_PROJECT',
+          blueprintId: blueprint.id,
+          gateId: gate.id,
+          generatedAt: doneIso,
+          summary: blueprint.summary,
+        },
         updatedAt: doneIso,
       };
 
@@ -9822,7 +10245,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         store.approvalGates.unshift(gate);
         store.knowledgeBase.unshift({
           id: makeId('kb'),
-          projectId: targetProject?.id || null,
+          projectId: null,
           kind: 'requirements',
           title: `One Command [${modeDef.labelEn}]: ${blueprint.title}`,
           content: `Yêu cầu gốc: ${requestText}\nContext: ${projectContext.summaryLine}\n\nTóm tắt: ${blueprint.summary}\nKiến trúc: ${blueprint.techArch}`,
@@ -9872,8 +10295,11 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
         blueprint,
         gate,
         run: completedRun,
+        outputKind: 'BUSINESS_BLUEPRINT',
+        requiresGate01: true,
         projectContext,
         mode: intent.mode,
+        scope: 'NEW_PROJECT',
         modelUsed: result.model,
         usageTokens: totalTokens || null,
         elapsedMs: totalElapsedMs,
@@ -12305,7 +12731,7 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.7.0',
+            'User-Agent': 'TIM-TECH-HUB/3.8.0',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),
@@ -12531,6 +12957,338 @@ export function createApp(options?: { storageAdapter?: StorageAdapter; geminiBas
       missingServerKeysCount: items.filter((i) => !i.presentInServerEnv).length,
       generatedAt: new Date().toISOString(),
     });
+  });
+
+  // =========================================================================
+  // V3.8.0 — Connection Center, One-Time Setup Engine, Owner Checkpoints,
+  //          Safe Env Import Preview, Batch Audit Queue, Mode Reports
+  // =========================================================================
+  const buildV38RuntimeSnap = () => {
+    const rtRaw = buildRuntimeMetadata(storageAdapter);
+    return {
+      appMode: rtRaw.appMode,
+      persistenceMode: rtRaw.persistenceMode,
+      dbReady: rtRaw.dbReady,
+      dbHealthy: rtRaw.dbHealthy,
+      supabaseProjectHost: rtRaw.supabaseProjectHost,
+      geminiModelLabel: rtRaw.geminiModelLabel,
+      geminiConfigured: rtRaw.geminiConfigured,
+      githubTokenPresent: Boolean(process.env.GITHUB_TOKEN?.trim()),
+      vercelTokenPresent: Boolean(process.env.VERCEL_TOKEN?.trim()),
+    };
+  };
+
+  app.get('/api/v38/connection-center', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const report = buildConnectionCenterReport({
+      store,
+      runtime: buildV38RuntimeSnap(),
+      schemaVersion: SCHEMA_VERSION,
+    });
+    res.json(report);
+  });
+
+  // Dry-run safe .env import preview — returns key names ONLY, NEVER secret values, NEVER overwrites existing keys.
+  app.post('/api/v38/env-import/preview', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền xem trước nhập biến môi trường.` });
+      return;
+    }
+    const rawEnvText = String(req.body?.rawEnvText || '');
+    if (rawEnvText.length > 50_000) {
+      res.status(400).json({ error: 'Nội dung .env vượt giới hạn 50KB.' });
+      return;
+    }
+    const existingKeys = new Set<string>(
+      Object.keys(process.env).filter((k) => Boolean(process.env[k] && String(process.env[k]).trim().length > 0))
+    );
+    const preview = planSafeEnvImport({ rawEnvText, existingKeys, actor });
+    await commitStorePatch(() => {
+      store.envImportHistory = [preview, ...(store.envImportHistory || [])].slice(0, 30);
+    });
+    res.json({
+      ...preview,
+      securityNote: 'CHỈ TRẢ VỀ TÊN BIẾN (KEY NAMES) — KHÔNG LƯU VÀ KHÔNG HIỂN THỊ GIÁ TRỊ SECRET. KHÔNG GHI ĐÈ BIẾN ĐÃ TỒN TẠI.',
+    });
+  });
+
+  app.get('/api/v38/setup-engine/:projectId', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const key = String(req.params.projectId || '').trim();
+    const project = store.projects.find(
+      (p) => !p.isDeleted && (p.id === key || p.code.toLowerCase() === key.toLowerCase())
+    );
+    if (!project) {
+      res.status(404).json({ error: `Không tìm thấy dự án "${key}".` });
+      return;
+    }
+    const plan = buildProjectSetupPlan12({
+      store,
+      project,
+      runtime: buildV38RuntimeSnap(),
+    });
+    res.json(plan);
+  });
+
+  app.post('/api/v38/setup-engine/plan-all', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền lập kế hoạch setup toàn hệ sinh thái.` });
+      return;
+    }
+    const scopeRes = resolveOneCommandScope({
+      store,
+      scope: 'ALL_ACTIVE_PROJECTS',
+      includeNonSoftware: false,
+    });
+    const rt = buildV38RuntimeSnap();
+    const plans = scopeRes.targetProjects.map((p) =>
+      buildProjectSetupPlan12({ store, project: p, runtime: rt })
+    );
+    await commitStorePatch(() => {
+      store.setupEnginePlans = plans;
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'v38.setup_engine_planned',
+        resourceType: 'system',
+        resourceId: `setup-${plans.length}`,
+        resourceName: `One-Time Setup Plan (${plans.length} dự án Active)`,
+        detail: `Lập kế hoạch 12 bước / 9 tích hợp cho ${plans.length} dự án Active (dry-run mặc định, không tạo tài nguyên trùng).`,
+        severity: 'info',
+      });
+    });
+    res.json({
+      schemaVersion: V38_VERSION,
+      plansCount: plans.length,
+      excludedCount: scopeRes.excludedProjects.length,
+      dryRunDefault: true,
+      plans,
+    });
+  });
+
+  app.get('/api/v38/owner-checkpoints', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const report = buildOwnerCheckpointCenterReport({
+      store,
+      runtime: buildV38RuntimeSnap(),
+    });
+    res.json(report);
+  });
+
+  app.get('/api/v38/mode-reports', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const modeFilter = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
+    const projectFilter = typeof req.query.projectId === 'string' ? req.query.projectId.trim().toLowerCase() : '';
+    const reports = (store.modeReports || []).filter((r) => {
+      if (modeFilter && r.mode !== modeFilter) return false;
+      if (projectFilter) {
+        const pid = 'projectId' in r ? String(r.projectId || '').toLowerCase() : '';
+        const pcode = 'projectCode' in r ? String(r.projectCode || '').toLowerCase() : '';
+        if (pid !== projectFilter && pcode !== projectFilter) return false;
+      }
+      return true;
+    });
+    res.json({ total: reports.length, reports: reports.slice(0, 50) });
+  });
+
+  app.get('/api/v38/batch-audits', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({ jobs: store.v38BatchJobs || [] });
+  });
+
+  app.post('/api/v38/batch-audits', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy Batch Audit.` });
+      return;
+    }
+    const rawScope = String(req.body?.scope || 'ALL_ACTIVE_PROJECTS').toUpperCase();
+    const scope = rawScope === 'SELECTED_PROJECTS' ? 'SELECTED_PROJECTS' : 'ALL_ACTIVE_PROJECTS';
+    const selectedProjectIds = Array.isArray(req.body?.selectedProjectIds)
+      ? req.body.selectedProjectIds.map((v: unknown) => String(v || '').trim()).filter(Boolean)
+      : [];
+    const scopeRes = resolveOneCommandScope({
+      store,
+      scope,
+      selectedProjectIds,
+      includeNonSoftware: false,
+    });
+    const concurrency = Math.min(5, Math.max(1, Number(req.body?.concurrency || 3)));
+    const job = createBatchAuditJob({
+      scope,
+      mode: 'audit_project',
+      targetProjects: scopeRes.targetProjects,
+      concurrency,
+      actor,
+    });
+    const rt = buildV38RuntimeSnap();
+    const generatedReports: TechnicalAuditReport[] = [];
+    job.status = 'running';
+    for (const item of job.items) {
+      if (job.cancelRequested) {
+        item.status = 'cancelled';
+        job.skippedCount += 1;
+        continue;
+      }
+      const proj = scopeRes.targetProjects.find((p) => p.id === item.projectId);
+      if (!proj) {
+        item.status = 'skipped';
+        job.skippedCount += 1;
+        continue;
+      }
+      try {
+        item.attempts += 1;
+        item.status = 'running';
+        const rep = buildTechnicalAuditReport({
+          store,
+          project: proj,
+          scope,
+          runtime: rt,
+          actor,
+          aiAnalysis: null,
+        });
+        generatedReports.push(rep);
+        item.reportId = rep.id;
+        item.operationalReadiness = rep.operationalReadiness;
+        item.status = 'completed';
+        item.updatedAt = new Date().toISOString();
+        job.completedCount += 1;
+      } catch (err) {
+        item.status = 'failed';
+        item.error = redactErrorMessage(err);
+        item.updatedAt = new Date().toISOString();
+        job.failedCount += 1;
+      }
+    }
+    const consolidated = buildConsolidatedPortfolioAuditReport({
+      scope,
+      reports: generatedReports,
+      excludedReasonsSummary: scopeRes.excludedReasonsSummary,
+      excludedCount: scopeRes.excludedProjects.length,
+    });
+    const doneIso = new Date().toISOString();
+    job.consolidatedReportId = consolidated.id;
+    job.status = job.cancelRequested ? 'cancelled' : job.failedCount > 0 ? 'partial_failed' : 'completed';
+    job.updatedAt = doneIso;
+    job.completedAt = doneIso;
+
+    await commitStorePatch(() => {
+      const map = store.projectAuditReports ? { ...store.projectAuditReports } : {};
+      for (const rep of generatedReports) {
+        if (!rep.projectId) continue;
+        map[rep.projectId] = [rep, ...(map[rep.projectId] || [])].slice(0, 20);
+      }
+      store.projectAuditReports = map;
+      store.modeReports = [...generatedReports, ...(store.modeReports || [])].slice(0, 120);
+      store.v38BatchJobs = [job, ...(store.v38BatchJobs || [])].slice(0, 30);
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'v38.batch_audit_completed',
+        resourceType: 'system',
+        resourceId: job.id,
+        resourceName: `Batch Audit (${job.completedCount}/${job.totalCount})`,
+        detail: `Hoàn tất kiểm toán hàng loạt ${job.completedCount}/${job.totalCount} dự án Active (loại trừ ${scopeRes.excludedProjects.length}, lỗi ${job.failedCount}).`,
+        severity: job.failedCount > 0 ? 'warning' : 'info',
+      });
+    });
+
+    res.status(201).json({ job, consolidatedReport: consolidated });
+  });
+
+  app.post('/api/v38/batch-audits/:id/cancel', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền hủy Batch Audit.` });
+      return;
+    }
+    const job = (store.v38BatchJobs || []).find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Không tìm thấy batch job.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    await commitStorePatch(() => {
+      job.cancelRequested = true;
+      job.status = 'cancelled';
+      job.updatedAt = nowIso;
+      for (const item of job.items) {
+        if (item.status === 'queued' || item.status === 'running') {
+          item.status = 'cancelled';
+          item.updatedAt = nowIso;
+        }
+      }
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'v38.batch_audit_cancelled',
+        resourceType: 'system',
+        resourceId: job.id,
+        resourceName: `Cancel Batch Audit ${job.id}`,
+        detail: 'Đã đánh dấu hủy job an toàn.',
+        severity: 'warning',
+      });
+    });
+    res.json({ job });
+  });
+
+  app.post('/api/v38/batch-audits/:id/resume', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (!canMutate(store, role)) {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền tiếp tục Batch Audit.` });
+      return;
+    }
+    const job = (store.v38BatchJobs || []).find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Không tìm thấy batch job.' });
+      return;
+    }
+    const rt = buildV38RuntimeSnap();
+    const resumedReports: TechnicalAuditReport[] = [];
+    await commitStorePatch(() => {
+      job.cancelRequested = false;
+      job.status = 'running';
+      for (const item of job.items) {
+        if (item.status === 'completed') continue;
+        const proj = store.projects.find((p) => p.id === item.projectId && !p.isDeleted);
+        if (!proj) {
+          item.status = 'skipped';
+          continue;
+        }
+        item.attempts += 1;
+        const rep = buildTechnicalAuditReport({
+          store,
+          project: proj,
+          scope: job.scope,
+          runtime: rt,
+          actor,
+          aiAnalysis: null,
+        });
+        resumedReports.push(rep);
+        item.reportId = rep.id;
+        item.operationalReadiness = rep.operationalReadiness;
+        item.status = 'completed';
+        item.error = null;
+        item.updatedAt = new Date().toISOString();
+      }
+      job.completedCount = job.items.filter((i) => i.status === 'completed').length;
+      job.failedCount = job.items.filter((i) => i.status === 'failed').length;
+      job.skippedCount = job.items.filter((i) => i.status === 'skipped').length;
+      job.status = job.failedCount > 0 ? 'partial_failed' : 'completed';
+      job.updatedAt = new Date().toISOString();
+      job.completedAt = job.updatedAt;
+      if (resumedReports.length > 0) {
+        store.modeReports = [...resumedReports, ...(store.modeReports || [])].slice(0, 120);
+      }
+    });
+    res.json({ job, resumedCount: resumedReports.length });
   });
 
   // Unknown /api/* routes ALWAYS return JSON 404 (never index.html)

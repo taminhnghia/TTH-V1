@@ -20,8 +20,8 @@ import {
   Sparkles,
   Activity,
 } from 'lucide-react';
-import type { Lang, ModuleId, Project } from '../types.ts';
-import { apiRequest, fetchAdaptersStatus, type ExternalAdapterStatus, type StoreResponse } from '../api.ts';
+import type { ConnectionCenterReport, Lang, ModuleId, Project } from '../types.ts';
+import { apiRequest, fetchAdaptersStatus, fetchV38ConnectionCenter, type ExternalAdapterStatus, type StoreResponse } from '../api.ts';
 import {
   LIFECYCLE_LABELS,
   LIFECYCLE_ORDER,
@@ -90,6 +90,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     };
   }, []);
 
+  const [connCenter, setConnCenter] = React.useState<ConnectionCenterReport | null>(null);
+  React.useEffect(() => {
+    let active = true;
+    fetchV38ConnectionCenter()
+      .then((res) => {
+        if (active) setConnCenter(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const adapterSummary = useMemo(() => {
     const counts = { connected: 0, configured: 0, manual: 0, error: 0, missing: 0 };
     for (const a of adapters) {
@@ -130,7 +143,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     [store.envVars]
   );
 
+  const activeOnlyReadyPct = connCenter?.metricsComparison.activeOnlyOperationalReadinessPct ?? null;
+  const sysAdaptersConnected = connCenter?.metricsComparison.systemAdaptersConnected ?? (adapterSummary.connected + adapterSummary.configured);
+  const sysAdaptersTotal = connCenter?.metricsComparison.systemAdaptersTotal ?? 9;
+  const activePortfolioCount = connCenter?.metricsComparison.activeProjectsCount ?? activeProjects.length;
+  const excludedNonActiveCount = connCenter?.metricsComparison.nonSoftwareOrExcludedCount ?? 0;
+
   const avgReadiness = useMemo(() => {
+    if (activeOnlyReadyPct !== null) return activeOnlyReadyPct;
     if (!activeProjects.length) return 0;
     const total = activeProjects.reduce((acc, p) => {
       const pScore =
@@ -139,7 +159,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       return acc + pScore;
     }, 0);
     return Math.round(total / activeProjects.length);
-  }, [activeProjects]);
+  }, [activeOnlyReadyPct, activeProjects]);
 
   const lifecycleChartData = useMemo(() => {
     return LIFECYCLE_ORDER.map((status) => ({
@@ -223,7 +243,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       )}
                 </p>
                 <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-white">
-                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.7.0'} · Customer Zero`}
+                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.8.0'} · Customer Zero`}
                 </h1>
               </div>
             </div>
@@ -361,21 +381,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </button>
 
         <button
-          onClick={() => onNavigate('services')}
+          onClick={() => onNavigate('ops_center')}
           className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 hover:border-blue-400/60 dark:hover:border-blue-500/60 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-            <span className="truncate">{tr(lang, 'Chưa kết nối', 'Unconnected')}</span>
+            <span className="truncate">{tr(lang, 'Tích hợp hệ thống', 'System Integrations')}</span>
             <Unplug className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           </div>
           <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900 dark:text-white leading-tight">
-            {unconnectedServices}
-            <span className="text-sm font-normal text-slate-400">/{store.services.length}</span>
+            {sysAdaptersConnected}
+            <span className="text-sm font-normal text-slate-400">/{sysAdaptersTotal}</span>
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {geminiConfigured
-              ? tr(lang, 'Gemini API sẵn sàng', 'Gemini API ready')
-              : tr(lang, 'Chờ OAuth / API', 'Awaiting grants')}
+            {tr(
+              lang,
+              `Cấp hệ thống (${unconnectedServices}/${store.services.length} mục con chưa nối)`,
+              `System level (${unconnectedServices}/${store.services.length} sub-items unlinked)`
+            )}
           </p>
         </button>
 
@@ -402,16 +424,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 hover:border-blue-400/60 dark:hover:border-blue-500/60 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-            <span className="truncate">{tr(lang, 'Sẵn sàng TB', 'Avg Readiness')}</span>
+            <span className="truncate">{tr(lang, 'Sẵn sàng (Active)', 'Active Readiness')}</span>
             <span className="font-mono text-[10px] text-slate-400 tabular-nums shrink-0">
-              {missingEnvCount} env
+              {activePortfolioCount} prj
             </span>
           </div>
           <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900 dark:text-white leading-tight">
             {avgReadiness}%
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-            {tr(lang, `${missingEnvCount} biến chưa đặt`, `${missingEnvCount} missing envs`)}
+            {excludedNonActiveCount > 0
+              ? tr(lang, `Tách riêng ${excludedNonActiveCount} hồ sơ khác · ${missingEnvCount} env`, `Excl. ${excludedNonActiveCount} non-active · ${missingEnvCount} env`)
+              : tr(lang, `${missingEnvCount} biến chưa đặt`, `${missingEnvCount} missing envs`)}
           </p>
         </button>
       </section>

@@ -290,18 +290,48 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
   const { store, storeVersion, projectId, runtime, skipCache } = params;
   const cacheKey = `${projectId || '__ecosystem__'}::v${storeVersion}::${runtime.geminiModelLabel}::${runtime.persistenceMode}`;
   const nowMs = Date.now();
+  const STALE_MS = 6 * 60 * 60 * 1000;
   if (!skipCache) {
     const cached = contextCache.get(cacheKey);
     if (cached && cached.expiresAt > nowMs) {
-      return { ...cached.value, cacheHit: true };
+      const generatedMs = Date.parse(cached.value.generatedAt);
+      const cacheAgeMs = Number.isFinite(generatedMs) ? Math.max(0, nowMs - generatedMs) : 0;
+      return { ...cached.value, cacheHit: true, cacheAgeMs, forceRefreshed: false };
     }
   }
 
   const project = projectId ? store.projects.find((p) => p.id === projectId && !p.isDeleted) || null : null;
   const facts: ContextFact[] = [];
-  const pushFact = (source: ContextFact['source'], label: string, value: string, confidence: EvidenceConfidence) => {
-    facts.push({ source, label, value: safeStr(value, 180), confidence });
+  const checkFresh = (iso?: string | null): { stale: boolean; ageMs: number | null } => {
+    if (!iso) return { stale: false, ageMs: null };
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return { stale: false, ageMs: null };
+    const ageMs = Math.max(0, nowMs - t);
+    return { stale: ageMs > STALE_MS, ageMs };
   };
+  const pushFact = (
+    source: ContextFact['source'],
+    label: string,
+    value: string,
+    confidence: EvidenceConfidence,
+    checkedAt?: string | null,
+    sourceRef?: string | null
+  ) => {
+    const { stale, ageMs } = checkFresh(checkedAt);
+    const effectiveConfidence: EvidenceConfidence =
+      confidence === 'VERIFIED' && stale ? 'STALE' : confidence;
+    facts.push({
+      source,
+      label,
+      value: safeStr(value, 180),
+      confidence: effectiveConfidence,
+      checkedAt: checkedAt || null,
+      cacheAgeMs: ageMs,
+      sourceRef: sourceRef || null,
+    });
+  };
+
+  const nowIso = new Date(nowMs).toISOString();
 
   // --- Project 360 metadata ---
   if (project) {
@@ -312,16 +342,16 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       srcVer ? `source=v${srcVer}` : 'source=UNKNOWN',
       depVer ? `deploy=${depVer}` : null,
     ].filter(Boolean).join(', ');
-    pushFact('project360', 'Project', `${project.code} – ${project.name} (${project.status}, ${verSummary}, ${project.progress}%)`, 'VERIFIED');
+    pushFact('project360', 'Project', `${project.code} – ${project.name} (${project.status}, ${verSummary}, ${project.progress}%)`, 'VERIFIED', nowIso, 'store.projects');
     const verifiedStack = project.resources?.github.verifiedStack || [];
     if (verifiedStack.length > 0) {
-      pushFact('project360', 'Verified Stack', `${verifiedStack.join(', ')} (nguồn: package.json)`, 'VERIFIED');
+      pushFact('project360', 'Verified Stack', `${verifiedStack.join(', ')} (nguồn: package.json)`, 'VERIFIED', project.resources?.github.lastSyncedAt || project.resources?.github.verifiedAt || nowIso, 'package.json');
     } else if (project.techStack.length > 0) {
-      pushFact('project360', 'Stack (chưa xác minh package.json)', `${project.techStack.join(', ')} — KHÔNG khẳng định nếu chưa đọc repo`, 'INFERRED');
+      pushFact('project360', 'Stack (chưa xác minh package.json)', `${project.techStack.join(', ')} — KHÔNG khẳng định nếu chưa đọc repo`, 'INFERRED', null, 'project.techStack');
     } else {
       pushFact('project360', 'Stack', 'Chưa xác minh — cần đọc package.json/config thực tế (không suy đoán framework)', 'UNKNOWN');
     }
-    pushFact('project360', 'Services', project.services.length ? project.services.join(', ') : 'Chưa gắn dịch vụ', project.services.length ? 'VERIFIED' : 'UNKNOWN');
+    pushFact('project360', 'Services', project.services.length ? project.services.join(', ') : 'Chưa gắn dịch vụ', project.services.length ? 'VERIFIED' : 'UNKNOWN', nowIso, 'project.services');
     const envNamesOnly = store.envVars
       .filter((e) => e.projectId === project.id)
       .slice(0, 12)
@@ -330,14 +360,16 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       'project360',
       'Env metadata (names only)',
       envNamesOnly.length ? envNamesOnly.join(', ') : 'Chưa đăng ký env metadata',
-      envNamesOnly.length ? 'VERIFIED' : 'UNKNOWN'
+      envNamesOnly.length ? 'VERIFIED' : 'UNKNOWN',
+      nowIso,
+      'store.envVars'
     );
     const kbCount = store.knowledgeBase.filter((k) => k.projectId === project.id).length;
     const testCount = store.testRuns.filter((t) => t.projectId === project.id).length;
-    pushFact('project360', 'KB / Tests', `${kbCount} tài liệu KB · ${testCount} lượt test`, 'VERIFIED');
+    pushFact('project360', 'KB / Tests', `${kbCount} tài liệu KB · ${testCount} lượt test`, 'VERIFIED', nowIso, 'store.kb_tests');
   } else {
     const activeCount = store.projects.filter((p) => !p.isDeleted).length;
-    pushFact('project360', 'Portfolio', `${activeCount} dự án hiện hữu · ${store.factoryAgents.length} AI agents`, 'VERIFIED');
+    pushFact('project360', 'Portfolio', `${activeCount} hồ sơ hiện hữu · ${store.factoryAgents.length} AI agents`, 'VERIFIED', nowIso, 'store.projects');
   }
 
   // --- GitHub verified adapter + project-level resource context ---
@@ -350,6 +382,11 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
     ? store.repositories.filter((r) => linkedRepoIds?.has(r.id))
     : store.repositories.slice(0, 5);
 
+  const branchHeadSha = ghRes?.latestCommitSha || null;
+  const ciCommitSha = ghRes?.ciStatus && ghRes.ciStatus !== 'unknown' ? (ghRes.latestCommitSha || null) : null;
+  const vercelCommitSha: string | null = null;
+  const shaAligned = branchHeadSha && ciCommitSha ? branchHeadSha === ciCommitSha : null;
+
   if (project && ghRes?.repoFullName) {
     const sysLabel = ghVerify?.state === 'CONNECTED' ? 'SYS:CONNECTED' : 'SYS:UNVERIFIED';
     const shaInfo = ghRes.latestCommitSha ? ` sha=${ghRes.latestCommitSha.slice(0, 7)}` : '';
@@ -358,7 +395,9 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       'github',
       'Repository',
       `${ghRes.repoFullName}@${ghRes.branch || 'main'}${shaInfo}${ciInfo} [PRJ:${ghRes.status} · ${sysLabel}]`,
-      ghRes.status === 'verified' ? 'VERIFIED' : 'INFERRED'
+      ghRes.status === 'verified' ? 'VERIFIED' : 'INFERRED',
+      ghRes.lastSyncedAt || ghRes.verifiedAt || null,
+      'project.resources.github'
     );
   } else if (repos.length > 0) {
     const topRepo = repos[0];
@@ -368,10 +407,12 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       project
         ? repos.slice(0, 3).map((r) => `${r.fullName}@${r.defaultBranch} (${r.visibility})`).join('; ')
         : `${store.repositories.length} repo đã đồng bộ (mới nhất: ${topRepo.fullName})`,
-      ghVerify?.state === 'CONNECTED' ? 'VERIFIED' : 'INFERRED'
+      ghVerify?.state === 'CONNECTED' ? 'VERIFIED' : 'INFERRED',
+      ghVerify?.lastVerifiedAt || null,
+      'store.repositories'
     );
   } else if (ghVerify?.state === 'CONNECTED') {
-    pushFact('github', 'Repository', 'GitHub cấp hệ thống CONNECTED nhưng dự án chưa liên kết repo', 'UNKNOWN');
+    pushFact('github', 'Repository', 'GitHub cấp hệ thống CONNECTED nhưng dự án chưa liên kết repo', 'UNKNOWN', ghVerify.lastVerifiedAt, 'github');
   } else {
     pushFact('github', 'Repository', 'GitHub chưa đồng bộ / chưa liên kết dự án', 'UNKNOWN');
   }
@@ -389,7 +430,9 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       'vercel',
       'Deployment',
       `${vcRes.projectName || 'vercel'} · ${urlPart} [PRJ:${vcRes.status} · ${sysLabel}]`,
-      vcRes.status === 'verified' ? 'VERIFIED' : 'INFERRED'
+      vcRes.status === 'verified' ? 'VERIFIED' : 'INFERRED',
+      vcRes.lastSyncedAt || vcRes.verifiedAt || null,
+      'project.resources.vercel'
     );
   } else if (deps.length > 0) {
     const latest = deps[0];
@@ -400,14 +443,16 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       project
         ? `${latest.vercelProjectName} · ${latest.status} · ${prodLabel}`
         : `${store.deployments.length} Vercel project đã đồng bộ (${latest.vercelProjectName})`,
-      vcVerify?.state === 'CONNECTED' ? 'VERIFIED' : 'INFERRED'
+      vcVerify?.state === 'CONNECTED' ? 'VERIFIED' : 'INFERRED',
+      vcVerify?.lastVerifiedAt || null,
+      'store.deployments'
     );
     if (project) {
       const doms = store.domains.filter((d) => d.projectId === project.id).map((d) => d.domain).slice(0, 4);
-      if (doms.length) pushFact('vercel', 'Domains', doms.join(', '), vcVerify?.state === 'CONNECTED' ? 'VERIFIED' : 'INFERRED');
+      if (doms.length) pushFact('vercel', 'Domains', doms.join(', '), vcVerify?.state === 'CONNECTED' ? 'VERIFIED' : 'INFERRED', vcVerify?.lastVerifiedAt || null, 'store.domains');
     }
   } else if (vcVerify?.state === 'CONNECTED') {
-    pushFact('vercel', 'Deployment', 'Vercel cấp hệ thống CONNECTED nhưng dự án chưa liên kết project', 'UNKNOWN');
+    pushFact('vercel', 'Deployment', 'Vercel cấp hệ thống CONNECTED nhưng dự án chưa liên kết project', 'UNKNOWN', vcVerify.lastVerifiedAt, 'vercel');
   } else {
     pushFact('vercel', 'Deployment', 'Vercel chưa đồng bộ / chưa liên kết dự án', 'UNKNOWN');
   }
@@ -420,12 +465,14 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       'supabase',
       'Database',
       `ref=${sbRes.projectRef} [PRJ:${sbRes.status} · SYS:${sysConnected ? 'CONNECTED' : runtime.persistenceMode}]`,
-      sbRes.status === 'verified' && sysConnected ? 'VERIFIED' : 'INFERRED'
+      sbRes.status === 'verified' && sysConnected ? 'VERIFIED' : 'INFERRED',
+      sbRes.verifiedAt || null,
+      'project.resources.supabase'
     );
   } else if (runtime.persistenceMode === 'supabase_postgres' && runtime.dbReady && runtime.dbHealthy) {
-    pushFact('supabase', 'Database', `Supabase PostgreSQL CONNECTED (${runtime.supabaseProjectHost || 'host configured'}, v${storeVersion})`, 'VERIFIED');
+    pushFact('supabase', 'Database', `Supabase PostgreSQL CONNECTED (${runtime.supabaseProjectHost || 'host configured'}, v${storeVersion})`, 'VERIFIED', nowIso, 'supabase_postgres');
   } else {
-    pushFact('supabase', 'Database', `Mode: ${runtime.persistenceMode} (ready=${runtime.dbReady}, healthy=${runtime.dbHealthy})`, runtime.dbReady ? 'INFERRED' : 'UNKNOWN');
+    pushFact('supabase', 'Database', `Mode: ${runtime.persistenceMode} (ready=${runtime.dbReady}, healthy=${runtime.dbHealthy})`, runtime.dbReady ? 'INFERRED' : 'UNKNOWN', nowIso, runtime.persistenceMode);
   }
 
   // --- Gemini verified adapter + project-level AI config (NO key) ---
@@ -438,12 +485,14 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
       'gemini',
       'AI Gateway',
       `Gemini · model=${modelLabel} [PRJ:${gmRes.status} · ${sysLabel}]`,
-      gmRes.status === 'verified' ? 'VERIFIED' : gmVerify?.state === 'CONNECTED' ? 'INFERRED' : 'UNKNOWN'
+      gmRes.status === 'verified' ? 'VERIFIED' : gmVerify?.state === 'CONNECTED' ? 'INFERRED' : 'UNKNOWN',
+      gmVerify?.lastVerifiedAt || null,
+      'gemini'
     );
   } else if (gmVerify?.state === 'CONNECTED') {
-    pushFact('gemini', 'AI Gateway', `Gemini CONNECTED · model=${gmVerify.model || runtime.geminiModelLabel} · ${gmVerify.latencyMs ?? '?'}ms`, 'VERIFIED');
+    pushFact('gemini', 'AI Gateway', `Gemini CONNECTED · model=${gmVerify.model || runtime.geminiModelLabel} · ${gmVerify.latencyMs ?? '?'}ms`, 'VERIFIED', gmVerify.lastVerifiedAt, 'gemini');
   } else if (runtime.geminiConfigured) {
-    pushFact('gemini', 'AI Gateway', `Gemini CONFIGURED (${runtime.geminiModelLabel}) — chưa có probe gần đây`, 'INFERRED');
+    pushFact('gemini', 'AI Gateway', `Gemini CONFIGURED (${runtime.geminiModelLabel}) — chưa có probe gần đây`, 'INFERRED', null, 'gemini_env');
   } else {
     pushFact('gemini', 'AI Gateway', 'Chưa cấu hình GEMINI_API_KEY phía server', 'UNKNOWN');
   }
@@ -452,27 +501,38 @@ export function buildNormalizedProjectContext(params: BuildContextParams): Norma
     (acc, f) => {
       if (f.confidence === 'VERIFIED') acc.verified += 1;
       else if (f.confidence === 'INFERRED') acc.inferred += 1;
+      else if (f.confidence === 'STALE') acc.stale += 1;
       else acc.unknown += 1;
       return acc;
     },
-    { verified: 0, inferred: 0, unknown: 0 }
+    { verified: 0, inferred: 0, unknown: 0, stale: 0 }
   );
+
+  const evidenceFreshness: 'FRESH' | 'STALE' | 'UNKNOWN' =
+    counts.stale > 0 ? 'STALE' : counts.verified > 0 ? 'FRESH' : 'UNKNOWN';
 
   // Compact prompt block capped tightly to keep Gemini fast & frugal on tokens.
   const compactLines = [
     ...facts.map((f) => `[${f.confidence}] ${f.source.toUpperCase()} ${f.label}: ${f.value}`),
-    '[RULE] Không tự suy đoán framework (ví dụ Next.js) nếu thiếu bằng chứng VERIFIED. Đánh dấu đề xuất là INFERRED và thiếu dữ liệu là UNKNOWN.',
+    '[RULE] Không tự suy đoán framework, chi phí, thị trường hoặc đối thủ nếu thiếu bằng chứng. Không tự gắn nhãn VERIFIED cho nhận xét AI; đánh dấu dữ liệu thiếu là UNKNOWN.',
   ];
   const compactPromptText = redactSecrets(compactLines.join('\n')).slice(0, 1600);
-  const summaryLine = `${counts.verified} VERIFIED · ${counts.inferred} INFERRED · ${counts.unknown} UNKNOWN`;
+  const summaryLine = `${counts.verified} VERIFIED · ${counts.inferred} INFERRED · ${counts.stale} STALE · ${counts.unknown} UNKNOWN`;
 
   const result: NormalizedProjectContext = {
-    generatedAt: new Date().toISOString(),
+    generatedAt: nowIso,
     scope: project ? 'project' : 'ecosystem',
     projectId: project?.id || null,
     projectCode: project?.code || null,
     projectName: project?.name || null,
     cacheHit: false,
+    cacheAgeMs: 0,
+    forceRefreshed: Boolean(skipCache),
+    evidenceFreshness,
+    branchHeadSha,
+    ciCommitSha,
+    vercelCommitSha,
+    shaAligned,
     summaryLine,
     counts,
     facts,

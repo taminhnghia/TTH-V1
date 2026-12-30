@@ -365,15 +365,28 @@ export function fetchFactoryProjectContext(projectId: string | null, refresh = f
 }
 
 export async function runOneCommandV2(
-  payload: { requestText: string; mode?: string | null; targetProjectId?: string | null },
+  payload: {
+    requestText: string;
+    mode?: string | null;
+    scope?: import('./types.ts').OneCommandScope | null;
+    targetProjectId?: string | null;
+    selectedProjectIds?: string[];
+    forceRefresh?: boolean;
+    includeNonSoftware?: boolean;
+  },
   options?: { timeoutMs?: number }
 ): Promise<{
-  blueprint: Record<string, unknown>;
-  gate: Record<string, unknown>;
+  blueprint: Record<string, unknown> | null;
+  gate: Record<string, unknown> | null;
   run: import('./types.ts').OneCommandRun;
+  outputKind?: import('./types.ts').ModeOutputKind;
+  requiresGate01?: boolean;
+  modeOutput?: import('./types.ts').ModeSpecificOutput | null;
+  consolidatedReport?: import('./types.ts').ConsolidatedPortfolioAuditReport | null;
   projectContext: OneCommandPreviewResponse['context'];
   mode: string;
-  modelUsed: string;
+  scope?: import('./types.ts').OneCommandScope;
+  modelUsed: string | null;
   usageTokens: number | null;
   elapsedMs: number;
 }> {
@@ -1290,5 +1303,78 @@ export function runAutomationScheduleNow(
     body: JSON.stringify(payload || { dryRun: true }),
   });
 }
+
+// --- V3.8.0 One-Time Setup Engine, Connection Center, Owner Checkpoints & Batch Audits ---
+export function fetchV38ConnectionCenter(): Promise<import('./types.ts').ConnectionCenterReport> {
+  return apiRequest('/api/v38/connection-center');
+}
+
+export function previewSafeEnvImport(rawEnvText: string): Promise<
+  import('./types.ts').EnvImportAuditEntry & { securityNote: string }
+> {
+  return apiRequest('/api/v38/env-import/preview', {
+    method: 'POST',
+    body: JSON.stringify({ rawEnvText }),
+  });
+}
+
+export function fetchV38SetupEnginePlan(projectId: string): Promise<import('./types.ts').SetupEngineProjectPlan> {
+  return apiRequest(`/api/v38/setup-engine/${encodeURIComponent(projectId)}`);
+}
+
+export function planAllV38SetupEngine(): Promise<{
+  schemaVersion: string;
+  plansCount: number;
+  excludedCount: number;
+  dryRunDefault: true;
+  plans: import('./types.ts').SetupEngineProjectPlan[];
+}> {
+  return apiRequest('/api/v38/setup-engine/plan-all', { method: 'POST' });
+}
+
+export function fetchV38OwnerCheckpoints(): Promise<import('./types.ts').OwnerCheckpointCenterReport> {
+  return apiRequest('/api/v38/owner-checkpoints');
+}
+
+export function fetchV38BatchAudits(): Promise<{ jobs: import('./types.ts').V38BatchAuditJob[] }> {
+  return apiRequest('/api/v38/batch-audits');
+}
+
+export function startV38BatchAudit(payload: {
+  scope?: 'SELECTED_PROJECTS' | 'ALL_ACTIVE_PROJECTS';
+  selectedProjectIds?: string[];
+  concurrency?: number;
+}): Promise<{
+  job: import('./types.ts').V38BatchAuditJob;
+  consolidatedReport: import('./types.ts').ConsolidatedPortfolioAuditReport;
+}> {
+  return apiRequest('/api/v38/batch-audits', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function cancelV38BatchAudit(jobId: string): Promise<{ job: import('./types.ts').V38BatchAuditJob }> {
+  return apiRequest(`/api/v38/batch-audits/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+}
+
+export function resumeV38BatchAudit(jobId: string): Promise<{
+  job: import('./types.ts').V38BatchAuditJob;
+  resumedCount: number;
+}> {
+  return apiRequest(`/api/v38/batch-audits/${encodeURIComponent(jobId)}/resume`, { method: 'POST' });
+}
+
+export function fetchV38ModeReports(params?: {
+  mode?: string;
+  projectId?: string;
+}): Promise<{ total: number; reports: import('./types.ts').ModeSpecificOutput[] }> {
+  const qs = new URLSearchParams();
+  if (params?.mode) qs.set('mode', params.mode);
+  if (params?.projectId) qs.set('projectId', params.projectId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest(`/api/v38/mode-reports${suffix}`);
+}
+
 
 

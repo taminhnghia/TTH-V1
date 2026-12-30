@@ -28,7 +28,7 @@ import {
 } from './resourceEngine.ts';
 import { containsPlaintextSecret, redactSecrets } from './security.ts';
 
-export const V37_VERSION = '3.7.0';
+export const V37_VERSION = '3.8.0';
 
 export const REPAIR_PIPELINE_STAGES: RepairPipelineStage[] = [
   'DETECT',

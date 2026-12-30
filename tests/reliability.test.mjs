@@ -67,6 +67,18 @@ import {
   findPotentialDuplicateProject,
 } from '../contextEngine.ts';
 import {
+  FORBIDDEN_AUDIT_BLUEPRINT_KEYS,
+  ONE_TIME_SETUP_INTEGRATIONS_9,
+  buildConnectionCenterReport,
+  buildOwnerCheckpointCenterReport,
+  buildProjectSetupPlan12,
+  buildTechnicalAuditReport,
+  planSafeEnvImport,
+  requiresGate01ForMode,
+  resolveOneCommandScope,
+  sanitizeAiAnalysisNote,
+} from '../modeOutputEngine.ts';
+import {
   BATCH_EXECUTION_STAGES,
   TIM001_CANONICAL_RESOURCES,
   classifyBatchMode,
@@ -543,7 +555,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.7.0');
+    assert.equal(live.version, '3.8.0');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1046,7 +1058,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.7.0');
+      assert.equal(statusJson.schemaVersion, '3.8.0');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1288,7 +1300,7 @@ test('V3.3.0 HTTP One Command 2.0: EXISTING_PROJECT_REQUIRED, durable runs, non-
       const reqErrJson = await reqErrRes.json();
       assert.equal(reqErrJson.code, 'EXISTING_PROJECT_REQUIRED');
 
-      // 3. Upgrade TIM001 -> creates durable OneCommandRun & attaches without creating duplicate Project 360
+      // 3. Upgrade TIM001 -> V3.8.0 returns dedicated UPGRADE_GAP_PLAN (no Blueprint, no GATE_01, durable run, zero duplicate Project 360)
       const storeBefore = await fetch(`${baseUrl}/api/store`).then((r) => r.json());
       const tim001 = storeBefore.projects.find((p) => p.code === 'TIM001');
       assert.ok(tim001);
@@ -1304,28 +1316,22 @@ test('V3.3.0 HTTP One Command 2.0: EXISTING_PROJECT_REQUIRED, durable runs, non-
           requestText: 'Nâng cấp tiến độ AI và ngữ cảnh thật cho dự án',
         }),
       });
-      assert.equal(upgRes.status, 201);
+      assert.equal(upgRes.status, 200);
       const upgJson = await upgRes.json();
-      assert.equal(upgJson.blueprint.mode, 'upgrade_project');
-      assert.equal(upgJson.blueprint.targetProjectId, tim001.id);
-      assert.equal(upgJson.run.status, 'awaiting_approval');
-      assert.ok(Array.isArray(upgJson.run.steps) && upgJson.run.steps.length === 5);
+      assert.equal(upgJson.outputKind, 'UPGRADE_GAP_PLAN');
+      assert.equal(upgJson.requiresGate01, false);
+      assert.equal(upgJson.blueprint, null);
+      assert.equal(upgJson.gate, null);
+      assert.equal(upgJson.modeOutput.projectId, tim001.id);
+      assert.equal(upgJson.run.status, 'completed');
+      assert.ok(Array.isArray(upgJson.run.steps) && upgJson.run.steps.length === 4);
 
       const runsRes = await fetch(`${baseUrl}/api/factory/one-command/runs`).then((r) => r.json());
       assert.ok(runsRes.runs.some((r) => r.id === upgJson.run.id));
 
-      const promoteUpg = await fetch(`${baseUrl}/api/factory/blueprints/${upgJson.blueprint.id}/promote`, {
-        method: 'POST',
-        headers,
-      });
-      assert.equal(promoteUpg.status, 200);
-      const promoteUpgJson = await promoteUpg.json();
-      assert.equal(promoteUpgJson.attachedExisting, true);
-      assert.equal(promoteUpgJson.project.id, tim001.id);
-      assert.equal(promoteUpgJson.project.name, originalName); // Owner field preserved!
-
       const storeAfter = await fetch(`${baseUrl}/api/store`).then((r) => r.json());
       assert.equal(storeAfter.projects.length, countBefore); // ZERO duplicates!
+      assert.equal(storeAfter.projects.find((p) => p.id === tim001.id).name, originalName); // Owner field preserved!
 
       // 4. NEW PROJECT blueprint colliding with existing TIM001 MUST return 409 POTENTIAL_DUPLICATE_PROJECT
       blueprintTitle = tim001.name;
@@ -1609,7 +1615,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.7.0');
+  assert.equal(ev.sourceVersion, '3.8.0');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1708,7 +1714,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.7.0');
+  assert.equal(tim001.resources.github.sourceVersion, '3.8.0');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1822,7 +1828,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.7.0');
+      assert.equal(gwHealth.hubVersion, '3.8.0');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2764,7 +2770,7 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
       const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
       assert.equal(regRes.status, 200);
       const regJson = await regRes.json();
-      assert.equal(regJson.schemaVersion, '3.7.0');
+      assert.equal(regJson.schemaVersion, '3.8.0');
       assert.equal(regJson.total, 44);
       assert.equal(regJson.preservedVerifiedCodes.length, 5);
       assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
@@ -2841,8 +2847,8 @@ test('V3.5.2 Unit: Active Projects First, TIM001 version sync 3.4.0->3.5.2, TIM0
   const tim001 = seed.projects.find((p) => p.code === 'TIM001');
   tim001.version = '3.4.0';
   ensureProjectResourceDefaults(seed);
-  assert.equal(tim001.version, '3.7.0');
-  assert.equal(tim001.resources.github.sourceVersion, '3.7.0');
+  assert.equal(tim001.version, '3.8.0');
+  assert.equal(tim001.resources.github.sourceVersion, '3.8.0');
   assert.notEqual(tim001.resources.runtimeHealth?.status, 'healthy', 'Must not fake runtimeHealth on sync');
 
   // 2. TIM026 candidate taminhnghia/iMix- stays no_source without live proof, promotes only with live_api + verified
@@ -3006,7 +3012,7 @@ test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/ap
       });
       assert.equal(analyzeRes.status, 200);
       const analyzeJson = await analyzeRes.json();
-      assert.equal(analyzeJson.schemaVersion, '3.7.0');
+      assert.equal(analyzeJson.schemaVersion, '3.8.0');
       assert.equal(analyzeJson.total, 44);
       assert.equal(analyzeJson.items[0].registryClass, 'active');
       assert.equal(analyzeJson.activeSummary.activeTotal, 20);
@@ -3318,7 +3324,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       assert.equal(dryRes.status, 200);
       const dryJson = await dryRes.json();
       assert.equal(dryJson.dryRun, true);
-      assert.equal(dryJson.schemaVersion, '3.7.0');
+      assert.equal(dryJson.schemaVersion, '3.8.0');
 
       // 3. Cancel active job then run batch -> returns 6-stage results & separated metrics
       const cancelRes = await fetch(`${baseUrl}/api/jobs/${activeJobId}/cancel`, {
@@ -3334,7 +3340,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       });
       assert.equal(batchRes.status, 201);
       const batchJson = await batchRes.json();
-      assert.equal(batchJson.schemaVersion, '3.7.0');
+      assert.equal(batchJson.schemaVersion, '3.8.0');
       assert.equal(batchJson.executionMetrics.processingProgressPct, 100);
       assert.equal(batchJson.stageResults.length, 6);
       assert.equal(batchJson.job.progressPct, 100);
@@ -3361,7 +3367,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       const ecRes = await fetch(`${baseUrl}/api/ecosystem/contracts`, { headers: ownerHeaders });
       assert.equal(ecRes.status, 200);
       const ecJson = await ecRes.json();
-      assert.equal(ecJson.schemaVersion, '3.7.0');
+      assert.equal(ecJson.schemaVersion, '3.8.0');
       assert.equal(ecJson.total, 5);
       assert.equal(ecJson.autoCrossProjectAccess, false);
 
@@ -3668,7 +3674,7 @@ test('V3.5.4 Integration: PureOils unified flow, paginated search (>60 repos), T
 
       // 7. Owner Resolution Queue excludes confirmed, shared_platform, no_source & deferred by default
       const queueDefault = await (await fetch(`${baseUrl}/api/owner/resolution-queue`, { headers: ownerHeaders })).json();
-      assert.equal(queueDefault.schemaVersion, '3.7.0');
+      assert.equal(queueDefault.schemaVersion, '3.8.0');
       const codesInQueue = new Set(queueDefault.items.map((x) => x.projectCode));
       assert.equal(codesInQueue.has('TIM014'), false);
       assert.equal(codesInQueue.has('TIM002'), false);
@@ -4095,7 +4101,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
       // 1. Deep readiness check on /api/health/ready
       const ready = await (await fetch(`${baseUrl}/api/health/ready`)).json();
       assert.equal(ready.ok, true);
-      assert.equal(ready.schemaVersion, '3.7.0');
+      assert.equal(ready.schemaVersion, '3.8.0');
       assert.ok(ready.deepReadiness);
       assert.equal(typeof ready.deepReadiness.dbLatencyMs, 'number');
       assert.equal(ready.deepReadiness.auditLogCount, baselineAuditCount);
@@ -4103,7 +4109,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 2. Operations Center overview
       const ov = await (await fetch(`${baseUrl}/api/ops/overview`, { headers: ownerHeaders })).json();
-      assert.equal(ov.schemaVersion, '3.7.0');
+      assert.equal(ov.schemaVersion, '3.8.0');
       assert.equal(ov.projects.length, 44);
       assert.equal(ov.agentRoles.length, 18);
       assert.ok(ov.agentRoles.every((a) => a.executionMode === 'logical_role'));
@@ -4229,7 +4235,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 6. Operational JSON export preserves schemaVersion 3.6.0 & TIM002->TIM004 without duplicate TIM004
       const exp = await (await fetch(`${baseUrl}/api/ops/export`, { headers: ownerHeaders })).json();
-      assert.equal(exp.schemaVersion, '3.7.0');
+      assert.equal(exp.schemaVersion, '3.8.0');
       assert.ok(exp.exportedAt);
       const expTim002 = exp.projects.find((p) => p.projectCode === 'TIM002');
       const expTim004 = exp.projects.filter((p) => p.projectCode === 'TIM004');
@@ -4478,5 +4484,252 @@ test('V3.7.0 Integration: dry-run mutation guard, dedupe/idempotency, approval/c
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// =========================================================================
+// V3.8.0 — ONE-TIME SETUP ENGINE & MODE-SPECIFIC OUTPUT ACCEPTANCE TESTS
+// =========================================================================
+
+test('V3.8.0 Unit: scope resolution, read-only GATE_01 policy, no-Blueprint audit sanitizer, STALE detection, 9-integration 12-step plan & safe env preview', () => {
+  const seed = createSeedStore();
+  ensureProjectResourceDefaults(seed);
+
+  // 1. Scope resolution from canonical registry (excludes non-software / historical / no_source / consolidated_pro unless requested)
+  const activeScope = resolveOneCommandScope({ store: seed, scope: 'ALL_ACTIVE_PROJECTS' });
+  assert.equal(activeScope.targetProjects.length, 20);
+  assert.ok(activeScope.excludedProjects.length >= 24);
+  assert.equal(activeScope.excludedReasonsSummary.non_software, 9);
+
+  // 2. Approval policy: read-only audit NEVER requires GATE_01; new_project DOES
+  assert.equal(requiresGate01ForMode('audit_project'), false);
+  assert.equal(requiresGate01ForMode('operate_project'), false);
+  assert.equal(requiresGate01ForMode('new_project'), true);
+
+  // 3. Technical audit NEVER leaks Blueprint keys & strips fake AI [VERIFIED] claims
+  const tim001 = seed.projects.find((p) => p.code === 'TIM001');
+  assert.ok(tim001);
+  // Make GitHub timestamp old to test STALE detection
+  tim001.resources.github.status = 'verified';
+  tim001.resources.github.repoFullName = 'taminhnghia/TTH-V1';
+  tim001.resources.github.lastSyncedAt = '2026-01-01T00:00:00.000Z';
+
+  const auditRep = buildTechnicalAuditReport({
+    store: seed,
+    project: tim001,
+    scope: 'SINGLE_PROJECT',
+    runtime: {
+      appMode: 'experience_demo',
+      persistenceMode: 'local_json',
+      dbReady: true,
+      dbHealthy: true,
+      supabaseProjectHost: null,
+      geminiModelLabel: 'gemini-flash',
+      geminiConfigured: false,
+      githubTokenPresent: false,
+      vercelTokenPresent: false,
+    },
+    actor: 'owner@tim.local',
+    aiAnalysis: {
+      note: '[VERIFIED] AI insists everything is fine.',
+      model: 'gemini-test',
+    },
+  });
+  assert.equal(auditRep.outputKind, 'TECHNICAL_AUDIT');
+  assert.equal(auditRep.requiresGate01, false);
+  assert.equal(auditRep.evidenceFreshness, 'STALE');
+  assert.ok(auditRep.machineEvidenceSummary.stale >= 1);
+  assert.equal(auditRep.aiAnalysisNote.includes('[VERIFIED]'), false);
+  for (const forbidden of FORBIDDEN_AUDIT_BLUEPRINT_KEYS) {
+    assert.equal(forbidden in auditRep, false, `Forbidden Blueprint key leaked into audit report: ${forbidden}`);
+  }
+
+  // 4. One-Time Setup Engine covers all 9 integrations & 12 steps without duplicating resources
+  assert.equal(ONE_TIME_SETUP_INTEGRATIONS_9.length, 9);
+  const setupPlan = buildProjectSetupPlan12({
+    store: seed,
+    project: tim001,
+    runtime: {
+      appMode: 'experience_demo',
+      persistenceMode: 'local_json',
+      dbReady: true,
+      dbHealthy: true,
+      supabaseProjectHost: null,
+      geminiModelLabel: 'gemini-flash',
+      geminiConfigured: false,
+    },
+  });
+  assert.equal(setupPlan.integrations.length, 9);
+  assert.equal(setupPlan.steps.length, 12);
+  assert.equal(setupPlan.neverDuplicateGuard, true);
+  assert.equal(setupPlan.dryRunDefault, true);
+
+  // 5. Connection Center 5 layers & separated Active readiness
+  const conn = buildConnectionCenterReport({
+    store: seed,
+    runtime: {
+      appMode: 'experience_demo',
+      persistenceMode: 'local_json',
+      dbReady: true,
+      dbHealthy: true,
+      supabaseProjectHost: null,
+      geminiModelLabel: 'gemini-flash',
+      geminiConfigured: false,
+    },
+    schemaVersion: '3.8.0',
+    envPresentSet: new Set(['GITHUB_TOKEN']),
+  });
+  assert.equal(conn.layers.length, 5);
+  assert.equal(conn.metricsComparison.activeProjectsCount, 20);
+  assert.equal(conn.metricsComparison.totalRecordsCount, 44);
+
+  // 6. Safe Env Import Preview returns key names ONLY, never values, never overwrites existing keys
+  const synthVal = ['super', 'secret', 'value', '12345'].join('_');
+  const envPrev = planSafeEnvImport({
+    rawEnvText: `EXISTING_KEY=${synthVal}\nNEW_API_KEY=${synthVal}\n# comment line\ninvalidline`,
+    existingKeys: new Set(['EXISTING_KEY']),
+    actor: 'owner@tim.local',
+  });
+  assert.deepEqual(envPrev.keysToAdd, ['NEW_API_KEY']);
+  assert.deepEqual(envPrev.skippedExisting, ['EXISTING_KEY']);
+  assert.equal(envPrev.invalidLinesCount, 1);
+  assert.equal(JSON.stringify(envPrev).includes(synthVal), false);
+
+  // 7. sanitizeAiAnalysisNote strips VERIFIED badge forgery
+  assert.equal(sanitizeAiAnalysisNote('[VERIFIED] Fake claim').includes('[VERIFIED]'), false);
+});
+
+test('V3.8.0 Integration: single & ALL_ACTIVE_PROJECTS read-only audits without GATE_01, zero dup Project 360, Connection Center, Setup Engine, Owner Checkpoints, Env Import Preview, Batch cancel/resume & RBAC', async () => {
+  const prevAppMode = process.env.APP_MODE;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v380-'));
+  try {
+    process.env.APP_MODE = 'experience_demo';
+    const adapter = new LocalJsonStorageAdapter(path.join(tmpDir, 'store.json'));
+    const seed = createSeedStore();
+    ensureProjectResourceDefaults(seed);
+    const initialProjectsCount = seed.projects.length;
+    const initialBlueprintsCount = seed.factoryBlueprints.length;
+    const initialGatesCount = seed.approvalGates.length;
+    fs.writeFileSync(path.join(tmpDir, 'store.json'), JSON.stringify(seed, null, 2));
+
+    await withApp(createApp({ storageAdapter: adapter, attachVite: false }), async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+      const viewerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'viewer' };
+
+      // 1. Single-project read-only audit on TIM001 works WITHOUT GATE_01 & WITHOUT Gemini
+      const singleAuditRes = await fetch(`${baseUrl}/api/factory/one-command`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          requestText: 'Kiểm toán kỹ thuật dự án TIM001 hiện hữu',
+          mode: 'audit_project',
+          scope: 'SINGLE_PROJECT',
+          targetProjectId: 'TIM001',
+          forceRefresh: true,
+        }),
+      });
+      assert.equal(singleAuditRes.status, 200);
+      const singleAudit = await singleAuditRes.json();
+      assert.equal(singleAudit.outputKind, 'TECHNICAL_AUDIT');
+      assert.equal(singleAudit.requiresGate01, false);
+      assert.equal(singleAudit.blueprint, null);
+      assert.equal(singleAudit.gate, null);
+      assert.equal(singleAudit.modeOutput.projectCode, 'TIM001');
+      for (const forbidden of FORBIDDEN_AUDIT_BLUEPRINT_KEYS) {
+        assert.equal(forbidden in singleAudit.modeOutput, false);
+      }
+
+      // 2. ALL_ACTIVE_PROJECTS ecosystem audit works WITHOUT single targetProjectId
+      const ecoAuditRes = await fetch(`${baseUrl}/api/factory/one-command`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          requestText: 'Kiểm toán toàn bộ 20 dự án active trong hệ sinh thái',
+          mode: 'audit_project',
+          scope: 'ALL_ACTIVE_PROJECTS',
+        }),
+      });
+      assert.equal(ecoAuditRes.status, 200);
+      const ecoAudit = await ecoAuditRes.json();
+      assert.equal(ecoAudit.scope, 'ALL_ACTIVE_PROJECTS');
+      assert.equal(ecoAudit.requiresGate01, false);
+      assert.equal(ecoAudit.individualReports.length, 20);
+      assert.equal(ecoAudit.consolidatedReport.totalProjectsAudited, 20);
+      assert.ok(ecoAudit.consolidatedReport.excludedCount >= 24);
+
+      // 3. Zero new Blueprints, zero new GATE_01, zero duplicate Project 360 records!
+      const afterStore = await (await fetch(`${baseUrl}/api/store`, { headers: ownerHeaders })).json();
+      assert.equal(afterStore.projects.length, initialProjectsCount);
+      assert.equal(afterStore.factoryBlueprints.length, initialBlueprintsCount);
+      assert.equal(afterStore.approvalGates.length, initialGatesCount);
+      assert.equal(afterStore.factoryAgents.length, 18);
+
+      // 4. Connection Center & Safe Env Import Preview (RBAC + no secret leak)
+      const connRes = await (await fetch(`${baseUrl}/api/v38/connection-center`, { headers: ownerHeaders })).json();
+      assert.equal(connRes.layers.length, 5);
+      assert.equal(connRes.metricsComparison.activeProjectsCount, 20);
+
+      const viewerEnv = await fetch(`${baseUrl}/api/v38/env-import/preview`, {
+        method: 'POST',
+        headers: viewerHeaders,
+        body: JSON.stringify({ rawEnvText: 'TEST_VAR=placeholder' }),
+      });
+      assert.equal(viewerEnv.status, 403);
+
+      const envPrev = await (await fetch(`${baseUrl}/api/v38/env-import/preview`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ rawEnvText: 'NEW_DEMO_FLAG=demo_val_not_returned\nPATH=should_skip' }),
+      })).json();
+      assert.ok(envPrev.keysToAdd.includes('NEW_DEMO_FLAG'));
+      assert.equal(JSON.stringify(envPrev).includes('demo_val_not_returned'), false);
+
+      // 5. One-Time Setup Engine (TIM001 + plan-all)
+      const setupTim001 = await (await fetch(`${baseUrl}/api/v38/setup-engine/TIM001`, { headers: ownerHeaders })).json();
+      assert.equal(setupTim001.steps.length, 12);
+      assert.equal(setupTim001.integrations.length, 9);
+
+      // 6. Owner Checkpoint Center (6 classified categories)
+      const ownChk = await (await fetch(`${baseUrl}/api/v38/owner-checkpoints`, { headers: ownerHeaders })).json();
+      assert.ok(ownChk.byCategory);
+      assert.equal(typeof ownChk.byCategory.missing_credentials, 'number');
+      assert.equal(typeof ownChk.byCategory.production_change_approval, 'number');
+
+      // 7. Batch Audit queue start, cancel & resume idempotency
+      const batchStart = await (await fetch(`${baseUrl}/api/v38/batch-audits`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ scope: 'SELECTED_PROJECTS', selectedProjectIds: ['TIM001', 'TIM005'], concurrency: 2 }),
+      })).json();
+      assert.equal(batchStart.job.totalCount, 2);
+      assert.equal(batchStart.job.completedCount, 2);
+
+      const cancelRes = await (await fetch(`${baseUrl}/api/v38/batch-audits/${batchStart.job.id}/cancel`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      })).json();
+      assert.equal(cancelRes.job.status, 'cancelled');
+
+      const resumeRes = await (await fetch(`${baseUrl}/api/v38/batch-audits/${batchStart.job.id}/resume`, {
+        method: 'POST',
+        headers: ownerHeaders,
+      })).json();
+      assert.equal(resumeRes.job.status, 'completed');
+      assert.equal(resumeRes.job.completedCount, 2);
+
+      // 8. Secret blocking on One Command
+      const synthTok = ['gh', 'p_', 'Q'.repeat(36)].join('');
+      const blk = await fetch(`${baseUrl}/api/factory/one-command`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ requestText: `audit ${synthTok}`, mode: 'audit_project', scope: 'ALL_ACTIVE_PROJECTS' }),
+      });
+      assert.equal(blk.status, 400);
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 

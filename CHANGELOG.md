@@ -1,5 +1,34 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.8.0 (2026-12-30) — One-Time Setup Engine & Autonomous Operations Hardening
+
+### Added & Upgraded
+- **One Command Scope Separation (`modeOutputEngine.ts`, `server.ts`, `src/components/FactoryView.tsx`)**:
+  - Separated operation mode from execution scope: `SINGLE_PROJECT`, `SELECTED_PROJECTS`, `ALL_ACTIVE_PROJECTS`, and `NEW_PROJECT`.
+  - Read-only ecosystem audits run across all 20 canonical active projects without requiring a single `targetProjectId`, excluding archived, merged, deleted, and non-software records unless explicitly requested, with zero duplicate Project 360 creation.
+- **Approval Workflow Hardening**:
+  - Read-only audits and monitoring (`audit_project`, `operate_project`) and dedicated planning outputs (`upgrade_project`, `fix_project`, `golive_project`) no longer create fake Blueprints or `GATE_01` gates; only `new_project` creates a `FactoryBlueprint` + `GATE_01`. Existing pending gates are preserved intact.
+- **Mode-Specific Output Engine (6 Dedicated Schemas, `modeOutputEngine.ts`)**:
+  - Implemented `BUSINESS_BLUEPRINT`, `UPGRADE_GAP_PLAN`, `TECHNICAL_AUDIT`, `INCIDENT_FIX_PLAN`, `GOLIVE_ASSESSMENT`, and `OPERATIONAL_REPORT`.
+  - `audit_project` strictly strips all Blueprint fields (`market`, `customers`, `competitors`, `businessModel`, `positioning`, `estimatedCostUsd`, `businessArch`, `uiUxPlan`), strips forged AI `[VERIFIED]` badges, works machine-only without Gemini, and produces individual reports plus a `ConsolidatedPortfolioAuditReport` for multi-project scopes.
+- **Live Context Freshness & SHA Alignment (`contextEngine.ts`)**:
+  - Added `checkedAt`, `cacheAgeMs`, `evidenceFreshness` (`FRESH` / `STALE` / `UNKNOWN`), `forceRefresh`, `branchHeadSha`, `ciCommitSha`, `vercelCommitSha`, and `shaAligned` (stale threshold 6h).
+- **One-Time Setup Engine, 5-Layer Connection Center & Safe Env Import Preview**:
+  - Added reusable 12-step setup plan across 9 integrations (`github`, `vercel`, `supabase`, `firebase`, `gemini`, `google_drive`, `payos`, `n8n`, `postiz`) via `GET /api/v38/setup-engine/:projectId` and `POST /api/v38/setup-engine/plan-all` (dry-run default, zero duplicate resources).
+  - Added `GET /api/v38/connection-center` separating 5 layers (`system`, `mapping`, `credentials`, `permissions`, `runtime`) and fixing `OverviewView.tsx` counters so active-project readiness is never diluted by non-active records.
+  - Added `POST /api/v38/env-import/preview` (RBAC `403`, key names only, never returns/stores secret values, never overwrites existing keys).
+- **Persistent Batch Audit Queue & Owner Checkpoint Center**:
+  - Added `GET/POST /api/v38/batch-audits`, `/:id/cancel`, and `/:id/resume` with bounded concurrency (`1–5`, default `3`), partial-failure tracking, and zero prompt cramming.
+  - Added `GET /api/v38/owner-checkpoints` classifying pending owner actions into 6 Vietnamese categories (`missing_permission`, `missing_credentials`, `ambiguous_resource_mapping`, `otp_account_verification`, `paid_service_approval`, `production_change_approval`).
+  - Fixed request-lifecycle mutex deadlock by exempting `/v38/` mutations handled via `commitStorePatch` from middleware lock acquisition.
+- **UI & Version Bump (`3.8.0`)**:
+  - Added `src/components/V38CommandPanels.tsx` under `OperationsCenterView.tsx` (`Kết nối & Setup V3.8`) and dedicated Mode-Specific Output Renderer in `FactoryView.tsx`.
+  - Bumped version to `3.8.0` only after local acceptance passed (`compile_applet` + `lint_applet` 0 errors, smoke + **40/40** reliability passing).
+
+### Migration & Rollback Notes
+- **Migration**: Non-breaking; all new `HubStore` fields (`modeReports`, `projectAuditReports`, `setupEnginePlans`, `v38BatchJobs`, `envImportHistory`) are optional and auto-initialize lazily. No SQL DDL migration, env rotation, or resource creation required.
+- **Rollback**: Revert commit / redeploy previous V3.7.0 build. Existing 44 project profiles, 18 AI agents, `TIM002 → TIM004` inheritance, confirmed mappings, pending approval gates, and audit history remain untouched.
+
 ## V3.7.0 (2026-12-30) — Autonomous Operations & AI Auto Repair
 
 ### Added & Upgraded

@@ -59,6 +59,7 @@ import {
   updateOpsHealthMonitorConfig,
 } from '../api.ts';
 import { formatDateTime } from '../i18n.ts';
+import { V38CommandPanels } from './V38CommandPanels.tsx';
 
 interface OperationsCenterViewProps {
   store: HubStore;
@@ -77,7 +78,8 @@ type OpsTab =
   | 'approvals_owner9'
   | 'agents_orch'
   | 'sync_pilot'
-  | 'logs_golive';
+  | 'logs_golive'
+  | 'v38_setup';
 
 const FRESHNESS_STYLE: Record<string, { label: string; cls: string }> = {
   fresh: { label: 'Mới (<24h)', cls: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900' },
@@ -113,6 +115,7 @@ const SAMPLE_COMMANDS = [
 export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
   store,
   lang,
+  role,
   onRefresh,
   onOpenProject,
   onNotify,
@@ -319,12 +322,12 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `tth-v${v37?.schemaVersion || '3.7.0'}-operations-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `tth-v${v37?.schemaVersion || '3.8.0'}-operations-export-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      onNotify(`Đã xuất báo cáo vận hành V${v37?.schemaVersion || '3.7.0'} (.json).`);
+      onNotify(`Đã xuất báo cáo vận hành V${v37?.schemaVersion || '3.8.0'} (.json).`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Xuất báo cáo JSON thất bại', 'error');
     }
@@ -493,7 +496,7 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
   const pending9 = finalization.filter((r) => r.currentDecision === 'pending').length;
   const openRepairs = (v37?.repairIncidents || []).filter((i) => i.status !== 'closed' && i.status !== 'dismissed');
   const awaitingApprovals = openRepairs.filter((i) => !i.ownerApproved && (i.pipelineStage === 'APPROVAL' || i.autonomyLevel >= 5));
-  const versionLabel = v37?.schemaVersion || dashboard?.schemaVersion || '3.7.0';
+  const versionLabel = v37?.schemaVersion || dashboard?.schemaVersion || '3.8.0';
 
   const tabs: Array<{ id: OpsTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
     { id: 'overview', label: 'Tổng quan', icon: Activity },
@@ -504,6 +507,7 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
     { id: 'agents_orch', label: 'Điều phối AI (18)', icon: Bot },
     { id: 'sync_pilot', label: 'GitHub & Vercel', icon: GitBranch },
     { id: 'logs_golive', label: 'Nhật ký & Go Live', icon: Rocket },
+    { id: 'v38_setup', label: 'Kết nối & Setup V3.8', icon: ShieldCheck },
   ];
 
   return (
@@ -1330,6 +1334,15 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {tab === 'v38_setup' && (
+        <V38CommandPanels
+          projects={store.projects}
+          lang={lang}
+          role={role}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

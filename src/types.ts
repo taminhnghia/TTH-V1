@@ -986,13 +986,22 @@ export type OneCommandMode =
   | 'golive_project'
   | 'operate_project';
 
-export type EvidenceConfidence = 'VERIFIED' | 'INFERRED' | 'UNKNOWN';
+export type EvidenceConfidence = 'VERIFIED' | 'INFERRED' | 'UNKNOWN' | 'STALE';
+
+export type OneCommandScope =
+  | 'SINGLE_PROJECT'
+  | 'SELECTED_PROJECTS'
+  | 'ALL_ACTIVE_PROJECTS'
+  | 'NEW_PROJECT';
 
 export interface ContextFact {
   source: 'github' | 'vercel' | 'supabase' | 'gemini' | 'project360';
   label: string;
   value: string;
   confidence: EvidenceConfidence;
+  checkedAt?: string | null;
+  cacheAgeMs?: number | null;
+  sourceRef?: string | null;
 }
 
 export interface NormalizedProjectContext {
@@ -1002,14 +1011,21 @@ export interface NormalizedProjectContext {
   projectCode: string | null;
   projectName: string | null;
   cacheHit: boolean;
+  cacheAgeMs?: number;
+  forceRefreshed?: boolean;
+  evidenceFreshness?: 'FRESH' | 'STALE' | 'UNKNOWN';
+  branchHeadSha?: string | null;
+  ciCommitSha?: string | null;
+  vercelCommitSha?: string | null;
+  shaAligned?: boolean | null;
   summaryLine: string;
-  counts: { verified: number; inferred: number; unknown: number };
+  counts: { verified: number; inferred: number; unknown: number; stale?: number };
   facts: ContextFact[];
   compactPromptText: string;
 }
 
 export interface OneCommandStep {
-  id: 'intent_detection' | 'context_collection' | 'ai_analysis' | 'blueprint_persist' | 'gate01_queue';
+  id: 'intent_detection' | 'context_collection' | 'ai_analysis' | 'blueprint_persist' | 'gate01_queue' | 'report_persist';
   label: string;
   status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
   startedAt?: string | null;
@@ -1023,6 +1039,10 @@ export interface OneCommandRun {
   idempotencyKey: string | null;
   requestText: string;
   mode: OneCommandMode;
+  scope?: OneCommandScope;
+  selectedProjectIds?: string[];
+  outputKind?: ModeOutputKind;
+  requiresGate01?: boolean;
   intentSource: 'explicit' | 'auto_detected';
   targetProjectId: string | null;
   targetProjectCode: string | null;
@@ -1035,11 +1055,13 @@ export interface OneCommandRun {
   cacheHitModelDiscovery?: boolean;
   blueprintId: string | null;
   gateId: string | null;
-  contextCounts: { verified: number; inferred: number; unknown: number };
+  contextCounts: { verified: number; inferred: number; unknown: number; stale?: number };
   errorCode: string | null;
   errorMessage: string | null;
   remediation: string | null;
   assignedAgents: string[];
+  modeOutput?: ModeSpecificOutput | null;
+  consolidatedReport?: ConsolidatedPortfolioAuditReport | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -1429,6 +1451,12 @@ export interface HubStore {
   automationSchedules?: AutomationScheduleConfig[];
   oneCommandHistory?: OneCommandRecord[];
   opsEventLogs?: OpsEventLogEntry[];
+  // V3.8.0 One-Time Setup Engine & Mode-Specific Output Engine
+  modeReports?: ModeSpecificOutput[];
+  projectAuditReports?: Record<string, TechnicalAuditReport[]>;
+  setupEnginePlans?: SetupEngineProjectPlan[];
+  v38BatchJobs?: V38BatchAuditJob[];
+  envImportHistory?: EnvImportAuditEntry[];
 }
 
 export interface PersistedAdapterVerification {
@@ -2602,6 +2630,411 @@ export interface V37OpsOverviewResponse {
     tim002SharedWith: string | null;
   };
 }
+
+// ============================================================
+// V3.8.0 — Mode-Specific Output, One-Time Setup & Batch Engine
+// ============================================================
+
+export type ModeOutputKind =
+  | 'BUSINESS_BLUEPRINT'
+  | 'UPGRADE_GAP_PLAN'
+  | 'TECHNICAL_AUDIT'
+  | 'INCIDENT_FIX_PLAN'
+  | 'GOLIVE_ASSESSMENT'
+  | 'OPERATIONAL_REPORT';
+
+export type AuditFindingStatus =
+  | 'PASS'
+  | 'FAIL'
+  | 'WARNING'
+  | 'UNKNOWN'
+  | 'NOT_APPLICABLE';
+
+export interface TechnicalAuditFinding {
+  id: string;
+  section: string;
+  status: AuditFindingStatus;
+  evidenceClass: EvidenceConfidence;
+  title: string;
+  detail: string;
+  source: string;
+  checkedAt: string | null;
+  cacheAgeMs: number | null;
+  nextAction: string;
+  responsibleAgent: string;
+  ownerActionRequired: boolean;
+}
+
+export interface TechnicalAuditReport {
+  id: string;
+  outputKind: 'TECHNICAL_AUDIT';
+  mode: 'audit_project';
+  scope: OneCommandScope;
+  projectId: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  lifecycleStatus: string;
+  operationalReadiness: 'READY' | 'PARTIAL' | 'NOT_READY' | 'UNKNOWN';
+  registryClass: ProjectRegistryClass | 'ECOSYSTEM';
+  generatedAt: string;
+  checkedAt: string;
+  evidenceFreshness: 'FRESH' | 'STALE' | 'UNKNOWN';
+  machineEvidenceSummary: {
+    pass: number;
+    fail: number;
+    warning: number;
+    unknown: number;
+    notApplicable: number;
+    verified: number;
+    inferred: number;
+    stale: number;
+  };
+  sections: {
+    auditScopeAndTarget: string;
+    currentLifecycleAndVersion: string;
+    githubRepositoryAndCommit: string;
+    ciActionsStatus: string;
+    vercelDeploymentAndDomain: string;
+    databaseAndMigrations: string;
+    authAndAccessControl: string;
+    environmentAndSecrets: string;
+    securityAndDataProtection: string;
+    codeQualityAndTesting: string;
+    uxAndResponsive: string;
+    dependenciesAndIntegrations: string;
+    risksAndBlockers: string[];
+    actionableRemediationPlan: string[];
+    ownerActionsAndAgents: string[];
+  };
+  findings: TechnicalAuditFinding[];
+  aiAnalysisNote: string | null;
+  aiAnalysisModel: string | null;
+  evidenceProvenance: 'machine_only' | 'machine_plus_ai_analysis';
+  requiresGate01: false;
+  createdBy: string;
+}
+
+export interface UpgradeGapReport {
+  id: string;
+  outputKind: 'UPGRADE_GAP_PLAN';
+  mode: 'upgrade_project';
+  scope: OneCommandScope;
+  projectId: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  generatedAt: string;
+  currentStateSummary: string;
+  targetObjective: string;
+  gaps: Array<{ area: string; current: string; target: string; severity: RiskLevel; evidenceClass: EvidenceConfidence }>;
+  upgradeSteps: string[];
+  regressionRisks: string[];
+  recommendedAgents: string[];
+  requiresApprovalForApply: boolean;
+  aiAnalysisNote: string | null;
+  aiAnalysisModel: string | null;
+  evidenceProvenance: 'machine_only' | 'machine_plus_ai_analysis';
+}
+
+export interface FixPlanReport {
+  id: string;
+  outputKind: 'INCIDENT_FIX_PLAN';
+  mode: 'fix_project';
+  scope: OneCommandScope;
+  projectId: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  generatedAt: string;
+  detectedIncidents: Array<{ id: string; category: string; severity: RiskLevel; title: string; status: string }>;
+  rootCauseHypotheses: string[];
+  isolatedRepairSteps: string[];
+  rollbackPlan: string;
+  verificationChecklist: string[];
+  recommendedAgents: string[];
+  dryRunDefault: true;
+  requiresApprovalForProd: true;
+  aiAnalysisNote: string | null;
+  aiAnalysisModel: string | null;
+  evidenceProvenance: 'machine_only' | 'machine_plus_ai_analysis';
+}
+
+export interface GoLiveAssessmentReport {
+  id: string;
+  outputKind: 'GOLIVE_ASSESSMENT';
+  mode: 'golive_project';
+  scope: OneCommandScope;
+  projectId: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  generatedAt: string;
+  productionReady: boolean;
+  dimensions: Array<{
+    key: 'linkage' | 'ci' | 'deployment' | 'runtime' | 'database' | 'auth' | 'commercial';
+    labelVi: string;
+    status: string;
+    evidenceClass: EvidenceConfidence;
+    detail: string;
+  }>;
+  blockers: string[];
+  preReleaseChecklist: string[];
+  rollbackReadiness: string;
+  ownerSignOffRequired: string[];
+  aiAnalysisNote: string | null;
+  aiAnalysisModel: string | null;
+  evidenceProvenance: 'machine_only' | 'machine_plus_ai_analysis';
+}
+
+export interface OperateMonitorReport {
+  id: string;
+  outputKind: 'OPERATIONAL_REPORT';
+  mode: 'operate_project';
+  scope: OneCommandScope;
+  projectId: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  generatedAt: string;
+  healthStatus: 'HEALTHY' | 'DEGRADED' | 'UNKNOWN' | 'NOT_APPLICABLE';
+  activeIncidentsCount: number;
+  schedulesConfigured: number;
+  costTelemetry: {
+    status: 'MEASURED' | 'UNKNOWN';
+    note: string;
+  };
+  monitoringObservations: string[];
+  optimizationActions: string[];
+  aiAnalysisNote: string | null;
+  aiAnalysisModel: string | null;
+  evidenceProvenance: 'machine_only' | 'machine_plus_ai_analysis';
+}
+
+export interface BlueprintOutputWrapper {
+  id: string;
+  outputKind: 'BUSINESS_BLUEPRINT';
+  mode: 'new_project';
+  scope: 'NEW_PROJECT';
+  blueprintId: string;
+  gateId: string | null;
+  generatedAt: string;
+  summary: string;
+}
+
+export type ModeSpecificOutput =
+  | BlueprintOutputWrapper
+  | UpgradeGapReport
+  | TechnicalAuditReport
+  | FixPlanReport
+  | GoLiveAssessmentReport
+  | OperateMonitorReport;
+
+export interface ConsolidatedPortfolioAuditReport {
+  id: string;
+  scope: 'SELECTED_PROJECTS' | 'ALL_ACTIVE_PROJECTS';
+  generatedAt: string;
+  totalProjectsAudited: number;
+  excludedCount: number;
+  excludedReasonsSummary: Record<string, number>;
+  totals: {
+    pass: number;
+    fail: number;
+    warning: number;
+    unknown: number;
+    notApplicable: number;
+    operationalReadyCount: number;
+    operationalPartialCount: number;
+    operationalNotReadyCount: number;
+    operationalUnknownCount: number;
+  };
+  topBlockers: Array<{ projectCode: string; title: string; severity: 'FAIL' | 'WARNING' | 'UNKNOWN'; nextAction: string }>;
+  projectSummaries: Array<{
+    projectId: string;
+    projectCode: string;
+    projectName: string;
+    lifecycleStatus: string;
+    operationalReadiness: 'READY' | 'PARTIAL' | 'NOT_READY' | 'UNKNOWN';
+    pass: number;
+    fail: number;
+    warning: number;
+    unknown: number;
+    evidenceFreshness: 'FRESH' | 'STALE' | 'UNKNOWN';
+    reportId: string;
+  }>;
+  aiAnalysisNote: string | null;
+  honestyBannerVi: string;
+}
+
+export type SetupEngineIntegrationId =
+  | 'github'
+  | 'vercel'
+  | 'supabase'
+  | 'firebase'
+  | 'gemini'
+  | 'google_drive'
+  | 'payos'
+  | 'n8n'
+  | 'postiz';
+
+export type SetupStep12State =
+  | 'VERIFIED'
+  | 'READY'
+  | 'NEEDS_OWNER'
+  | 'MISSING_CREDENTIAL'
+  | 'NOT_REQUIRED'
+  | 'UNKNOWN';
+
+export interface SetupEngineStep {
+  order: number;
+  code: string;
+  labelVi: string;
+  state: SetupStep12State;
+  detail: string;
+  reusedResource: string | null;
+  missingItems: string[];
+  ownerAction: string | null;
+}
+
+export interface SetupEngineIntegrationRow {
+  integrationId: SetupEngineIntegrationId;
+  label: string;
+  requiredForProject: boolean;
+  systemConfigured: boolean;
+  projectMapped: boolean;
+  reusedResourceId: string | null;
+  missingEnvNames: string[];
+  state: SetupStep12State;
+  notes: string;
+}
+
+export interface SetupEngineProjectPlan {
+  id: string;
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  registryClass: ProjectRegistryClass;
+  generatedAt: string;
+  integrations: SetupEngineIntegrationRow[];
+  steps: SetupEngineStep[];
+  completedStepsCount: number;
+  totalStepsCount: 12;
+  neverDuplicateGuard: true;
+  dryRunDefault: true;
+}
+
+export interface ConnectionCenterLayerMetric {
+  id: 'system' | 'mapping' | 'credentials' | 'permissions' | 'runtime';
+  labelVi: string;
+  connectedOrReady: number;
+  total: number;
+  unknownOrUnverified: number;
+  detailVi: string;
+}
+
+export interface ConnectionCenterReport {
+  schemaVersion: string;
+  generatedAt: string;
+  layers: ConnectionCenterLayerMetric[];
+  integrations: Array<{
+    id: SetupEngineIntegrationId;
+    label: string;
+    systemState: 'CONNECTED' | 'CONFIGURED' | 'NOT_CONFIGURED' | 'ERROR';
+    credentialPresent: boolean;
+    permissionVerified: 'VERIFIED' | 'UNVERIFIED' | 'NOT_CONFIGURED';
+    runtimeConnectivity: 'ONLINE' | 'NOT_PROBED' | 'OFFLINE' | 'UNKNOWN';
+    projectMappingsCount: number;
+    missingEnvNames: string[];
+    lastCheckedAt: string | null;
+    note: string;
+  }>;
+  metricsComparison: {
+    legacyAll44ReadinessPct: number;
+    activeOnlyOperationalReadinessPct: number;
+    activeProjectsCount: number;
+    totalRecordsCount: number;
+    nonSoftwareOrExcludedCount: number;
+    systemAdaptersConnected: number;
+    systemAdaptersTotal: number;
+    explanationVi: string;
+  };
+  lifecycleBreakdown: {
+    active: number;
+    consolidated_pro: number;
+    historical: number;
+    no_source: number;
+    non_software: number;
+  };
+}
+
+export type OwnerCheckpointCategory =
+  | 'missing_permission'
+  | 'missing_credentials'
+  | 'ambiguous_resource_mapping'
+  | 'otp_account_verification'
+  | 'paid_service_approval'
+  | 'production_change_approval';
+
+export interface OwnerCheckpointClassifiedItem {
+  id: string;
+  category: OwnerCheckpointCategory;
+  categoryLabelVi: string;
+  priority: 'P0' | 'P1' | 'P2';
+  projectId: string | null;
+  projectCode: string | null;
+  title: string;
+  reasonVi: string;
+  instructionVi: string;
+  sourceType: 'gate' | 'resource' | 'service' | 'setup' | 'repair';
+  sourceId: string;
+  createdAt: string;
+}
+
+export interface OwnerCheckpointCenterReport {
+  generatedAt: string;
+  totalItems: number;
+  byCategory: Record<OwnerCheckpointCategory, number>;
+  items: OwnerCheckpointClassifiedItem[];
+  preservedCompletedNoteVi: string;
+}
+
+export interface V38BatchAuditItem {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled';
+  attempts: number;
+  reportId: string | null;
+  operationalReadiness: 'READY' | 'PARTIAL' | 'NOT_READY' | 'UNKNOWN' | null;
+  error: string | null;
+  updatedAt: string;
+}
+
+export interface V38BatchAuditJob {
+  id: string;
+  scope: 'SELECTED_PROJECTS' | 'ALL_ACTIVE_PROJECTS';
+  mode: OneCommandMode;
+  status: 'queued' | 'running' | 'paused' | 'cancelled' | 'completed' | 'partial_failed';
+  concurrency: number;
+  totalCount: number;
+  completedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  deduplicatedIncidentsCount: number;
+  cancelRequested: boolean;
+  items: V38BatchAuditItem[];
+  consolidatedReportId: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface EnvImportAuditEntry {
+  id: string;
+  keysToAdd: string[];
+  skippedExisting: string[];
+  invalidLinesCount: number;
+  dryRun: true;
+  importedBy: string;
+  at: string;
+}
+
 
 
 
