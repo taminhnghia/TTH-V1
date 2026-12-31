@@ -2420,7 +2420,7 @@ export function createSeedStore(): HubStore {
     meta: {
       initializedAt: NOW,
       mode: 'experience_demo',
-      schemaVersion: '3.9.0',
+      schemaVersion: '3.9.1',
     },
   };
   return ensureMasterPortfolio(base, buildDefaultReadiness);

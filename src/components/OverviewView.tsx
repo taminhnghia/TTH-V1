@@ -297,7 +297,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           aria-hidden="true"
           className="absolute inset-0 bg-gradient-to-r from-[#0B1E3B]/95 via-[#0B1E3B]/85 to-[#0B1E3B]/60"
         />
-        <div className="relative px-4 py-4 sm:px-5 sm:py-5 space-y-3">
+        <div className="relative px-4 py-3.5 sm:px-5 sm:py-4 space-y-2.5">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
             <div className="flex items-center gap-3 min-w-0">
               <img
@@ -315,7 +315,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     : tr(lang, 'Chế độ trải nghiệm · Dữ liệu cô lập an toàn', 'Experience Mode · Safely Isolated Data')}
                 </p>
                 <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-white">
-                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.9.0'} · Arcade Dashboard`}
+                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.9.1'} · Arcade Dashboard`}
                 </h1>
               </div>
             </div>

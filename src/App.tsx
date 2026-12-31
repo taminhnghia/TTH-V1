@@ -1388,7 +1388,7 @@ export default function App() {
           {[
             { id: 'overview' as ModuleId, icon: LayoutDashboard, labelVi: 'Tổng quan', labelEn: 'Home', matchExact: true },
             { id: 'portfolio' as ModuleId, group: 'projects' as NavGroupId, icon: FolderKanban, labelVi: 'Dự án', labelEn: 'Projects' },
-            { id: 'factory' as ModuleId, group: 'ai' as NavGroupId, icon: Sparkles, labelVi: 'One Command', labelEn: 'AI Hub', primary: true },
+            { id: 'factory' as ModuleId, group: 'ai' as NavGroupId, icon: Sparkles, labelVi: 'Lệnh AI', labelEn: 'AI Hub', primary: true },
             { id: 'approvals' as ModuleId, icon: ShieldAlert, labelVi: 'Phê duyệt', labelEn: 'Approvals', badge: totalApprovalPending, matchExact: true },
           ].map((item) => {
             const Icon = item.icon;

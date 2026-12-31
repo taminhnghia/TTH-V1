@@ -1813,3 +1813,72 @@ export function runSandboxAppApi(idea: string): Promise<{
   });
 }
 
+// --- V3.9.1: Signature Premium Design Engine API ---
+
+export interface DesignOverviewResponse {
+  schemaVersion: string;
+  targetScore: number;
+  industries: import('./types.ts').DesignIndustryProfile[];
+  reviewAgents: import('./types.ts').DesignReviewAgentMapping[];
+  rubric: import('./types.ts').SignatureQualityCriterion[];
+  imageGenerationCapability: 'CONFIGURED_NOT_LIVE_VERIFIED' | 'MANUAL_REQUIRED';
+  state: import('./types.ts').DesignStudioState;
+  latestPreviewHtml: string | null;
+}
+
+export function fetchDesignOverview(): Promise<DesignOverviewResponse> {
+  return apiRequest('/api/v391/design/overview');
+}
+
+export function generateDesignKitApi(payload: {
+  idea: string;
+  projectId?: string | null;
+  industryId?: import('./types.ts').DesignIndustryId | null;
+  preserveExistingCip?: boolean;
+  existingLogoUrl?: string | null;
+  existingAccentHex?: string | null;
+}): Promise<{
+  schemaVersion: string;
+  brandKit: import('./types.ts').DesignBrandKit;
+  designSystem: import('./types.ts').DesignSystemSpec;
+  uxReport: import('./types.ts').UxIntelligenceSpec;
+  assetPlan: import('./types.ts').VisualAssetPlan;
+  previewHtml: string;
+}> {
+  return apiRequest('/api/v391/design/generate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function auditDesignQualityApi(payload?: {
+  scores?: Record<string, { score: number | null; evidenceRef?: string | null; noteVi?: string }>;
+  criticalSecurityIssue?: boolean;
+  criticalFunctionalIssue?: boolean;
+  dataLossRisk?: boolean;
+}): Promise<{
+  schemaVersion: string;
+  evaluation: import('./types.ts').SignatureQualityEvaluation;
+}> {
+  return apiRequest('/api/v391/design/audit', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export function improveDesignLoopApi(payload: {
+  brandKitId?: string;
+  maxIterations?: number;
+  tokenBudget?: number;
+  evidenceScores?: Record<string, { score: number | null; evidenceRef?: string | null; noteVi?: string }>;
+}): Promise<{
+  schemaVersion: string;
+  run: import('./types.ts').DesignImprovementRun;
+}> {
+  return apiRequest('/api/v391/design/improve', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+

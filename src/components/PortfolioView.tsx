@@ -489,14 +489,14 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                       : tr(lang, 'Theo dõi vận hành', 'Monitor operations');
                   return (
                     <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-2 px-3 font-mono font-semibold text-slate-900 dark:text-white whitespace-nowrap">{p.code}</td>
-                      <td className="py-2 px-3 max-w-[220px]">
+                      <td className="py-1.5 px-3 font-mono font-semibold text-slate-900 dark:text-white whitespace-nowrap">{p.code}</td>
+                      <td className="py-1.5 px-3 max-w-[220px]">
                         <p className="font-semibold text-slate-900 dark:text-white truncate">{p.name}</p>
                         <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
                           v{p.version || '0.0.0'} · {linkCount} repo{latestOrch ? ` · Orch ${latestOrch.progressPct}%` : ''}
                         </p>
                       </td>
-                      <td className="py-2 px-3 tabular-nums whitespace-nowrap">
+                      <td className="py-1.5 px-3 tabular-nums whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <div className="w-12 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
                             <div className="h-full bg-blue-600" style={{ width: `${Math.min(100, Math.max(0, p.progress || 0))}%` }} />
@@ -504,7 +504,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                           <span className="font-mono text-[11px] text-slate-700 dark:text-slate-200">{Math.round(p.progress || 0)}%</span>
                         </div>
                       </td>
-                      <td className="py-2 px-3 font-mono text-[10px] whitespace-nowrap">
+                      <td className="py-1.5 px-3 font-mono text-[10px] whitespace-nowrap">
                         <span className={ghState === 'OK' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}>GH:{ghState}</span>
                         {' · '}
                         <span className={ciState === 'PASS' ? 'text-emerald-700 dark:text-emerald-400' : ciState === 'FAIL' ? 'text-rose-700 dark:text-rose-400' : 'text-slate-400'}>CI:{ciState}</span>
@@ -513,12 +513,12 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                         {' · '}
                         <span className={dbState === 'OK' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}>DB:{dbState}</span>
                       </td>
-                      <td className="py-2 px-3">
+                      <td className="py-1.5 px-3">
                         <select
                           value={p.classification || 'needs_review'}
                           disabled={role === 'viewer'}
                           onChange={(e) => handleClassify(p.id, { classification: e.target.value as ProjectClassification })}
-                          className="rounded border border-slate-200 dark:border-slate-700 bg-transparent px-1.5 py-0.5 text-[11px] max-w-[145px]"
+                          className="rounded border border-slate-200 dark:border-slate-700 bg-transparent px-1.5 py-0.5 text-[11px] min-w-[155px] max-w-[190px]"
                         >
                           {(Object.keys(CLASSIFICATION_LABELS) as ProjectClassification[]).map((k) => (
                             <option key={k} value={k} className="text-slate-900 bg-white dark:text-white dark:bg-slate-900">
@@ -527,15 +527,15 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                           ))}
                         </select>
                       </td>
-                      <td className={`py-2 px-3 font-medium whitespace-nowrap ${LIFECYCLE_LABELS[p.status]?.tone || 'text-slate-600'}`}>
+                      <td className={`py-1.5 px-3 font-medium whitespace-nowrap ${LIFECYCLE_LABELS[p.status]?.tone || 'text-slate-600'}`}>
                         {LIFECYCLE_LABELS[p.status]?.[lang] || p.status}
                       </td>
-                      <td className="py-2 px-3 max-w-[200px]">
+                      <td className="py-1.5 px-3 max-w-[200px]">
                         <p className={`text-[11px] truncate ${openIssues > 0 ? 'text-rose-700 dark:text-rose-400 font-medium' : 'text-slate-600 dark:text-slate-300'}`}>
                           {nextAction}
                         </p>
                       </td>
-                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                      <td className="py-1.5 px-3 text-right whitespace-nowrap">
                         <button onClick={() => onOpenProject(p)} className="text-blue-700 dark:text-blue-400 hover:underline font-medium cursor-pointer">
                           360°
                         </button>

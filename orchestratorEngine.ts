@@ -37,7 +37,7 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-export const V39_VERSION = '3.9.0';
+export const V39_VERSION = '3.9.1';
 export const DEFAULT_GLOBAL_TOKEN_BUDGET = 250_000;
 export const DEFAULT_GLOBAL_API_LIMIT = 500;
 export const SANDBOX_ROOT = path.resolve(os.tmpdir(), 'tth-v39-sandbox');
@@ -1187,7 +1187,7 @@ test('Sandbox sample app creates valid item and computes summary', () => {
     <h1>${safeTitle}</h1>
     <p class="sub">Ứng dụng mẫu được sinh trong sandbox cô lập từ ý tưởng: ${safeIdea}</p>
     <section class="metrics">
-      <div class="metric"><div class="label">Phiên bản</div><div class="val">V3.9.0</div></div>
+      <div class="metric"><div class="label">Phiên bản</div><div class="val">V3.9.1</div></div>
       <div class="metric"><div class="label">Trạng thái</div><div class="val">Sandbox</div></div>
       <div class="metric"><div class="label">Kiểm thử thật</div><div class="val">node --test</div></div>
     </section>
@@ -1457,7 +1457,7 @@ test('Customer Zero artifact exists and keeps production untouched', () => {
       tokensUsed = 900;
     } else if (task.phase === 'docs') {
       const reportMd = [
-        `# TIM TECH HUB V3.9.0 — Execution Evidence Report`,
+        `# TIM TECH HUB V3.9.1 — Execution Evidence Report`,
         ``,
         `- **Run ID:** ${run.id}`,
         `- **Project:** ${run.projectId}`,

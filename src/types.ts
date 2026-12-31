@@ -1477,6 +1477,8 @@ export interface HubStore {
   };
   // V3.9.0 Autonomous AI Orchestrator, Real Execution Engine & Durable Job Queue
   orchestratorState?: OrchestratorState;
+  // V3.9.1 Signature Premium Design Engine
+  designStudioState?: DesignStudioState;
 }
 
 export interface PersistedAdapterVerification {
@@ -3782,4 +3784,212 @@ export interface OrchestratorState {
   globalApiCallsUsed: number;
   globalApiCallsLimit: number;
 }
+
+// --- V3.9.1: Signature Premium Design Engine ---
+
+export type DesignIndustryId =
+  | 'ecommerce'
+  | 'erp'
+  | 'realestate'
+  | 'travel'
+  | 'education'
+  | 'recruitment'
+  | 'finance'
+  | 'news'
+  | 'fnb'
+  | 'saas'
+  | 'logistics'
+  | 'healthcare';
+
+export interface DesignColorPalette {
+  canvas: string;
+  surface: string;
+  border: string;
+  text: string;
+  muted: string;
+  accent: string;
+  accentText: string;
+}
+
+export interface DesignIndustryProfile {
+  id: DesignIndustryId;
+  nameVi: string;
+  nameEn: string;
+  keywords: string[];
+  positioningArchetypeVi: string;
+  personalityVi: string[];
+  displayFont: string;
+  bodyFont: string;
+  monoFont: string;
+  lightPalette: DesignColorPalette;
+  darkPalette: DesignColorPalette;
+  layoutPatternVi: string;
+  primaryFlowsVi: string[];
+  keyMetricsVi: string[];
+  photoDirectionVi: string;
+}
+
+export interface DesignBrandKit {
+  id: string;
+  projectCode: string | null;
+  productName: string;
+  industryId: DesignIndustryId;
+  industryNameVi: string;
+  preserveExistingCip: boolean;
+  logoLocked: boolean;
+  existingLogoUrl: string | null;
+  positioningVi: string;
+  targetAudienceVi: string;
+  personalityVi: string[];
+  visualLanguageVi: string;
+  logoConceptVi: string;
+  typography: {
+    displayFont: string;
+    bodyFont: string;
+    monoFont: string;
+    ruleVi: string;
+  };
+  lightPalette: DesignColorPalette;
+  darkPalette: DesignColorPalette;
+  iconographyVi: string;
+  photographyDirectionVi: string;
+  guidelinesVi: string[];
+  createdAt: string;
+}
+
+export interface DesignSystemSpec {
+  id: string;
+  brandKitId: string;
+  industryId: DesignIndustryId;
+  supportsLightDark: true;
+  spacingScalePx: number[];
+  radiusMath: {
+    outerPx: number;
+    innerPx: number;
+    containerPaddingPx: number;
+  };
+  breakpointsPx: {
+    mobile: number;
+    tablet: number;
+    laptop: number;
+    desktop: number;
+    wide: number;
+  };
+  componentsVi: string[];
+  interactionStatesVi: string[];
+  oneScreenPatternVi: string;
+  cssVariables: string;
+  generatedAt: string;
+}
+
+export interface UxIntelligenceSpec {
+  industryId: DesignIndustryId;
+  personasVi: string[];
+  journeyStagesVi: string[];
+  informationArchitectureVi: string[];
+  userFlowsVi: string[];
+  frictionPointsVi: string[];
+  accessibilityChecksVi: string[];
+  conversionOpportunitiesVi: string[];
+  oneScreenRulesVi: string[];
+}
+
+export interface VisualAssetSlot {
+  id: string;
+  labelVi: string;
+  strategy: 'PRESERVE_OFFICIAL' | 'VECTOR_SVG' | 'EXISTING_OR_MANUAL' | 'CSS_SVG_COMPOSED';
+  format: string;
+  loading: 'eager' | 'lazy';
+  status: 'AVAILABLE' | 'NEEDS_ASSET' | 'MANUAL_REQUIRED';
+}
+
+export interface VisualAssetPlan {
+  brandKitId: string;
+  imageGenerationCapability: 'CONFIGURED_NOT_LIVE_VERIFIED' | 'MANUAL_REQUIRED';
+  honestNoteVi: string;
+  slots: VisualAssetSlot[];
+  optimizationPoliciesVi: string[];
+}
+
+export interface DesignReviewAgentMapping {
+  roleKey: string;
+  titleVi: string;
+  mappedAgentId: string;
+  mappedAgentCode: string;
+  focusVi: string;
+  outputSchemaVi: string;
+  evidenceRequiredVi: string;
+}
+
+export interface SignatureQualityCriterion {
+  id: string;
+  labelVi: string;
+  labelEn: string;
+  maxPoints: number;
+  evidenceRequiredVi: string;
+}
+
+export interface SignatureQualityEvaluationItem {
+  criterionId: string;
+  labelVi: string;
+  score: number | null;
+  maxPoints: number;
+  status: 'VERIFIED' | 'NOT_EVALUATED';
+  evidenceRef: string | null;
+  noteVi: string;
+}
+
+export interface SignatureQualityEvaluation {
+  id: string;
+  schemaVersion: string;
+  evaluatedAt: string;
+  targetScore: number;
+  totalMaxPoints: number;
+  verifiedScore: number | null;
+  evaluatedWeightPct: number;
+  status: 'PASSED_SIGNATURE' | 'PARTIAL_EVIDENCE' | 'BELOW_TARGET' | 'NOT_EVALUATED' | 'DISQUALIFIED';
+  disqualified: boolean;
+  disqualifiersVi: string[];
+  meetsSignatureTarget: boolean;
+  items: SignatureQualityEvaluationItem[];
+}
+
+export interface DesignImprovementIteration {
+  iteration: number;
+  phasesCompleted: string[];
+  tokensUsed: number;
+  checkpointId: string;
+  scoreSnapshot: number | null;
+  status: 'passed' | 'checkpoint_saved';
+  noteVi: string;
+  at: string;
+}
+
+export interface DesignImprovementRun {
+  id: string;
+  brandKitId: string;
+  projectCode: string | null;
+  maxIterations: number;
+  iterationsCompleted: number;
+  tokenBudget: number;
+  tokensUsed: number;
+  autoUpgradeAllowed: false;
+  stopReason: 'target_reached' | 'max_iterations_reached' | 'token_budget_exhausted';
+  finalStatus: SignatureQualityEvaluation['status'];
+  finalScore: number | null;
+  iterations: DesignImprovementIteration[];
+  startedAt: string;
+  completedAt: string;
+}
+
+export interface DesignStudioState {
+  schemaVersion: string;
+  brandKits: DesignBrandKit[];
+  designSystems: DesignSystemSpec[];
+  uxReports: UxIntelligenceSpec[];
+  assetPlans: VisualAssetPlan[];
+  qualityReports: SignatureQualityEvaluation[];
+  improvementRuns: DesignImprovementRun[];
+}
+
 

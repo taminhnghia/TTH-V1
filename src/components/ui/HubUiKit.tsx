@@ -52,28 +52,28 @@ export const CenterCard: React.FC<CenterCardProps> = ({
   <button
     type="button"
     onClick={onClick}
-    className="group h-full w-full text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-[#0B1E3B]/50 dark:hover:border-blue-500/60 hover:shadow-sm transition-all flex flex-col justify-between gap-3 cursor-pointer"
+    className="group h-full w-full text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 hover:border-[#0B1E3B]/50 dark:hover:border-blue-500/60 hover:shadow-sm transition-all flex flex-col justify-between gap-2.5 cursor-pointer"
   >
-    <div className="space-y-2.5">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-[#0B1E3B] text-white dark:bg-blue-600 flex items-center justify-center shrink-0">
-            <Icon className="w-[18px] h-[18px]" />
-          </div>
-          <div className="min-w-0">
+    <div className="space-y-2">
+      <div className="flex items-start gap-2.5 min-w-0">
+        <div className="w-8 h-8 rounded-lg bg-[#0B1E3B] text-white dark:bg-blue-600 flex items-center justify-center shrink-0 mt-0.5">
+          <Icon className="w-[17px] h-[17px]" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
             <p className="font-mono text-[10px] font-semibold text-slate-400 tracking-wide">
               {indexLabel}
             </p>
-            <h3 className="text-[13px] font-semibold text-slate-900 dark:text-white truncate">
-              {title}
-            </h3>
+            {badgeText && (
+              <span className={`shrink-0 rounded border px-1.5 py-px text-[9.5px] font-mono font-medium leading-tight ${BADGE_TONES[badgeTone]}`}>
+                {badgeText}
+              </span>
+            )}
           </div>
+          <h3 className="text-[13px] font-semibold text-slate-900 dark:text-white leading-snug mt-0.5">
+            {title}
+          </h3>
         </div>
-        {badgeText && (
-          <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-mono font-medium ${BADGE_TONES[badgeTone]}`}>
-            {badgeText}
-          </span>
-        )}
       </div>
       <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400 line-clamp-2">
         {description}

@@ -165,6 +165,21 @@ import {
   runFullOrchestratorPipeline,
 } from './orchestratorEngine.ts';
 import {
+  DESIGN_ENGINE_VERSION,
+  DESIGN_REVIEW_AGENT_ROLES_8,
+  INDUSTRY_DESIGN_RULES_12,
+  SIGNATURE_QUALITY_RUBRIC_V391,
+  SIGNATURE_TARGET_SCORE,
+  analyzeUxIntelligence,
+  buildVisualAssetPlan,
+  createDefaultDesignStudioState,
+  evaluateSignatureQualityGate,
+  generateBrandIdentity,
+  generateDesignSystem,
+  renderDesignSystemPreviewHtml,
+  runDesignImprovementLoop,
+} from './designEngine.ts';
+import {
   AGENT_CAPABILITY_MAP,
   AUTONOMY_LEVELS_5,
   REPAIR_PIPELINE_STAGES,
@@ -304,7 +319,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.9.0';
+const SCHEMA_VERSION = '3.9.1';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1121,6 +1136,7 @@ export function createApp(options?: {
 
   const isExternalNonStoreMutation = (reqPath: string): boolean =>
     reqPath.startsWith('/v39/orchestrator/') ||
+    reqPath.startsWith('/v391/design/') ||
     reqPath.startsWith('/adapters/') && reqPath.endsWith('/probe') ||
     reqPath.startsWith('/factory/providers/') && reqPath.endsWith('/probe') ||
     (reqPath.startsWith('/projects/') && (
@@ -2134,7 +2150,7 @@ export function createApp(options?: {
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.9.0',
+          'User-Agent': 'TIM-TECH-HUB/3.9.1',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2547,7 +2563,7 @@ export function createApp(options?: {
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.9.0',
+              'User-Agent': 'TIM-TECH-HUB/3.9.1',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -12800,7 +12816,7 @@ export function createApp(options?: {
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.9.0',
+            'User-Agent': 'TIM-TECH-HUB/3.9.1',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),
@@ -14952,6 +14968,215 @@ export function createApp(options?: {
     });
 
     res.status(201).json({ schemaVersion: V39_VERSION, run });
+  });
+
+  // ============================================================================
+  // V3.9.1 — Signature Premium Design Engine
+  // ============================================================================
+
+  const ensureDesignStudioState = () => {
+    if (!store.designStudioState) {
+      store.designStudioState = createDefaultDesignStudioState();
+    }
+    return store.designStudioState;
+  };
+
+  app.get('/api/v391/design/overview', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const state = ensureDesignStudioState();
+    const latestKit = state.brandKits[0] || null;
+    const latestDs = latestKit ? state.designSystems.find((d) => d.brandKitId === latestKit.id) || null : null;
+    const latestPreviewHtml = latestKit && latestDs ? renderDesignSystemPreviewHtml(latestKit, latestDs) : null;
+    const imageCap = Boolean((process.env.GEMINI_API_KEY || '').trim())
+      ? 'CONFIGURED_NOT_LIVE_VERIFIED'
+      : 'MANUAL_REQUIRED';
+    res.json({
+      schemaVersion: DESIGN_ENGINE_VERSION,
+      targetScore: SIGNATURE_TARGET_SCORE,
+      industries: INDUSTRY_DESIGN_RULES_12,
+      reviewAgents: DESIGN_REVIEW_AGENT_ROLES_8,
+      rubric: SIGNATURE_QUALITY_RUBRIC_V391,
+      imageGenerationCapability: imageCap,
+      state,
+      latestPreviewHtml,
+    });
+  });
+
+  app.get('/api/v391/design/industries', (_req: Request, res: Response) => {
+    res.json({
+      schemaVersion: DESIGN_ENGINE_VERSION,
+      count: INDUSTRY_DESIGN_RULES_12.length,
+      industries: INDUSTRY_DESIGN_RULES_12,
+    });
+  });
+
+  app.get('/api/v391/design/preview/:kitId', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const state = ensureDesignStudioState();
+    const kit = state.brandKits.find((k) => k.id === req.params.kitId);
+    if (!kit) {
+      res.status(404).json({ error: 'Không tìm thấy Brand Kit.' });
+      return;
+    }
+    const ds = state.designSystems.find((d) => d.brandKitId === kit.id) || generateDesignSystem(kit);
+    const html = renderDesignSystemPreviewHtml(kit, ds);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline';");
+    res.send(html);
+  });
+
+  app.post('/api/v391/design/generate', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền tạo Brand Kit / Design System.` });
+      return;
+    }
+    const idea = typeof req.body?.idea === 'string' ? req.body.idea.trim() : '';
+    if (idea.length < 4) {
+      res.status(400).json({ error: 'Vui lòng mô tả ý tưởng hoặc yêu cầu sản phẩm tối thiểu 4 ký tự.' });
+      return;
+    }
+
+    const rawProjectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
+    const linkedProject = rawProjectId
+      ? store.projects.find((p) => !p.isDeleted && (p.id === rawProjectId || p.code === rawProjectId)) || null
+      : null;
+    const rawIndustryId = typeof req.body?.industryId === 'string' && req.body.industryId.trim()
+      ? (req.body.industryId.trim() as import('./src/types.ts').DesignIndustryId)
+      : null;
+    const existingLogoUrl =
+      typeof req.body?.existingLogoUrl === 'string' && req.body.existingLogoUrl.trim()
+        ? req.body.existingLogoUrl.trim()
+        : null;
+    const existingAccentHex =
+      typeof req.body?.existingAccentHex === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(req.body.existingAccentHex.trim())
+        ? req.body.existingAccentHex.trim()
+        : null;
+    const preserveExistingCip = Boolean(req.body?.preserveExistingCip || existingLogoUrl);
+
+    const brandKit = generateBrandIdentity({
+      idea,
+      projectCode: linkedProject?.code || (typeof req.body?.projectCode === 'string' ? req.body.projectCode.trim() : null),
+      projectName: linkedProject?.name || (typeof req.body?.projectName === 'string' ? req.body.projectName.trim() : null),
+      industryId: rawIndustryId,
+      preserveExistingCip,
+      existingLogoUrl,
+      existingAccentHex,
+    });
+    const designSystem = generateDesignSystem(brandKit);
+    const uxReport = analyzeUxIntelligence(brandKit);
+    const assetPlan = buildVisualAssetPlan(brandKit, process.env);
+    const previewHtml = renderDesignSystemPreviewHtml(brandKit, designSystem);
+
+    await commitStorePatch(() => {
+      const st = ensureDesignStudioState();
+      st.schemaVersion = DESIGN_ENGINE_VERSION;
+      st.brandKits = [brandKit, ...st.brandKits].slice(0, 30);
+      st.designSystems = [designSystem, ...st.designSystems].slice(0, 30);
+      st.uxReports = [uxReport, ...st.uxReports].slice(0, 30);
+      st.assetPlans = [assetPlan, ...st.assetPlans].slice(0, 30);
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'design.generate_kit',
+        resourceType: 'project',
+        resourceId: brandKit.id,
+        resourceName: brandKit.productName,
+        detail: `industry=${brandKit.industryId}, cipLocked=${brandKit.logoLocked}, project=${brandKit.projectCode || 'NEW'}`,
+        severity: 'info',
+      });
+    });
+
+    res.status(201).json({
+      schemaVersion: DESIGN_ENGINE_VERSION,
+      brandKit,
+      designSystem,
+      uxReport,
+      assetPlan,
+      previewHtml,
+    });
+  });
+
+  app.post('/api/v391/design/audit', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy Signature Quality Gate.` });
+      return;
+    }
+
+    const evaluation = evaluateSignatureQualityGate({
+      scores: req.body?.scores && typeof req.body.scores === 'object' ? req.body.scores : undefined,
+      criticalSecurityIssue: Boolean(req.body?.criticalSecurityIssue),
+      criticalFunctionalIssue: Boolean(req.body?.criticalFunctionalIssue),
+      dataLossRisk: Boolean(req.body?.dataLossRisk),
+    });
+
+    await commitStorePatch(() => {
+      const st = ensureDesignStudioState();
+      st.schemaVersion = DESIGN_ENGINE_VERSION;
+      st.qualityReports = [evaluation, ...st.qualityReports].slice(0, 30);
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'design.quality_audit',
+        resourceType: 'project',
+        resourceId: evaluation.id,
+        resourceName: 'Signature Quality Gate',
+        detail: `status=${evaluation.status}, score=${evaluation.verifiedScore ?? 'N/A'}/${evaluation.totalMaxPoints}, disqualified=${evaluation.disqualified}`,
+        severity: evaluation.disqualified ? 'warning' : 'info',
+      });
+    });
+
+    res.json({ schemaVersion: DESIGN_ENGINE_VERSION, evaluation });
+  });
+
+  app.post('/api/v391/design/improve', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy vòng lặp cải tiến thiết kế.` });
+      return;
+    }
+
+    const state = ensureDesignStudioState();
+    const kitId = typeof req.body?.brandKitId === 'string' ? req.body.brandKitId.trim() : '';
+    const brandKit = state.brandKits.find((k) => k.id === kitId) || state.brandKits[0] || null;
+    if (!brandKit) {
+      res.status(400).json({ error: 'Chưa có Brand Kit nào. Hãy tạo Brand Kit trước khi chạy vòng lặp cải tiến.' });
+      return;
+    }
+
+    const maxIterations = typeof req.body?.maxIterations === 'number' ? req.body.maxIterations : 3;
+    const tokenBudget = typeof req.body?.tokenBudget === 'number' ? req.body.tokenBudget : 12000;
+    const run = runDesignImprovementLoop({
+      brandKit,
+      maxIterations,
+      tokenBudget,
+      evidenceScores: req.body?.evidenceScores && typeof req.body.evidenceScores === 'object'
+        ? req.body.evidenceScores
+        : undefined,
+    });
+
+    await commitStorePatch(() => {
+      const st = ensureDesignStudioState();
+      st.schemaVersion = DESIGN_ENGINE_VERSION;
+      st.improvementRuns = [run, ...st.improvementRuns].slice(0, 30);
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'design.improvement_loop',
+        resourceType: 'project',
+        resourceId: run.id,
+        resourceName: brandKit.productName,
+        detail: `iterations=${run.iterationsCompleted}/${run.maxIterations}, stopReason=${run.stopReason}, tokens=${run.tokensUsed}/${run.tokenBudget}`,
+        severity: 'info',
+      });
+    });
+
+    res.status(201).json({ schemaVersion: DESIGN_ENGINE_VERSION, run });
   });
 
   // Unknown /api/* routes ALWAYS return JSON 404 (never index.html)

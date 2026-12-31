@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Wrench,
+  Palette,
 } from 'lucide-react';
 import {
   BarChart,
@@ -61,6 +62,7 @@ import {
 import { AutomatedFixEnginePanel, PromptDiffPanel } from './Smp05Workbench.tsx';
 import { PremiumFactoryPanel } from './PremiumFactoryPanel.tsx';
 import { OneCommandWorkspace } from './OneCommandWorkspace.tsx';
+import { DesignStudioView } from './DesignStudioView.tsx';
 
 const ONE_CMD_MODES: Array<{
   id: OneCommandMode;
@@ -104,7 +106,7 @@ interface FactoryViewProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-type FactoryTab = 'orchestrator_v39' | 'one_command' | 'agents' | 'dna_v39' | 'prompts' | 'fix_engine' | 'gateways' | 'iterations' | 'costs';
+type FactoryTab = 'orchestrator_v39' | 'design_studio' | 'one_command' | 'agents' | 'dna_v39' | 'prompts' | 'fix_engine' | 'gateways' | 'iterations' | 'costs';
 
 export const FactoryView: React.FC<FactoryViewProps> = ({
   store,
@@ -601,29 +603,30 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
   };
 
   const tabs: Array<{ id: FactoryTab; labelVi: string; labelEn: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'orchestrator_v39', labelVi: 'Orchestrator V3.9', labelEn: 'Orchestrator V3.9', icon: Cpu },
+    { id: 'orchestrator_v39', labelVi: 'Orchestrator', labelEn: 'Orchestrator', icon: Cpu },
+    { id: 'design_studio', labelVi: 'Design Studio', labelEn: 'Design Studio', icon: Palette },
     { id: 'one_command', labelVi: 'One Command 2.0', labelEn: 'One Command 2.0', icon: Sparkles },
-    { id: 'agents', labelVi: `Đội ngũ Agent (${store.factoryAgents.length})`, labelEn: `Multi-Agent (${store.factoryAgents.length})`, icon: Bot },
-    { id: 'dna_v39', labelVi: 'Product DNA & V3.9', labelEn: 'Product DNA & V3.9', icon: ShieldCheck },
-    { id: 'prompts', labelVi: 'Prompt Engine & Diff', labelEn: 'Prompt Engine & Diff', icon: FileCode2 },
-    { id: 'fix_engine', labelVi: 'Fix Engine & Logs', labelEn: 'Fix Engine & Logs', icon: Wrench },
+    { id: 'agents', labelVi: `Agent (${store.factoryAgents.length})`, labelEn: `Agents (${store.factoryAgents.length})`, icon: Bot },
+    { id: 'dna_v39', labelVi: 'Product DNA', labelEn: 'Product DNA', icon: ShieldCheck },
+    { id: 'prompts', labelVi: 'Prompt & Diff', labelEn: 'Prompts & Diff', icon: FileCode2 },
+    { id: 'fix_engine', labelVi: 'Fix Engine', labelEn: 'Fix Engine', icon: Wrench },
     { id: 'gateways', labelVi: 'Dev Gateway', labelEn: 'Dev Gateway', icon: Cpu },
     { id: 'iterations', labelVi: 'Auto Iteration', labelEn: 'Auto Iteration', icon: Repeat },
-    { id: 'costs', labelVi: 'AI Cost Control', labelEn: 'AI Cost Control', icon: Wallet },
+    { id: 'costs', labelVi: 'AI Cost', labelEn: 'AI Cost', icon: Wallet },
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            {tr(lang, 'AI Software Factory · V3.9.0', 'AI Software Factory · V3.9.0')}
+            {tr(lang, 'AI Software Factory · V3.9.1', 'AI Software Factory · V3.9.1')}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {tr(
               lang,
-              `One Command 2.0 (6 chế độ), Live Context thật từ GitHub/Vercel/Supabase/Gemini, ${store.factoryAgents.length} AI Agent phân công rõ ràng · Gemini: `,
-              `One Command 2.0 (6 modes), Live Context from GitHub/Vercel/Supabase/Gemini, ${store.factoryAgents.length} AI Agents · Gemini: `
+              `Orchestrator V3.9, Design Studio V3.9.1, One Command 2.0 & ${store.factoryAgents.length} AI Agent · Gemini: `,
+              `Orchestrator V3.9, Design Studio V3.9.1, One Command 2.0 & ${store.factoryAgents.length} AI Agents · Gemini: `
             )}
             <span className={geminiConfigured ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-400 font-medium'}>
               {geminiConfigured ? tr(lang, 'Sẵn sàng (Live)', 'Configured (Live)') : tr(lang, 'Chưa cấu hình', 'Not configured')}
@@ -639,8 +642,8 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
         </button>
       </div>
 
-      {/* Horizontal Tab Bar */}
-      <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800 w-fit">
+      {/* Horizontal Single-Row Scrollable Tab Bar */}
+      <div className="flex items-center gap-0.5 overflow-x-auto max-w-full p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800">
         {tabs.map((t) => {
           const Icon = t.icon;
           const active = tab === t.id;
@@ -648,13 +651,13 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 active
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3.5 h-3.5 shrink-0" />
               {lang === 'vi' ? t.labelVi : t.labelEn}
             </button>
           );
@@ -1790,6 +1793,25 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'design_studio' && (
+        <DesignStudioView
+          store={store}
+          lang={lang}
+          role={role}
+          onRefresh={onRefresh}
+          onNotify={onNotify}
+          onSendToOrchestrator={(draft, linkedProjectCode) => {
+            setIdeaText(draft);
+            if (linkedProjectCode) {
+              const found = store.projects.find((p) => p.code === linkedProjectCode || p.id === linkedProjectCode);
+              if (found) setTargetProjectId(found.id);
+            }
+            setTab('orchestrator_v39');
+            onNotify(tr(lang, 'Đã chuyển bản thiết kế sang Orchestrator V3.9.', 'Sent design brief to Orchestrator V3.9.'));
+          }}
+        />
       )}
     </div>
   );
