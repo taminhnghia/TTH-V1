@@ -3692,7 +3692,7 @@ export interface OrchestratorBlueprint {
 export interface OrchestratorCheckpoint {
   id: string;
   at: string;
-  reason: 'created' | 'task_completed' | 'owner_gate' | 'paused' | 'quota_exhausted' | 'recovered' | 'cancelled' | 'dead_letter' | 'completed';
+  reason: 'created' | 'task_completed' | 'owner_gate' | 'paused' | 'quota_exhausted' | 'recovered' | 'rolled_back' | 'cancelled' | 'dead_letter' | 'completed';
   completedTaskIds: string[];
   activeTaskId: string | null;
   noteVi: string;

@@ -156,6 +156,7 @@ import {
   approveOrchestratorCheckpoint,
   buildAgentContractsV39,
   buildOrchestratorPortfolioSummary,
+  computeIdeaIdempotencyKey,
   controlOrchestratorRun,
   createDefaultOrchestratorState,
   createOrchestratorRunFromIdea,
@@ -14538,12 +14539,23 @@ export function createApp(options?: {
     const adapters = state.lastAdapterProbe.length > 0
       ? state.lastAdapterProbe
       : await inspectExecutionAdapters();
+    const serverless = isVercelRuntime();
     res.json({
       schemaVersion: V39_VERSION,
       summary: buildOrchestratorPortfolioSummary(store),
       adapters,
       agents: buildAgentContractsV39(),
       runs: state.runs,
+      backgroundExecution: {
+        persistentAfterBrowserClose: false,
+        runtimeMode: serverless ? 'vercel_serverless' : 'node_express_single_process',
+        singleRequestPipelineCompletesOnNode: !serverless,
+        externalWorkerConfigured: false,
+        reasonVi: serverless
+          ? 'Trên Vercel Serverless, chưa có external durable worker nên tác vụ nhiều bước xếp hàng KHÔNG tự chạy tiếp sau khi đóng trình duyệt. Có thể tiếp tục lại từ checkpoint khi mở lại.'
+          : 'Môi trường hiện tại chạy Node Express đơn lẻ chưa gắn cron/queue ngoài: một lệnh chạy đồng bộ (Customer Zero/Sandbox App) hoàn tất trong request, còn các bước xếp hàng tiếp theo sẽ KHÔNG tự chạy nền sau khi đóng trình duyệt.',
+        recommendedFreePathVi: 'Triển khai external worker/cron miễn phí (VD: GitHub Actions workflow dispatch hoặc Supabase pg_cron + worker riêng) nếu cần chạy nền 24/7.',
+      },
       costControl: {
         totalTokensUsed: state.totalTokensUsed,
         globalTokenBudget: state.globalTokenBudget,
@@ -14638,10 +14650,12 @@ export function createApp(options?: {
         ? 'TIM001'
         : 'SANDBOX-APP';
     const providedIdemKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : undefined;
+    const forceNew = req.body?.forceNew === true;
+    const dedupKey = providedIdemKey || computeIdeaIdempotencyKey(projectId, mode, idea);
 
     const state = ensureOrchestratorState();
-    if (providedIdemKey) {
-      const existing = state.runs.find((r) => r.idempotencyKey === providedIdemKey);
+    if (!forceNew) {
+      const existing = state.runs.find((r) => r.idempotencyKey === dedupKey && r.status !== 'cancelled');
       if (existing) {
         res.status(200).json({ schemaVersion: V39_VERSION, run: existing, deduplicated: true });
         return;
@@ -14702,6 +14716,12 @@ export function createApp(options?: {
     const step = await executeNextOrchestratorStep({
       run,
       workerId: typeof req.body?.workerId === 'string' && req.body.workerId.trim() ? req.body.workerId.trim() : 'tth-local-worker-1',
+      globalQuota: {
+        totalTokensUsed: state.totalTokensUsed,
+        globalTokenBudget: state.globalTokenBudget,
+        globalApiCallsUsed: state.globalApiCallsUsed,
+        globalApiCallsLimit: state.globalApiCallsLimit,
+      },
     });
 
     await commitStorePatch(() => {
@@ -14730,8 +14750,8 @@ export function createApp(options?: {
       return;
     }
     const action = req.body?.action;
-    if (!['pause', 'resume', 'cancel', 'recover', 'simulate_quota_pause', 'restore_quota'].includes(action)) {
-      res.status(400).json({ error: 'Action phải là pause, resume, cancel, recover, simulate_quota_pause hoặc restore_quota.' });
+    if (!['pause', 'resume', 'cancel', 'recover', 'rollback', 'simulate_quota_pause', 'restore_quota'].includes(action)) {
+      res.status(400).json({ error: 'Action phải là pause, resume, cancel, recover, rollback, simulate_quota_pause hoặc restore_quota.' });
       return;
     }
     const state = ensureOrchestratorState();
@@ -14740,8 +14760,9 @@ export function createApp(options?: {
       res.status(404).json({ error: 'Không tìm thấy Orchestrator Run.' });
       return;
     }
+    const checkpointId = typeof req.body?.checkpointId === 'string' ? req.body.checkpointId.trim() : undefined;
     try {
-      controlOrchestratorRun({ run, action, actor });
+      controlOrchestratorRun({ run, action, actor, checkpointId });
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : 'Không thể thực hiện thao tác.' });
       return;
@@ -14828,13 +14849,23 @@ export function createApp(options?: {
         ? req.body.idea.trim()
         : 'Kiểm chứng TIM001: đọc metadata mã nguồn, đối chiếu target Product DNA 95/100, sinh gói review cô lập và chạy node --test thật.';
 
+    const preState = ensureOrchestratorState();
     const run = createOrchestratorRunFromIdea({
       idea,
       projectId: 'TIM001',
       mode: 'customer_zero',
       createdBy: actor,
     });
-    await runFullOrchestratorPipeline({ run, maxSteps: 10 });
+    await runFullOrchestratorPipeline({
+      run,
+      maxSteps: 10,
+      globalQuota: {
+        totalTokensUsed: preState.totalTokensUsed,
+        globalTokenBudget: preState.globalTokenBudget,
+        globalApiCallsUsed: preState.globalApiCallsUsed,
+        globalApiCallsLimit: preState.globalApiCallsLimit,
+      },
+    });
 
     await commitStorePatch(() => {
       const st = ensureOrchestratorState();
@@ -14877,13 +14908,23 @@ export function createApp(options?: {
         ? req.body.idea.trim()
         : 'Ứng dụng theo dõi đơn hàng & khách hàng thân thiết quán cà phê Việt Nam';
 
+    const preState = ensureOrchestratorState();
     const run = createOrchestratorRunFromIdea({
       idea,
       projectId: 'SANDBOX-APP',
       mode: 'sandbox_app',
       createdBy: actor,
     });
-    await runFullOrchestratorPipeline({ run, maxSteps: 10 });
+    await runFullOrchestratorPipeline({
+      run,
+      maxSteps: 10,
+      globalQuota: {
+        totalTokensUsed: preState.totalTokensUsed,
+        globalTokenBudget: preState.globalTokenBudget,
+        globalApiCallsUsed: preState.globalApiCallsUsed,
+        globalApiCallsLimit: preState.globalApiCallsLimit,
+      },
+    });
 
     await commitStorePatch(() => {
       const st = ensureOrchestratorState();

@@ -34,7 +34,15 @@
   - Artifacts: `index.html`, `appLogic.mjs`, `app.test.mjs`, `EVIDENCE_REPORT.md`
 
 ## 3. Automated Checks Summary
-Updated after final V3.9.0 test run (see assistant summary for live run counts).
+- `tsc --noEmit` (`npm run lint`): **PASS (0 errors)**
+- `vite build` (`npm run build`): **PASS**
+- `npm ci --no-audit --no-fund --dry-run` (clean dir, `package.json` & `package-lock.json` at `3.9.0`): **PASS**
+- Secret hygiene & fixture `@gmail.com` scan: **PASS**
+- `npm test` (`tests/smoke.test.mjs`): **16 / 16 PASS**
+- `npm run test:reliability` (`tests/reliability.test.mjs`, incl. Tests 50–51 V3.9.0): **51 / 51 PASS**
+- Playwright Desktop & Mobile E2E (via preinstalled Chromium `1247`): **6 / 6 PASS**
+- Live SSE stream (`GET /api/v39/orchestrator/stream`) & Customer Zero API (`POST /api/v39/orchestrator/customer-zero`): **PASS**
+- Data integrity (`data/tim-tech-hub.json`): `44` projects, `18` factoryAgents, `4` approvalGates, `meta.schemaVersion: "3.9.0"`
 
 ## 4. Owner Checklist & Rollback Plan
 - [ ] Sync changes to `taminhnghia/TTH-V1` via GitHub button and confirm GitHub Actions CI passes (verify + desktop/mobile Playwright).

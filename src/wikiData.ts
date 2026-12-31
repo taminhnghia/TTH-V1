@@ -101,30 +101,31 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     id: 'W03',
     slug: 'one-command',
     category: 'AI & Sản phẩm',
-    title: 'One Command 2.0',
-    summary: 'Cách tách biệt chế độ vận hành (Mode) và phạm vi thực thi (Scope) để kiểm soát chính xác.',
-    versionUpdated: '3.8.3',
-    linkedModules: [{ id: 'factory', label: 'Mở One Command 2.0' }],
+    title: 'One Command 2.0 & One Command Workspace (V3.9.0)',
+    summary: 'Kết hợp One Command 2.0 (tách Mode & Scope) với One Command Workspace V3.9.0 điều phối DAG, chạy kiểm thử cô lập và theo dõi tiến độ SSE realtime.',
+    versionUpdated: '3.9.0',
+    linkedModules: [{ id: 'factory', label: 'Mở One Command Workspace' }],
     sections: [
       {
         id: 'modes',
-        heading: '6 chế độ vận hành',
-        body: 'Hỗ trợ: Tạo dự án mới, Nâng cấp, Kiểm toán (chỉ đọc), Sửa lỗi, GoLive và Vận hành.',
+        heading: '6 chế độ One Command 2.0 & 4 chế độ Orchestrator V3.9.0',
+        body: 'One Command 2.0 hỗ trợ: Tạo dự án mới, Nâng cấp, Kiểm toán (chỉ đọc), Sửa lỗi, GoLive và Vận hành. Tab Orchestrator V3.9 bổ sung: Tự hành an toàn (autonomous_safe), Chỉ lập kế hoạch (dry_run_plan), Customer Zero (TIM001) và Sinh App mẫu (sandbox_app).',
       },
       {
         id: 'scopes',
         heading: '4 phạm vi thực thi & Chọn tất cả Active',
-        body: 'Chọn 1 dự án (SINGLE_PROJECT), Chọn nhiều (SELECTED_PROJECTS), Toàn bộ Active (ALL_ACTIVE_PROJECTS) hoặc Dự án mới (NEW_PROJECT). Trong chế độ Chọn nhiều, dùng nút "Chọn tất cả Active" để chọn nhanh toàn bộ dự án đang hoạt động mà không gộp dự án đã xóa/lưu trữ.',
+        body: 'Chọn 1 dự án (SINGLE_PROJECT), Chọn nhiều (SELECTED_PROJECTS), Toàn bộ Active (ALL_ACTIVE_PROJECTS) hoặc Dự án mới (NEW_PROJECT). Mọi tác vụ chạy trong tab Orchestrator V3.9 đều cập nhật realtime qua Server-Sent Events (SSE) sang Portfolio Command Center.',
         steps: [
-          'Chọn chế độ (ví dụ: Kiểm toán chỉ đọc).',
-          'Chọn phạm vi (ví dụ: Chọn nhiều).',
-          'Dùng ô tìm kiếm hoặc nút Chọn tất cả Active.',
-          'Chạy lệnh và nhấn vào từng dòng báo cáo để xem chi tiết PASS/FAIL/WARN/UNKNOWN.',
+          'Nhập một ý tưởng sản phẩm hoặc yêu cầu kỹ thuật tại tab Orchestrator V3.9.',
+          'Chọn chế độ (ví dụ: Customer Zero TIM001 hoặc Sinh App mẫu) và nhấn thực thi.',
+          'Theo dõi từng nhiệm vụ DAG, nhật ký realtime, preview iframe cô lập và bằng chứng SHA-256.',
+          'Dùng nút Tạm dừng / Tiếp tục / Khôi phục lease / Hủy an toàn để điều khiển vòng đời tác vụ.',
         ],
       },
     ],
     faq: [
       { q: 'Vì sao trước đây "Chọn nhiều" báo EMPTY_EXECUTION_SCOPE?', a: 'Đã được khắc phục từ V3.8.2: danh sách checkbox luôn hiển thị và gửi chính xác selectedProjectIds lên backend.' },
+      { q: 'Khi mất kết nối hoặc worker treo thì xử lý thế nào?', a: 'Mở One Command Workspace và bấm "Khôi phục lease" (recover) để đưa tác vụ hết hạn lease về hàng đợi an toàn từ checkpoint gần nhất.' },
     ],
     troubleshooting: [
       { issue: 'Kết quả hiển thị UNKNOWN', fix: 'Thiếu bằng chứng live (token/quyền API) — dùng nút "Kiểm tra lại" sau khi cấu hình token ở máy chủ.' },
@@ -136,7 +137,7 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     category: 'AI & Sản phẩm',
     title: 'Tạo web app từ ý tưởng',
     summary: 'Quy trình chuẩn từ mô tả ý tưởng đến Blueprint, Super Mega Prompt và bàn giao.',
-    versionUpdated: '3.8.3',
+    versionUpdated: '3.9.0',
     linkedModules: [
       { id: 'factory', label: 'AI Software Factory' },
       { id: 'templates', label: 'Mẫu dự án' },
@@ -144,18 +145,18 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     sections: [
       {
         id: 'flow',
-        heading: 'Lộ trình hiện hữu (V3.8.3)',
-        body: 'Hiện tại TTH sinh Blueprint, Super Mega Prompt, quản lý GATE 01–04 và chuẩn bị bàn giao sang môi trường phát triển. Tự động hóa không cần sao chép prompt thủ công đang ở giai đoạn kiến trúc V3.9 Autonomous Orchestrator.',
+        heading: 'Luồng thực tế V3.9.0 vs Roadmap V3.9.1+',
+        body: 'Từ V3.9.0, người dùng có thể nhập một ý tưởng tại Orchestrator V3.9 để sinh ứng dụng mẫu thật trong thư mục sandbox cô lập, chạy kiểm thử node --test thật và xem preview iframe an toàn. Tự động tạo Draft PR trên GitHub, deploy preview Vercel và chấm điểm thị giác Signature 95/100 tự động thuộc cấu hình live/Roadmap V3.9.1+.',
         steps: [
-          'Nhập ý tưởng ngắn gọn tại thanh One Command trên Trang chủ hoặc trong Factory.',
-          'Kiểm tra Blueprint được tạo ở GATE 01 (Owner duyệt thủ công).',
-          'Xuất Super Mega Prompt sau khi duyệt GATE 02.',
-          'Đối chiếu chất lượng bằng Product Quality Gate (chuẩn 95/100) trước khi Go Live.',
+          'Nhập ý tưởng ngắn gọn tại tab Orchestrator V3.9 (hoặc thanh One Command trên Trang chủ).',
+          'Chạy Customer Zero TIM001 hoặc Sinh App mẫu để sinh artifact cô lập kèm kiểm thử node --test.',
+          'Xem preview HTML cô lập, review diff và mã băm SHA-256 trước khi bàn giao.',
+          'Đối chiếu chất lượng bằng Product Quality Gate (chuẩn 95/100) — không chấm khống khi thiếu bằng chứng.',
         ],
       },
     ],
     faq: [
-      { q: 'Hệ thống có tự duyệt GATE 01 không?', a: 'Tuyệt đối không. AI Agent không được phép tự duyệt bất kỳ cổng phê duyệt nào.' },
+      { q: 'Hệ thống có tự duyệt GATE 01 hoặc tự deploy production không?', a: 'Tuyệt đối không. AI Agent không được phép tự duyệt bất kỳ cổng phê duyệt nào hoặc deploy production.' },
     ],
     troubleshooting: [
       { issue: 'Không chuyển sang bước tiếp theo trong workflow', fix: 'Kiểm tra trạng thái cổng GATE tương ứng trong Trung tâm phê duyệt (01).' },
@@ -165,22 +166,22 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     id: 'W05',
     slug: 'doi-ngu-18-ai-agent',
     category: 'AI & Sản phẩm',
-    title: 'Đội ngũ 18 AI Agent',
-    summary: 'Phân vai 18 AI Agent và ma trận năng lực thực thi thực tế (cái gì đã chạy, cái gì còn thiếu).',
-    versionUpdated: '3.8.3',
-    linkedModules: [{ id: 'factory', label: 'Xem ma trận 18 AI Agent' }],
+    title: 'Đội ngũ 18 AI Agent (Hợp đồng thực thi V3.9.0)',
+    summary: '18 vai trò chuẩn hóa với input/output schema, quyền hạn công cụ bất biến, ngân sách token và yêu cầu bằng chứng.',
+    versionUpdated: '3.9.0',
+    linkedModules: [{ id: 'factory', label: 'Xem hợp đồng 18 AI Agent' }],
     sections: [
       {
         id: 'reality',
-        heading: 'Trung thực về năng lực thực thi',
-        body: 'Cả 18 vai trò hiện vận hành ở chế độ logical_role: mạnh ở tạo prompt, đặc tả, kiểm toán logic và điều phối kế hoạch. Các tác vụ thực thi mã nguồn cô lập, commit GitHub tự động, deploy Vercel tự động và kiểm tra trình duyệt Playwright CI chưa tự động hóa hoàn toàn — được theo dõi rõ tại tab "DNA & Năng lực V3.9" trong Factory.',
+        heading: 'Phân quyền bất biến & Trao đổi dữ liệu có cấu trúc',
+        body: 'Cả 18 vai trò đều có hợp đồng AgentContractV39 (inputSchema, outputSchema, toolPermissions, forbiddenActions, tokenBudgetPerTask, evidenceRequirementsVi) và cờ canExpandOwnPermissions luôn khóa ở false. Thực thi cục bộ đã hoạt động cho Code Workspace cô lập, Node Test Runner và Documentation Generator; GitHub/Vercel/Playwright CI cần token live hoặc runner GitHub Actions.',
       },
     ],
     faq: [
-      { q: 'AI Agent có được xóa/dọn tài nguyên không?', a: 'Không. Backend chặn cứng với mã lỗi 403 AI_EXECUTION_FORBIDDEN.' },
+      { q: 'AI Agent có được xóa tài nguyên, chạy migration hoặc deploy prod không?', a: 'Không. Mọi hành động rủi ro cao bị cấm tự động và trả HTTP 403 nếu vai trò không phải Owner.' },
     ],
     troubleshooting: [
-      { issue: 'Gemini báo chưa cấu hình', fix: 'Kiểm tra GEMINI_API_KEY ở môi trường server-side (không nhập key vào UI).' },
+      { issue: 'Gemini báo chưa cấu hình hoặc ở MANUAL_REQUIRED', fix: 'Kiểm tra GEMINI_API_KEY ở môi trường server-side (không nhập key vào UI).' },
     ],
   },
   {
@@ -217,9 +218,9 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     id: 'W07',
     slug: 'ai-software-factory',
     category: 'AI & Sản phẩm',
-    title: 'AI Software Factory & Product DNA',
-    summary: 'Tiêu chuẩn chất lượng Signature 100 điểm (mục tiêu 95/100) và nền tảng V3.9 Orchestrator.',
-    versionUpdated: '3.8.3',
+    title: 'AI Software Factory, Product DNA & Orchestrator V3.9.0',
+    summary: 'Kết hợp tiêu chuẩn chất lượng Signature 100 điểm (mục tiêu 95/100) với bộ điều phối thực thi thật V3.9.0 và lộ trình Design Engine V3.9.1.',
+    versionUpdated: '3.9.0',
     linkedModules: [{ id: 'factory', label: 'Mở AI Software Factory' }],
     sections: [
       {
@@ -375,7 +376,7 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     category: 'Vận hành & Bảo mật',
     title: 'Phê duyệt (GATE 01–04) và Bảo mật',
     summary: 'RBAC nghiêm ngặt, TTL phê duyệt 24 giờ, khóa vân tay bằng chứng và che secret toàn diện.',
-    versionUpdated: '3.8.3',
+    versionUpdated: '3.9.0',
     linkedModules: [
       { id: 'approvals', label: 'Trung tâm phê duyệt' },
       { id: 'security', label: 'Bảo mật & RBAC' },
@@ -383,15 +384,15 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     sections: [
       {
         id: 'guards',
-        heading: 'Các chốt chặn bắt buộc',
-        body: 'Mọi đề xuất dọn dẹp đều hết hạn sau 24 giờ (409 APPROVAL_EXPIRED), đối chiếu lại evidenceFingerprint trước khi chạy (409 STALE_APPROVAL_EVIDENCE), chặn thực thi trùng (409 DUPLICATE_EXECUTION_BLOCKED) và chặn AI Agent (403 AI_EXECUTION_FORBIDDEN).',
+        heading: 'Các chốt chặn bắt buộc (Cleanup & Orchestrator V3.9.0)',
+        body: 'Đề xuất dọn dẹp hết hạn sau 24 giờ (409 APPROVAL_EXPIRED), đối chiếu evidenceFingerprint (409 STALE_APPROVAL_EVIDENCE), chặn thực thi trùng (409 DUPLICATE_EXECUTION_BLOCKED) và chặn AI Agent (403 AI_EXECUTION_FORBIDDEN). Trong Orchestrator V3.9.0, mọi cờ rủi ro cao (production_deploy, live_payment, production_migration, dns_change, rotate_secret, delete_resource, auto_merge, upgrade_paid_plan) tự dừng ở cổng Owner Checkpoint và chỉ vai trò Owner mới duyệt được (HTTP 403 cho vai trò khác).',
       },
     ],
     faq: [
       { q: 'Dữ liệu xuất JSON/CSV có thể chứa token không?', a: 'Không. sanitizeExportString và stripSecretsDeep tự động xóa trường nhạy cảm và che ghp_, github_pat_, sk-, vcp_, AIza, JWT, Bearer và DSN.' },
     ],
     troubleshooting: [
-      { issue: 'Nhận lỗi 409 APPROVAL_EXPIRED', fix: 'Tạo đề xuất mới từ bản quét gần nhất và nhờ Owner phê duyệt lại.' },
+      { issue: 'Nhận lỗi 409 APPROVAL_EXPIRED hoặc 403 chỉ Owner được duyệt', fix: 'Tạo đề xuất mới từ bản quét gần nhất hoặc chuyển sang tài khoản Owner hợp lệ để xác nhận.' },
     ],
   },
   {
@@ -433,20 +434,20 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     category: 'Vận hành & Bảo mật',
     title: 'Chi phí và Hạn mức',
     summary: 'Nguyên tắc trung thực về chi phí thực tế — tuyệt đối không bịa số tiền tiết kiệm.',
-    versionUpdated: '3.8.3',
+    versionUpdated: '3.9.0',
     linkedModules: [{ id: 'costs', label: 'Trung tâm chi phí' }],
     sections: [
       {
         id: 'honesty',
-        heading: 'Quy tắc hiển thị null / UNKNOWN',
-        body: 'Khi API nhà cung cấp (GitHub, Vercel, Neon) chưa trả dữ liệu billing thực tế, hệ thống hiển thị null / UNKNOWN thay vì ước lượng giả định.',
+        heading: 'Quy tắc hiển thị null / UNKNOWN & Quota Pause V3.9.0',
+        body: 'Khi API nhà cung cấp (GitHub, Vercel, Neon) chưa trả dữ liệu billing thực tế, hệ thống hiển thị null / UNKNOWN thay vì ước lượng giả định. Khi Orchestrator chạm trần quota miễn phí (token hoặc số lượt gọi API), tác vụ tự lưu checkpoint, chuyển sang paused_quota, hiển thị nguyên nhân và cho phép tiếp tục sau khi Owner khôi phục hạn mức.',
       },
     ],
     faq: [
-      { q: 'TTH có tự nâng cấp gói trả phí không?', a: 'Không. Cờ autoUpgradeAllowed luôn khóa ở false.' },
+      { q: 'TTH có tự nâng cấp gói trả phí không?', a: 'Không. Cờ autoUpgradeAllowed luôn khóa ở false trên cả Cleanup Engine và Orchestrator V3.9.0.' },
     ],
     troubleshooting: [
-      { issue: 'Ô chi phí tháng để trống hoặc báo Chưa có dữ liệu', fix: 'Đây là hành vi trung thực đúng thiết kế khi provider chưa cung cấp billing API.' },
+      { issue: 'Run dừng ở trạng thái paused_quota', fix: 'Mở tab Adapters & Chi phí trong One Command Workspace để xem nguyên nhân và khôi phục hạn mức miễn phí khi sẵn sàng.' },
     ],
   },
   {
@@ -570,7 +571,8 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
         heading: 'V3.9.0 — Thực thi thật đã hoạt động (vs Roadmap)',
         body: 'V3.9.0 bổ sung Autonomous Orchestrator, Real Execution Engine (8 adapter trung thực), Durable Job Engine, hợp đồng 18 AI Agent bất biến và One Command Workspace kết nối SSE realtime.',
         steps: [
-          'ĐÃ HOẠT ĐỘNG: Code Workspace cô lập (os.tmpdir()), Node Test Runner (node --test qua execFile), Documentation Generator (EVIDENCE_REPORT.md + SHA-256), SSE stream /api/v39/orchestrator/stream, Customer Zero TIM001, Sandbox Sample App generator, atomic lease claim, heartbeat, expired-lease recovery, exponential backoff retry, DLQ, pause/resume/cancel, quota pause & Owner Checkpoint HTTP 403.',
+          'ĐÃ HOẠT ĐỘNG: Code Workspace cô lập (os.tmpdir()), Node Test Runner (node --test qua execFile), Documentation Generator (EVIDENCE_REPORT.md + SHA-256), SSE stream /api/v39/orchestrator/stream, Customer Zero TIM001, Sandbox Sample App generator, atomic lease claim, heartbeat, expired-lease recovery, exponential backoff retry, DLQ, pause/resume/cancel, rollback về checkpoint, global & per-run quota pause, deterministic deduplication & Owner Checkpoint HTTP 403.',
+          'GIỚI HẠN CHẠY NỀN (TRUNG THỰC): Hệ thống chưa gắn external durable worker (cron/queue ngoài). Trên Vercel serverless, tác vụ nhiều bước xếp hàng sẽ KHÔNG tự chạy tiếp sau khi đóng trình duyệt; trên Node server đơn lẻ, chỉ một lệnh chạy đồng bộ hoàn tất cho đến khi tiến trình server dừng.',
           'CHƯA TỰ ĐỘNG / CẦN CẤU HÌNH LIVE: GitHub API/Draft PR tự động, Vercel deploy preview tự động, Supabase migration SQL (đã tạo file proposal riêng, chưa chạy lên prod), và Playwright Browser QA trong sandbox (cần CI GitHub Actions).',
           'ROADMAP V3.9.1+: Premium Design Engine V3.9.1 tự động kiểm thử thị giác & chấm điểm Signature 95/100 kèm bằng chứng ảnh/UX đầy đủ.',
         ],
@@ -580,7 +582,7 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
         heading: 'Các mốc phát hành gần đây',
         body: 'Mỗi phiên bản đều kế thừa dữ liệu và bảo toàn 44 hồ sơ, 18 AI Agents, Supabase chính và Neon LAB độc lập.',
         steps: [
-          'V3.9.0: Autonomous AI Orchestrator, Real Execution Engine (8 adapter), Durable Job Engine, 18-Agent structured contracts, One Command Workspace với SSE realtime, Customer Zero TIM001 & Sandbox Sample App.',
+          'V3.9.0: Autonomous AI Orchestrator, Real Execution Engine (8 adapter), Durable Job Engine (kèm Rollback checkpoint & Global Quota), 18-Agent structured contracts, One Command Workspace với SSE realtime, Customer Zero TIM001 & Sandbox Sample App.',
           'V3.8.3: Final Resource Hardening (reconciliation, exact Pro IDs, strict evidenceComplete, Deep Scan Queue), Intelligent Wiki (W01–W20 + nút Trợ giúp theo ngữ cảnh), Premium Product DNA (95/100) & Autonomous Factory Foundation (18 Agent matrix + V3.9 blueprint).',
           'V3.8.2.1: Arcade Dashboard 10 trung tâm, 11 Shared UI Kit components, Export Hotfix 6 phạm vi, TTL 24h & khóa Delete.',
           'V3.8.2: Trung tâm dọn dẹp tài nguyên & Hotfix One Command 2.0 SELECTED_PROJECTS.',
@@ -591,11 +593,12 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     ],
     faq: [
       { q: 'Khi hết quota miễn phí thì hệ thống có tự nâng cấp gói trả phí không?', a: 'Không. Orchestrator tự lưu checkpoint, chuyển sang paused_quota, hiển thị lý do và chờ Owner khôi phục hạn mức.' },
+      { q: 'Đóng trình duyệt thì tác vụ xếp hàng có tiếp tục chạy nền không?', a: 'Chưa hỗ trợ durable worker bên ngoài (serverless dừng khi kết thúc HTTP request). Cần giữ phiên mở hoặc kích hoạt lại từ checkpoint khi quay lại.' },
       { q: 'Tác vụ có tự merge hoặc deploy production không?', a: 'Không. Mọi hành động rủi ro cao (auto_merge, production_deploy, delete_resource, production_migration, dns_change, rotate_secret, live_payment, upgrade_paid_plan) bị chặn cứng sau Owner Checkpoint.' },
     ],
     troubleshooting: [
       { issue: 'Chưa thấy số phiên bản mới trên Production', fix: 'Xác nhận đã đồng bộ mã lên GitHub main và Vercel hoàn tất triển khai bản 3.9.0.' },
-      { issue: 'Worker bị treo hoặc mất kết nối', fix: 'Vào One Command Workspace và bấm "Khôi phục lease" (recover) để đưa tác vụ hết hạn về hàng đợi an toàn.' },
+      { issue: 'Worker bị treo hoặc mất kết nối', fix: 'Vào One Command Workspace và bấm "Khôi phục lease" (recover) hoặc "Rollback" về checkpoint an toàn.' },
     ],
   },
 ];

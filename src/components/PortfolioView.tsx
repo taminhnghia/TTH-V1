@@ -435,34 +435,90 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
           </div>
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-left text-xs min-w-[880px]">
+            <table className="w-full text-left text-xs min-w-[1040px]">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                  <th className="py-3 px-4 w-24">{tr(lang, 'Mã', 'Code')}</th>
-                  <th className="py-3 px-3">{tr(lang, 'Tên dự án', 'Project')}</th>
-                  <th className="py-3 px-3">{tr(lang, 'Phân loại', 'Classification')}</th>
-                  <th className="py-3 px-3">{tr(lang, 'Nhóm', 'Group')}</th>
-                  <th className="py-3 px-3">{tr(lang, 'Vòng đời', 'Lifecycle')}</th>
-                  <th className="py-3 px-3">{tr(lang, 'Repo liên kết', 'Linked Repos')}</th>
-                  <th className="py-3 px-4 text-right">{tr(lang, 'Chi tiết', 'Open')}</th>
+                  <th className="py-2.5 px-3 w-20">{tr(lang, 'Mã', 'Code')}</th>
+                  <th className="py-2.5 px-3">{tr(lang, 'Dự án & Phiên bản', 'Project & Version')}</th>
+                  <th className="py-2.5 px-3">{tr(lang, 'Tiến độ', 'Progress')}</th>
+                  <th className="py-2.5 px-3">{tr(lang, 'GH / CI / Vercel / DB', 'GH / CI / Vercel / DB')}</th>
+                  <th className="py-2.5 px-3">{tr(lang, 'Phân loại', 'Classification')}</th>
+                  <th className="py-2.5 px-3">{tr(lang, 'Vòng đời', 'Lifecycle')}</th>
+                  <th className="py-2.5 px-3">{tr(lang, 'Lỗi & Hành động tiếp theo', 'Issues & Next Action')}</th>
+                  <th className="py-2.5 px-3 text-right">{tr(lang, 'Chi tiết', 'Open')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredProjects.map((p) => {
-                  const linkCount = store.projectRepositoryLinks.filter((l) => l.projectId === p.id && l.status !== 'rejected').length;
+                  const activeLinks = store.projectRepositoryLinks.filter((l) => l.projectId === p.id && l.status !== 'rejected');
+                  const linkCount = activeLinks.length;
+                  const ghState = p.resources?.github?.status === 'verified' || linkCount > 0 ? 'OK' : p.repository ? 'CFG' : '?';
+                  const ciRaw = p.resources?.github?.ciStatus;
+                  const ciState = ciRaw === 'success' ? 'PASS' : ciRaw === 'failure' ? 'FAIL' : ciRaw === 'pending' ? 'RUN' : '?';
+                  const hasDeploy = store.deployments.some((d) => d.projectId === p.id);
+                  const vcState = p.resources?.vercel?.status === 'verified' || hasDeploy ? 'OK' : p.deploymentUrl ? 'CFG' : '?';
+                  const dbStatus = p.resources?.database?.status;
+                  const dbState = dbStatus === 'VERIFIED' || dbStatus === 'RUNTIME_VERIFIED'
+                    ? 'OK'
+                    : p.resources?.database?.provider && p.resources.database.provider !== 'none' && p.resources.database.provider !== 'unknown'
+                    ? 'CFG'
+                    : dbStatus === 'NOT_REQUIRED'
+                    ? 'N/A'
+                    : '?';
+                  const openIssues = (store.opsIncidents || []).filter(
+                    (inc) => inc.projectId === p.id && (inc.status === 'open' || inc.status === 'paused')
+                  ).length;
+                  const latestOrch = (store.orchestratorState?.runs || []).find((r) => r.projectId === p.code || r.projectId === p.id);
+                  const pendingGate = store.approvalGates.some((g) => g.projectId === p.id && g.status === 'pending');
+                  const isActiveSoftware = p.classification === 'active_software';
+                  const nextAction =
+                    openIssues > 0
+                      ? tr(lang, `Xử lý ${openIssues} lỗi mở`, `Resolve ${openIssues} open issue(s)`)
+                      : pendingGate
+                      ? tr(lang, 'Chờ Owner duyệt GATE', 'Awaiting Owner GATE approval')
+                      : latestOrch?.status === 'waiting_owner_approval'
+                      ? tr(lang, 'Duyệt Orchestrator checkpoint', 'Approve Orchestrator checkpoint')
+                      : ghState === '?'
+                      ? tr(lang, 'Liên kết repo GitHub', 'Link GitHub repository')
+                      : vcState === '?' && isActiveSoftware
+                      ? tr(lang, 'Kiểm tra Vercel deploy', 'Verify Vercel deploy')
+                      : dbState === '?' && isActiveSoftware
+                      ? tr(lang, 'Xác minh kết nối DB', 'Verify DB connection')
+                      : p.status === 'NEEDS_REVIEW' || p.classification === 'needs_review'
+                      ? tr(lang, 'Phân loại & rà soát', 'Classify & review')
+                      : tr(lang, 'Theo dõi vận hành', 'Monitor operations');
                   return (
                     <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 dark:text-white">{p.code}</td>
-                      <td className="py-2.5 px-3 max-w-[240px]">
+                      <td className="py-2 px-3 font-mono font-semibold text-slate-900 dark:text-white whitespace-nowrap">{p.code}</td>
+                      <td className="py-2 px-3 max-w-[220px]">
                         <p className="font-semibold text-slate-900 dark:text-white truncate">{p.name}</p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{p.description}</p>
+                        <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                          v{p.version || '0.0.0'} · {linkCount} repo{latestOrch ? ` · Orch ${latestOrch.progressPct}%` : ''}
+                        </p>
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2 px-3 tabular-nums whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <div className="w-12 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                            <div className="h-full bg-blue-600" style={{ width: `${Math.min(100, Math.max(0, p.progress || 0))}%` }} />
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-700 dark:text-slate-200">{Math.round(p.progress || 0)}%</span>
+                        </div>
+                      </td>
+                      <td className="py-2 px-3 font-mono text-[10px] whitespace-nowrap">
+                        <span className={ghState === 'OK' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}>GH:{ghState}</span>
+                        {' · '}
+                        <span className={ciState === 'PASS' ? 'text-emerald-700 dark:text-emerald-400' : ciState === 'FAIL' ? 'text-rose-700 dark:text-rose-400' : 'text-slate-400'}>CI:{ciState}</span>
+                        {' · '}
+                        <span className={vcState === 'OK' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}>VC:{vcState}</span>
+                        {' · '}
+                        <span className={dbState === 'OK' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}>DB:{dbState}</span>
+                      </td>
+                      <td className="py-2 px-3">
                         <select
                           value={p.classification || 'needs_review'}
                           disabled={role === 'viewer'}
                           onChange={(e) => handleClassify(p.id, { classification: e.target.value as ProjectClassification })}
-                          className="rounded border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1 text-[11px]"
+                          className="rounded border border-slate-200 dark:border-slate-700 bg-transparent px-1.5 py-0.5 text-[11px] max-w-[145px]"
                         >
                           {(Object.keys(CLASSIFICATION_LABELS) as ProjectClassification[]).map((k) => (
                             <option key={k} value={k} className="text-slate-900 bg-white dark:text-white dark:bg-slate-900">
@@ -471,28 +527,15 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                           ))}
                         </select>
                       </td>
-                      <td className="py-2.5 px-3">
-                        <select
-                          value={p.groupId || ''}
-                          disabled={role === 'viewer'}
-                          onChange={(e) => handleClassify(p.id, { groupId: e.target.value })}
-                          className="rounded border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1 text-[11px] max-w-[160px]"
-                        >
-                          <option value="" className="text-slate-900 bg-white">—</option>
-                          {store.projectGroups.map((g) => (
-                            <option key={g.id} value={g.id} className="text-slate-900 bg-white dark:text-white dark:bg-slate-900">
-                              {lang === 'vi' ? g.name : g.nameEn}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className={`py-2.5 px-3 font-medium ${LIFECYCLE_LABELS[p.status]?.tone || 'text-slate-600'}`}>
+                      <td className={`py-2 px-3 font-medium whitespace-nowrap ${LIFECYCLE_LABELS[p.status]?.tone || 'text-slate-600'}`}>
                         {LIFECYCLE_LABELS[p.status]?.[lang] || p.status}
                       </td>
-                      <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {linkCount}
+                      <td className="py-2 px-3 max-w-[200px]">
+                        <p className={`text-[11px] truncate ${openIssues > 0 ? 'text-rose-700 dark:text-rose-400 font-medium' : 'text-slate-600 dark:text-slate-300'}`}>
+                          {nextAction}
+                        </p>
                       </td>
-                      <td className="py-2.5 px-4 text-right">
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
                         <button onClick={() => onOpenProject(p)} className="text-blue-700 dark:text-blue-400 hover:underline font-medium cursor-pointer">
                           360°
                         </button>

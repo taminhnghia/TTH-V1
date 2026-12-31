@@ -1723,6 +1723,14 @@ export function fetchOrchestratorOverview(): Promise<{
   adapters: import('./types.ts').ExecutionAdapterSpec[];
   agents: import('./types.ts').AgentContractV39[];
   runs: import('./types.ts').OrchestratorRun[];
+  backgroundExecution?: {
+    persistentAfterBrowserClose: boolean;
+    runtimeMode: string;
+    singleRequestPipelineCompletesOnNode: boolean;
+    externalWorkerConfigured: boolean;
+    reasonVi: string;
+    recommendedFreePathVi: string;
+  };
   costControl: {
     totalTokensUsed: number;
     globalTokenBudget: number;
@@ -1766,11 +1774,12 @@ export function stepOrchestratorRunApi(runId: string): Promise<{
 
 export function controlOrchestratorRunApi(
   runId: string,
-  action: 'pause' | 'resume' | 'cancel' | 'recover' | 'simulate_quota_pause' | 'restore_quota'
+  action: 'pause' | 'resume' | 'cancel' | 'recover' | 'rollback' | 'simulate_quota_pause' | 'restore_quota',
+  checkpointId?: string
 ): Promise<{ schemaVersion: string; run: import('./types.ts').OrchestratorRun }> {
   return apiRequest(`/api/v39/orchestrator/runs/${encodeURIComponent(runId)}/control`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify(checkpointId ? { action, checkpointId } : { action }),
   });
 }
 

@@ -120,6 +120,7 @@ export const OneCommandWorkspace: React.FC<OneCommandWorkspaceProps> = ({
   } | null>(null);
   const [sseState, setSseState] = useState<'connecting' | 'connected' | 'offline'>('connecting');
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [bgExecNote, setBgExecNote] = useState<string | null>(null);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -130,6 +131,7 @@ export const OneCommandWorkspace: React.FC<OneCommandWorkspaceProps> = ({
       setAgents(data.agents);
       setRuns(data.runs);
       setCostMeta(data.costControl);
+      setBgExecNote(data.backgroundExecution?.reasonVi || null);
       setSelectedRunId((prev) => {
         if (prev && data.runs.some((r) => r.id === prev)) return prev;
         return data.runs[0]?.id || null;
@@ -276,11 +278,14 @@ export const OneCommandWorkspace: React.FC<OneCommandWorkspaceProps> = ({
     }
   };
 
-  const handleControl = async (action: 'pause' | 'resume' | 'cancel' | 'recover' | 'simulate_quota_pause' | 'restore_quota') => {
+  const handleControl = async (
+    action: 'pause' | 'resume' | 'cancel' | 'recover' | 'rollback' | 'simulate_quota_pause' | 'restore_quota',
+    checkpointId?: string
+  ) => {
     if (!activeRun) return;
     setBusy(action);
     try {
-      await controlOrchestratorRunApi(activeRun.id, action);
+      await controlOrchestratorRunApi(activeRun.id, action, checkpointId);
       await loadOverview();
       onNotify(tr(lang, `Đã gửi lệnh "${action}" tới run ${activeRun.id}.`, `Action ${action} applied.`));
     } catch (err) {
@@ -493,6 +498,18 @@ export const OneCommandWorkspace: React.FC<OneCommandWorkspaceProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  const initCp = [...activeRun.checkpoints].reverse().find((c) => c.reason === 'created' || c.reason === 'paused' || c.reason === 'task_completed');
+                  void handleControl('rollback', initCp?.id);
+                }}
+                disabled={busy !== null || activeRun.checkpoints.length === 0 || activeRun.progressPct === 0}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-300 dark:border-amber-800 px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Rollback
+              </button>
+              <button
+                type="button"
                 onClick={() => handleControl('cancel')}
                 disabled={busy !== null || activeRun.status === 'cancelled' || activeRun.status === 'completed'}
                 className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900 px-2.5 py-1 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-40 whitespace-nowrap cursor-pointer"
@@ -503,6 +520,12 @@ export const OneCommandWorkspace: React.FC<OneCommandWorkspaceProps> = ({
             </div>
           )}
         </div>
+
+        {bgExecNote && (
+          <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-900/50 rounded-lg px-3 py-1.5 leading-relaxed">
+            <strong>Giới hạn chạy nền:</strong> {bgExecNote}
+          </p>
+        )}
 
         {activeRun ? (
           <div className="space-y-2">

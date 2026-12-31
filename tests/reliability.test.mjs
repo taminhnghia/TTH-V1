@@ -6439,6 +6439,9 @@ test('V3.9.0 Unit: DAG cycle check, atomic claim, duplicate block, retry/backoff
   controlOrchestratorRun({ run: run2, action: 'cancel', actor: 'owner-test', now: t0 });
   assert.equal(run2.status, 'cancelled');
   assert.ok(run2.tasks.every((t) => t.status === 'cancelled'));
+  assert.ok(run2.tasks.every((t) => t.projectId === 'TIM099' && t.timeoutMs >= 1000));
+  assert.notEqual(run.projectId, run2.projectId);
+  assert.ok(run.tasks.every((t) => t.projectId !== run2.projectId));
 });
 
 test('V3.9.0 Integration: API overview, idempotent runs, RBAC Owner 403, Customer Zero TIM001, Sandbox Sample App & SSE stream', async () => {
@@ -6527,6 +6530,12 @@ test('V3.9.0 Integration: API overview, idempotent runs, RBAC Owner 403, Custome
       assert.equal(sample.run.previewArtifact.testPassed, true);
       assert.ok(sample.run.previewArtifact.previewHtml.includes('<!DOCTYPE html>'));
 
+      // Verify durable job persistence on disk via fresh store reload
+      const reloadedRaw = JSON.parse(fs.readFileSync(tmpStorePath, 'utf8'));
+      assert.ok(Array.isArray(reloadedRaw.orchestratorState?.runs));
+      assert.ok(reloadedRaw.orchestratorState.runs.some((r) => r.id === c0.run.id));
+      assert.ok(reloadedRaw.orchestratorState.runs.some((r) => r.id === sample.run.id));
+
       const ac = new AbortController();
       const sseRes = await fetch(`${baseUrl}/api/v39/orchestrator/stream`, {
         signal: ac.signal,
@@ -6541,6 +6550,103 @@ test('V3.9.0 Integration: API overview, idempotent runs, RBAC Owner 403, Custome
       assert.match(text, /"schemaVersion":"3\.9\.0"/);
       await reader.cancel().catch(() => {});
       ac.abort();
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('V3.9.0 Production Acceptance: checkpoint rollback, global quota enforcement, deterministic dedup & honest backgroundExecution', async () => {
+  const prevAppMode = process.env.APP_MODE;
+  process.env.APP_MODE = 'experience';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v390-acc-'));
+  const fixturePath = path.resolve(process.cwd(), 'data/tim-tech-hub.fixture.json');
+  const tmpStorePath = path.join(tmpDir, 'store.json');
+  fs.copyFileSync(fixturePath, tmpStorePath);
+
+  const storage = createStorageAdapter({ localFilePath: tmpStorePath });
+  const app = createApp({ storageAdapter: storage, attachVite: false, aiRunner: async () => { throw new Error('no-ai'); } });
+  const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+
+  try {
+    const { claimNextRunnableTask, createOrchestratorRunFromIdea } = await import('../orchestratorEngine.ts');
+    // 1. Unit: global quota blocks claim even when per-run budget is large
+    const qRun = createOrchestratorRunFromIdea({
+      idea: 'Kiểm thử trần ngân sách toàn cục',
+      projectId: 'TIM001',
+      createdBy: 'owner-test',
+      tokenBudget: 100_000,
+    });
+    const blockedByGlobal = claimNextRunnableTask({
+      run: qRun,
+      workerId: 'worker-global',
+      globalQuota: { totalTokensUsed: 250_000, globalTokenBudget: 250_000, globalApiCallsUsed: 10, globalApiCallsLimit: 500 },
+    });
+    assert.equal(blockedByGlobal.claimed, false);
+    assert.equal(qRun.status, 'paused_quota');
+    assert.equal(qRun.cost.quotaExhausted, true);
+    assert.equal(qRun.cost.autoUpgradeAllowed, false);
+
+    // 2. Integration: deterministic dedup without idempotencyKey, backgroundExecution honesty, rollback via API
+    await withApp(app, async (baseUrl) => {
+      const ov = await (await fetch(`${baseUrl}/api/v39/orchestrator/overview`, { headers: ownerHeaders })).json();
+      assert.ok(ov.backgroundExecution);
+      assert.equal(ov.backgroundExecution.persistentAfterBrowserClose, false);
+      assert.equal(ov.backgroundExecution.externalWorkerConfigured, false);
+
+      // Same idea/project/mode without explicit idempotencyKey -> deduplicated!
+      const r1 = await (await fetch(`${baseUrl}/api/v39/orchestrator/runs`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ idea: 'Kiểm toán tự động chống trùng lặp V39', projectId: 'TIM001', mode: 'autonomous_safe' }),
+      })).json();
+      const r2 = await (await fetch(`${baseUrl}/api/v39/orchestrator/runs`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ idea: 'Kiểm toán tự động chống trùng lặp V39', projectId: 'TIM001', mode: 'autonomous_safe' }),
+      })).json();
+      assert.equal(r2.deduplicated, true);
+      assert.equal(r2.run.id, r1.run.id);
+
+      // Step 1 task forward, then rollback to initial 'created' checkpoint
+      const s1 = await (await fetch(`${baseUrl}/api/v39/orchestrator/runs/${r1.run.id}/step`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({}),
+      })).json();
+      assert.ok(s1.run.progressPct > 0);
+      const createdCp = s1.run.checkpoints.find((c) => c.reason === 'created');
+      assert.ok(createdCp);
+
+      const rb = await (await fetch(`${baseUrl}/api/v39/orchestrator/runs/${r1.run.id}/control`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ action: 'rollback', checkpointId: createdCp.id }),
+      })).json();
+      assert.equal(rb.run.status, 'paused');
+      assert.equal(rb.run.progressPct, 0);
+      assert.ok(rb.run.checkpoints.some((c) => c.reason === 'rolled_back'));
+      assert.ok(rb.run.tasks.every((t) => t.status === 'queued' && t.evidence.length === 0));
+
+      // Customer Zero end-to-end executes cleanly and rollback removes preview artifact safely
+      const cz = await (await fetch(`${baseUrl}/api/v39/orchestrator/customer-zero`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({}),
+      })).json();
+      assert.equal(cz.run.status, 'completed');
+      assert.equal(cz.run.previewArtifact.testPassed, true);
+
+      const czCreated = cz.run.checkpoints.find((c) => c.reason === 'created');
+      const czRb = await (await fetch(`${baseUrl}/api/v39/orchestrator/runs/${cz.run.id}/control`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ action: 'rollback', checkpointId: czCreated.id }),
+      })).json();
+      assert.equal(czRb.run.previewArtifact, null);
+      assert.equal(czRb.run.progressPct, 0);
     });
   } finally {
     if (prevAppMode === undefined) delete process.env.APP_MODE;

@@ -500,6 +500,10 @@ export function topologicalSortTasks(tasks: OrchestratorTask[]): {
   return { ok: true, orderedIds, errorVi: null };
 }
 
+export function computeIdeaIdempotencyKey(projectId: string, mode: OrchestratorExecutionMode, idea: string): string {
+  return sha256(`${projectId.trim()}:${mode}:${idea.trim()}`).slice(0, 24);
+}
+
 export function createOrchestratorRunFromIdea(params: {
   idea: string;
   projectId?: string;
@@ -518,7 +522,7 @@ export function createOrchestratorRunFromIdea(params: {
   const mode: OrchestratorExecutionMode = params.mode || 'autonomous_safe';
   const projectId = (params.projectId || (mode === 'customer_zero' ? 'TIM001' : 'SANDBOX-APP')).trim();
   const runId = makeId('orch');
-  const idemKey = params.idempotencyKey?.trim() || sha256(`${projectId}:${mode}:${idea}`).slice(0, 24);
+  const idemKey = params.idempotencyKey?.trim() || computeIdeaIdempotencyKey(projectId, mode, idea);
   const riskFlags = detectIdeaRiskFlags(idea);
   const productName = inferProductName(idea, mode);
 
@@ -704,12 +708,20 @@ export function isTaskRunnable(run: OrchestratorRun, task: OrchestratorTask, now
   return task.dependencies.every((depId) => byId.get(depId)?.status === 'completed');
 }
 
+export interface GlobalQuotaSnapshot {
+  totalTokensUsed: number;
+  globalTokenBudget: number;
+  globalApiCallsUsed: number;
+  globalApiCallsLimit: number;
+}
+
 export function claimNextRunnableTask(params: {
   run: OrchestratorRun;
   workerId: string;
   leaseMs?: number;
   now?: Date;
   taskId?: string;
+  globalQuota?: GlobalQuotaSnapshot;
 }): { claimed: boolean; task: OrchestratorTask | null; reasonVi: string | null } {
   const { run, workerId } = params;
   const now = params.now || new Date();
@@ -768,10 +780,20 @@ export function claimNextRunnableTask(params: {
     return { claimed: false, task: candidate, reasonVi: reason };
   }
 
-  // Enforce quota check before claiming
-  if (run.cost.quotaExhausted || run.cost.tokensUsed >= run.cost.tokenBudget || run.cost.apiCallsUsed >= run.cost.apiCallsLimit) {
+  // Enforce global AND per-run free-tier quota caps before claiming
+  const gq = params.globalQuota;
+  const globalExhausted =
+    Boolean(gq) && (gq!.totalTokensUsed >= gq!.globalTokenBudget || gq!.globalApiCallsUsed >= gq!.globalApiCallsLimit);
+  if (
+    globalExhausted ||
+    run.cost.quotaExhausted ||
+    run.cost.tokensUsed >= run.cost.tokenBudget ||
+    run.cost.apiCallsUsed >= run.cost.apiCallsLimit
+  ) {
     run.cost.quotaExhausted = true;
-    run.cost.quotaReasonVi = `Chạm ngưỡng quota miễn phí (tokens ${run.cost.tokensUsed}/${run.cost.tokenBudget}, calls ${run.cost.apiCallsUsed}/${run.cost.apiCallsLimit}).`;
+    run.cost.quotaReasonVi = globalExhausted
+      ? `Chạm trần ngân sách toàn hệ thống (tokens ${gq!.totalTokensUsed}/${gq!.globalTokenBudget}, calls ${gq!.globalApiCallsUsed}/${gq!.globalApiCallsLimit}). Không tự nâng cấp gói trả phí.`
+      : `Chạm ngưỡng quota miễn phí (tokens ${run.cost.tokensUsed}/${run.cost.tokenBudget}, calls ${run.cost.apiCallsUsed}/${run.cost.apiCallsLimit}).`;
     run.status = 'paused_quota';
     run.updatedAt = iso;
     addCheckpoint(run, 'quota_exhausted', run.cost.quotaReasonVi, candidate.id, iso);
@@ -910,10 +932,92 @@ export function recoverExpiredLeases(params: {
   return { recoveredTaskIds, deadLetterTaskIds };
 }
 
+export function rollbackOrchestratorRunToCheckpoint(params: {
+  run: OrchestratorRun;
+  checkpointId?: string;
+  actor: string;
+  now?: Date;
+}): OrchestratorRun {
+  const now = params.now || new Date();
+  const iso = now.toISOString();
+  const { run, actor } = params;
+
+  const targetCp = params.checkpointId
+    ? run.checkpoints.find((c) => c.id === params.checkpointId)
+    : run.checkpoints.find((c) => c.reason === 'created' || c.reason === 'paused' || c.reason === 'task_completed');
+
+  if (!targetCp) {
+    throw new Error('Không tìm thấy checkpoint hợp lệ để rollback.');
+  }
+
+  const keepCompleted = new Set(targetCp.completedTaskIds);
+  let rolledBackCount = 0;
+  let buildRolledBack = false;
+
+  for (const t of run.tasks) {
+    if (!keepCompleted.has(t.id) && (t.status !== 'queued' || t.attempts > 0 || t.evidence.length > 0)) {
+      t.status = 'queued';
+      t.attempts = 0;
+      t.workerId = null;
+      t.leaseExpiresAt = null;
+      t.heartbeatAt = null;
+      t.nextEligibleAt = null;
+      t.error = null;
+      t.remediationProposalVi = null;
+      t.output = null;
+      t.evidence = [];
+      t.startedAt = null;
+      t.completedAt = null;
+      t.updatedAt = iso;
+      rolledBackCount += 1;
+      if (t.phase === 'build') buildRolledBack = true;
+    }
+  }
+
+  if (buildRolledBack) {
+    run.previewArtifact = null;
+    try {
+      const sandboxDir = resolveSandboxDir(run.id);
+      if (fs.existsSync(sandboxDir)) {
+        fs.rmSync(sandboxDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Safe best-effort cleanup strictly inside sandbox dir
+    }
+  }
+
+  run.completedAt = null;
+  run.dnaScoreStatus = keepCompleted.size > 0 ? 'PARTIAL_EVIDENCE' : 'NOT_EVALUATED_NO_EVIDENCE';
+  run.dnaNoteVi =
+    keepCompleted.size > 0
+      ? 'Đã rollback về checkpoint an toàn; giữ nguyên bằng chứng của các tác vụ trước mốc rollback.'
+      : 'Đã rollback về trạng thái khởi tạo an toàn; chưa có bằng chứng kiểm thử mới.';
+  run.status = 'paused';
+  recalculateProgress(run);
+  run.updatedAt = iso;
+  addCheckpoint(
+    run,
+    'rolled_back',
+    `Rollback bởi ${actor} về checkpoint "${targetCp.id}" (đưa ${rolledBackCount} tác vụ về hàng đợi, không chạm production).`,
+    null,
+    iso
+  );
+  appendLog(
+    run,
+    'warn',
+    actor,
+    `Đã rollback an toàn về checkpoint ${targetCp.id} (${rolledBackCount} tác vụ reset, sandbox cleanup=${buildRolledBack}).`,
+    null,
+    iso
+  );
+  return run;
+}
+
 export function controlOrchestratorRun(params: {
   run: OrchestratorRun;
-  action: 'pause' | 'resume' | 'cancel' | 'recover' | 'simulate_quota_pause' | 'restore_quota';
+  action: 'pause' | 'resume' | 'cancel' | 'recover' | 'rollback' | 'simulate_quota_pause' | 'restore_quota';
   actor: string;
+  checkpointId?: string;
   now?: Date;
 }): OrchestratorRun {
   const now = params.now || new Date();
@@ -951,6 +1055,8 @@ export function controlOrchestratorRun(params: {
     appendLog(run, 'warn', actor, 'Đã hủy an toàn toàn bộ tác vụ chưa hoàn thành.', null, iso);
   } else if (action === 'recover') {
     recoverExpiredLeases({ run, now });
+  } else if (action === 'rollback') {
+    rollbackOrchestratorRunToCheckpoint({ run, checkpointId: params.checkpointId, actor, now });
   } else if (action === 'simulate_quota_pause') {
     run.cost.quotaExhausted = true;
     run.cost.quotaReasonVi = `Đã tạm dừng an toàn do mô phỏng chạm ngưỡng quota miễn phí bởi ${actor}. Không tự nâng cấp gói trả phí.`;
@@ -1103,6 +1209,7 @@ export async function executeNextOrchestratorStep(params: {
   workerId?: string;
   repoRoot?: string;
   now?: Date;
+  globalQuota?: GlobalQuotaSnapshot;
 }): Promise<{
   task: OrchestratorTask | null;
   blockedReasonVi: string | null;
@@ -1114,7 +1221,7 @@ export async function executeNextOrchestratorStep(params: {
   const iso = now.toISOString();
   const { run } = params;
 
-  const claim = claimNextRunnableTask({ run, workerId, leaseMs: 30_000, now });
+  const claim = claimNextRunnableTask({ run, workerId, leaseMs: 30_000, now, globalQuota: params.globalQuota });
   if (!claim.claimed || !claim.task) {
     const allDone = run.tasks.length > 0 && run.tasks.every((t) => t.status === 'completed');
     if (allDone && run.status !== 'completed') {
@@ -1452,14 +1559,26 @@ export async function runFullOrchestratorPipeline(params: {
   maxSteps?: number;
   repoRoot?: string;
   now?: Date;
+  globalQuota?: GlobalQuotaSnapshot;
 }): Promise<OrchestratorRun> {
   const maxSteps = Math.max(1, Math.min(20, params.maxSteps || 12));
+  const initialTokens = params.run.cost.tokensUsed;
+  const initialCalls = params.run.cost.apiCallsUsed;
   for (let i = 0; i < maxSteps; i++) {
+    const dynamicGlobal = params.globalQuota
+      ? {
+          totalTokensUsed: params.globalQuota.totalTokensUsed + (params.run.cost.tokensUsed - initialTokens),
+          globalTokenBudget: params.globalQuota.globalTokenBudget,
+          globalApiCallsUsed: params.globalQuota.globalApiCallsUsed + (params.run.cost.apiCallsUsed - initialCalls),
+          globalApiCallsLimit: params.globalQuota.globalApiCallsLimit,
+        }
+      : undefined;
     const step = await executeNextOrchestratorStep({
       run: params.run,
       workerId: 'tth-local-worker-1',
       repoRoot: params.repoRoot,
       now: params.now,
+      globalQuota: dynamicGlobal,
     });
     if (step.runCompleted || step.blockedReasonVi || params.run.status === 'waiting_owner_approval' || params.run.status === 'paused_quota' || params.run.status === 'failed') {
       break;
