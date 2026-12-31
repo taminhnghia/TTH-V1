@@ -73,8 +73,8 @@ test.describe('TIM TECH HUB V3.8.3 Smoke E2E', () => {
       await expect(sidebar.getByText('TIM TECH HUB')).toBeVisible();
       await expect(sidebar.getByRole('button', { name: 'Tổng quan' })).toBeVisible();
       await expect(sidebar.getByRole('button', { name: 'Trung tâm AI' })).toBeVisible();
-      await expect(sidebar.getByRole('button', { name: /Dự án/ })).toBeVisible();
-      await expect(sidebar.getByRole('button', { name: /Phê duyệt/ })).toBeVisible();
+      await expect(sidebar.getByRole('button', { name: /Trung tâm dự án/i })).toBeVisible();
+      await expect(sidebar.getByRole('button', { name: /Yêu cầu phê duyệt/i })).toBeVisible();
 
       // Verify One Command CTA navigates to Factory
       await sidebar.getByRole('button', { name: 'One Command' }).click();
