@@ -1277,7 +1277,7 @@ export async function fetchGithubRepositoryById(params: {
   const fetcher = params.fetcher || fetch;
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.8.2.1',
+    'User-Agent': 'TIM-TECH-HUB/3.8.3',
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
@@ -1675,7 +1675,7 @@ export async function discoverProjectFromRepository(params: {
   // Live GitHub discovery (reads metadata, repoId, default_branch, CI status by commit SHA, package.json, config filenames, .env.example names only!)
   const ghHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'TIM-TECH-HUB/3.8.2.1',
+    'User-Agent': 'TIM-TECH-HUB/3.8.3',
     ...(params.forceFreshCi ? { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } : {}),
     ...(params.githubToken?.trim() ? { Authorization: `Bearer ${params.githubToken.trim()}` } : {}),
   };

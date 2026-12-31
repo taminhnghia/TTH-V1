@@ -1468,11 +1468,12 @@ export interface HubStore {
     lastSnapshot: NeonStatusSnapshot | null;
     logs: NeonLogEntry[];
   };
-  // V3.8.2 Resource Cleanup & Cost Control (dry-run default, owner-approved, zero DB deletion)
+  // V3.8.2 / V3.8.3 Resource Cleanup & Cost Control (dry-run default, owner-approved, zero DB deletion)
   cleanupState?: {
     lastScan: CleanupScanReport | null;
     proposals: CleanupApprovalProposal[];
     logs: CleanupAuditLogEntry[];
+    deepScanQueue?: DeepScanQueueState | null;
   };
 }
 
@@ -3432,6 +3433,112 @@ export interface CleanupAuditLogEntry {
   postCheckStatus: 'healthy' | 'warning' | 'skipped' | null;
   warnings: string[];
 }
+
+// --- V3.8.3: Final Resource Hardening, Premium Product DNA & Autonomous Factory Foundation ---
+
+export interface DeepScanQueueBatch {
+  batchIndex: number;
+  resourceIds: string[];
+  status: 'pending' | 'completed' | 'failed';
+  processedAt: string | null;
+  error: string | null;
+}
+
+export interface DeepScanQueueState {
+  queueId: string;
+  schemaVersion: string;
+  sourceScanId: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  status: 'idle' | 'running' | 'paused' | 'completed' | 'failed';
+  batchSize: number;
+  rateLimitDelayMs: number;
+  maxRequestsPerMinute: number;
+  totalResources: number;
+  processedCount: number;
+  progressPct: number;
+  currentBatchIndex: number;
+  batches: DeepScanQueueBatch[];
+  results: CleanupDeepScanItem[];
+  lastError: string | null;
+}
+
+export interface InventoryReconciliationItem {
+  code: string;
+  name: string;
+  status: string;
+  registryClass: string;
+  linkedGithub: string | null;
+  linkedGithubId: string | null;
+  linkedVercel: string | null;
+  linkedVercelId: string | null;
+  protectionStatus: 'PRO_PROTECTED_EXACT' | 'ACTIVE_PROTECTED' | 'NEEDS_VERIFICATION' | 'REVIEW_REQUIRED';
+  noteVi: string;
+}
+
+export interface InventoryReconciliationSummary {
+  schemaVersion: string;
+  generatedAt: string;
+  canonicalProjectCount: number;
+  activeProjectCount: number;
+  servicesInventoryCount: number;
+  referenceReportedInventoryCount: number;
+  liveScanCount: number | null;
+  liveGithubCount: number | null;
+  liveVercelCount: number | null;
+  deltaInventoryVsLive: number | null;
+  explanationVi: string;
+  unknownEvidenceCount: number;
+  proProtectedExactIds: string[];
+  keyAudits: InventoryReconciliationItem[];
+}
+
+export type AgentExecutionCapabilityKey =
+  | 'prompt_generation'
+  | 'code_generation'
+  | 'code_execution'
+  | 'real_testing'
+  | 'github_commit'
+  | 'vercel_deploy'
+  | 'browser_qa';
+
+export type AgentCapabilityStatus = 'ACTIVE' | 'PARTIAL' | 'MANUAL_HANDOFF' | 'NOT_AVAILABLE';
+
+export interface ProductDnaCriterion {
+  id: string;
+  labelVi: string;
+  labelEn: string;
+  maxPoints: number;
+  descriptionVi: string;
+  evidenceRequiredVi: string;
+}
+
+export interface ProductDnaEvaluationItem {
+  criterionId: string;
+  score: number | null;
+  maxPoints: number;
+  status: 'VERIFIED' | 'NOT_EVALUATED' | 'FAILED';
+  evidenceRef: string | null;
+  noteVi: string;
+}
+
+export interface ProductDnaEvaluation {
+  schemaVersion: string;
+  evaluatedAt: string;
+  vision: string;
+  targetScore: number;
+  totalMaxPoints: number;
+  verifiedScore: number | null;
+  evaluatedWeightPct: number;
+  meetsSignatureTarget: boolean;
+  criticalSecurityPassed: boolean | 'UNKNOWN';
+  coreFunctionalityPassed: boolean | 'UNKNOWN';
+  deliveryBlocked: boolean;
+  blockingReasonsVi: string[];
+  items: ProductDnaEvaluationItem[];
+}
+
 
 
 

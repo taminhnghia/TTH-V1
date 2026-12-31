@@ -48,6 +48,7 @@ import {
 } from '../api.ts';
 import { formatDateTime, tr } from '../i18n.ts';
 import { BulkActionBar, DetailDrawer } from './ui/HubUiKit.tsx';
+import { CleanupHardeningBar } from './CleanupHardeningBar.tsx';
 
 interface ResourceCleanupPanelProps {
   lang: Lang;
@@ -477,14 +478,14 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               {tr(
                 lang,
-                'Trung tâm dọn dẹp tài nguyên & Kiểm soát chi phí (V3.8.2.1)',
-                'Resource Cleanup Center & Cost Control (V3.8.2.1)'
+                'Trung tâm dọn dẹp tài nguyên & Kiểm soát chi phí (V3.8.3)',
+                'Resource Cleanup Center & Cost Control (V3.8.3)'
               )}
             </h3>
           </div>
           <p className="text-[11px] text-slate-600 dark:text-slate-400">
             Mặc định <strong>chỉ đọc &amp; Dry-Run</strong>. <strong>Delete đã tắt</strong> (chỉ hỗ trợ Archive/Unarchive GitHub &amp; Pause/Resume Vercel).
-            Bảo vệ tuyệt đối <strong>TTH-V1, TIM001, ROAR-Coffee-V3, roar-coffee-v3, roarcoffee.vn, TIM002↔TIM004, TIM016, TIM018, Supabase, Neon, Firebase</strong>.
+            Bảo vệ tuyệt đối <strong>TTH-V1, TIM001, ROAR-Coffee-V3, roar-coffee-v3, roarcoffee.vn, TIM002↔TIM004, TIM016, TIM018 (exact ID), Supabase, Neon, Firebase</strong>.
           </p>
         </div>
 
@@ -534,6 +535,9 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* V3.8.3 Inventory Reconciliation & Batched Rate-Limited Deep Scan Queue */}
+      <CleanupHardeningBar lang={lang} hasScan={Boolean(report)} onNotify={onNotify} />
 
       {/* Cost Control & Safety Notice */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-[11px]">

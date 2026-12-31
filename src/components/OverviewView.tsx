@@ -291,7 +291,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     : tr(lang, 'Chế độ trải nghiệm · Dữ liệu cô lập an toàn', 'Experience Mode · Safely Isolated Data')}
                 </p>
                 <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-white">
-                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.8.2.1'} · Arcade Dashboard`}
+                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.8.3'} · Arcade Dashboard`}
                 </h1>
               </div>
             </div>

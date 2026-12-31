@@ -39,7 +39,7 @@ import {
 import { OPS_AGENT_ROLES_18 } from './operationsEngine.ts';
 import { containsPlaintextSecret, redactSecrets } from './security.ts';
 
-export const V38_VERSION = '3.8.2.1';
+export const V38_VERSION = '3.8.3';
 export const EVIDENCE_STALE_THRESHOLD_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 export const MODE_TO_OUTPUT_KIND: Record<OneCommandMode, ModeOutputKind> = {

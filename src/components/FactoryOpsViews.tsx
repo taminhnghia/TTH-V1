@@ -27,6 +27,7 @@ import type {
 } from '../types.ts';
 import { formatDateTime, tr } from '../i18n.ts';
 import { ApiError, apiRequest } from '../api.ts';
+import { IntelligentWikiView } from './IntelligentWikiView.tsx';
 
 interface CommonProps {
   store: HubStore;
@@ -38,7 +39,27 @@ interface CommonProps {
 }
 
 /* ---------------- TH70-72: AI KNOWLEDGE BASE ---------------- */
-export const KnowledgeBaseView: React.FC<CommonProps> = ({ store, lang, role, onRefresh, onNotify }) => {
+export const KnowledgeBaseView: React.FC<CommonProps> = ({ store, lang, role, onRefresh, onNotify, onNavigate }) => {
+  const [viewTab, setViewTab] = useState<'wiki' | 'ai_kb'>(() => {
+    try {
+      const saved = sessionStorage.getItem('tth-wiki-chapter');
+      return saved ? 'wiki' : 'wiki';
+    } catch {
+      return 'wiki';
+    }
+  });
+  const [initialChapterId] = useState<string>(() => {
+    try {
+      const saved = sessionStorage.getItem('tth-wiki-chapter');
+      if (saved) {
+        sessionStorage.removeItem('tth-wiki-chapter');
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'W01';
+  });
   const [filterProject, setFilterProject] = useState<string>('all');
   const [kind, setKind] = useState<KnowledgeEntryKind>('doc');
   const [projectId, setProjectId] = useState<string>('');
@@ -90,19 +111,55 @@ export const KnowledgeBaseView: React.FC<CommonProps> = ({ store, lang, role, on
   };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-          {tr(lang, 'Kho kiến thức AI theo dự án (TH70–TH72)', 'Per-Project AI Knowledge Base (TH70–TH72)')}
-        </h1>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          {tr(
-            lang,
-            'Lưu quyết định đã duyệt, yêu cầu, kiến trúc, prompt và ghi chú nhập thủ công. Không tự truy cập lịch sử ChatGPT cá nhân và tự chặn chuỗi bí mật.',
-            'Stores approved decisions, specs, architecture, and manual chat imports. Never claims access to personal ChatGPT history and blocks plaintext secrets.'
-          )}
-        </p>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+        <div className="inline-flex gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setViewTab('wiki')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              viewTab === 'wiki'
+                ? 'bg-[#0B1E3B] text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {tr(lang, 'Intelligent Wiki (W01–W20)', 'Intelligent Wiki (W01–W20)')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewTab('ai_kb')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              viewTab === 'ai_kb'
+                ? 'bg-[#0B1E3B] text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {tr(lang, `Kho kiến thức AI (${store.knowledgeBase.length})`, `AI Knowledge Base (${store.knowledgeBase.length})`)}
+          </button>
+        </div>
       </div>
+
+      {viewTab === 'wiki' ? (
+        <IntelligentWikiView
+          lang={lang}
+          initialChapterId={initialChapterId}
+          onNavigate={onNavigate}
+          onNotify={onNotify}
+        />
+      ) : (
+        <div className="space-y-6">
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+              {tr(lang, 'Kho kiến thức AI theo dự án (TH70–TH72)', 'Per-Project AI Knowledge Base (TH70–TH72)')}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {tr(
+                lang,
+                'Lưu quyết định đã duyệt, yêu cầu, kiến trúc, prompt và ghi chú nhập thủ công. Không tự truy cập lịch sử ChatGPT cá nhân và tự chặn chuỗi bí mật.',
+                'Stores approved decisions, specs, architecture, and manual chat imports. Never claims access to personal ChatGPT history and blocks plaintext secrets.'
+              )}
+            </p>
+          </div>
 
       <form onSubmit={handleAdd} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -205,6 +262,8 @@ export const KnowledgeBaseView: React.FC<CommonProps> = ({ store, lang, role, on
           );
         })}
       </div>
+        </div>
+      )}
     </div>
   );
 };

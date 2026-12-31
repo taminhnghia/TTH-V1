@@ -31,14 +31,19 @@ import type {
   CleanupResourceItem,
   CleanupRiskLevel,
   CleanupScanReport,
+  DeepScanQueueBatch,
+  DeepScanQueueState,
   HubStore,
+  InventoryReconciliationItem,
+  InventoryReconciliationSummary,
   Project,
   RoleId,
 } from './src/types.ts';
 import { redactErrorMessage } from './storage.ts';
 
-export const V382_VERSION = '3.8.2.1';
+export const V382_VERSION = '3.8.3';
 export const APPROVAL_TTL_HOURS = 24;
+export const REFERENCE_REPORTED_INVENTORY_COUNT = 198;
 const MAX_GITHUB_PAGES = 20;
 const MAX_VERCEL_PAGES = 20;
 
@@ -200,6 +205,62 @@ function isProPreservedProject(project: Project): boolean {
   return project.code === 'TIM016' || project.code === 'TIM018';
 }
 
+/**
+ * Extracts exact GitHub / Vercel resource IDs tied to TIM016 (NESTRA Pro) and TIM018 (NTRIP Pro)
+ * so protection holds even if a resource name is renamed or missing fuzzy match.
+ */
+export function getProtectedProExactResourceIds(store: HubStore, extraIds: string[] = []): Set<string> {
+  const exactIds = new Set<string>(extraIds.map((x) => String(x || '').trim()).filter(Boolean));
+  for (const project of store.projects || []) {
+    if (!isProPreservedProject(project)) continue;
+    const ghId = project.resources?.github?.githubRepoId;
+    if (ghId) exactIds.add(`gh:${String(ghId)}`);
+    const vcId = project.resources?.vercel?.vercelProjectId;
+    if (vcId) exactIds.add(`vc:${String(vcId)}`);
+  }
+  return exactIds;
+}
+
+/**
+ * Strict V3.8.3 rule: evidenceComplete is TRUE ONLY when zero required dependency
+ * dimensions are 'unknown' / null and missingEvidenceReasons is empty.
+ */
+export function computeStrictEvidenceComplete(params: {
+  kind: 'github_repo' | 'vercel_project';
+  dep: Pick<
+    CleanupDependencyEvidence,
+    | 'webhooksCount'
+    | 'workflowsCount'
+    | 'cronJobsCount'
+    | 'hasApiIntegration'
+    | 'hasDatabaseDependency'
+    | 'missingEvidenceReasons'
+    | 'evidenceComplete'
+  >;
+}): { complete: boolean; missingReasons: string[] } {
+  const missing = [...(params.dep.missingEvidenceReasons || [])];
+  if (params.dep.hasDatabaseDependency === 'unknown' && !missing.some((m) => /database|db/i.test(m))) {
+    missing.push('Phụ thuộc database chưa xác minh (UNKNOWN).');
+  }
+  if (params.kind === 'github_repo') {
+    if (params.dep.webhooksCount === null && !missing.some((m) => /webhook/i.test(m))) {
+      missing.push('Chưa đọc được số lượng webhooks GitHub (UNKNOWN).');
+    }
+    if (params.dep.workflowsCount === null && !missing.some((m) => /workflow/i.test(m))) {
+      missing.push('Chưa đọc được số lượng workflows GitHub (UNKNOWN).');
+    }
+  } else {
+    if (params.dep.cronJobsCount === null && !missing.some((m) => /cron/i.test(m))) {
+      missing.push('Chưa đọc được cấu hình cron jobs Vercel (UNKNOWN).');
+    }
+    if (params.dep.hasApiIntegration === 'unknown' && !missing.some((m) => /env|api|integration/i.test(m))) {
+      missing.push('Phụ thuộc API/Env integration Vercel chưa xác minh (UNKNOWN).');
+    }
+  }
+  const complete = Boolean(params.dep.evidenceComplete) && missing.length === 0;
+  return { complete, missingReasons: [...new Set(missing)] };
+}
+
 const ACTIVE_LIFECYCLE_STATUSES = new Set([
   'DEVELOPMENT',
   'EXPERIENCE',
@@ -234,11 +295,19 @@ export function classifyCleanupResource(params: {
   duplicateGroupSize: number;
   dep: CleanupDependencyEvidence;
   checkedAtIso: string;
+  protectedProExactIds?: Set<string>;
 }): CleanupResourceItem {
-  const { kind, exactId, name, ownerOrTeam, url, matchedProjects, duplicateGroupSize, dep, checkedAtIso } = params;
+  const { kind, exactId, name, ownerOrTeam, url, matchedProjects, duplicateGroupSize, dep, checkedAtIso, protectedProExactIds } = params;
   const id = `${kind === 'github_repo' ? 'gh' : 'vc'}:${exactId}`;
   const matchedCodes = [...new Set(matchedProjects.map((p) => p.code))].sort();
-  const hasProPreserved = matchedProjects.some(isProPreservedProject) || dep.proPreservedFlag;
+  const isExactProId = Boolean(protectedProExactIds?.has(id));
+  const hasProPreserved = isExactProId || matchedProjects.some(isProPreservedProject) || dep.proPreservedFlag;
+  const strictEvidence = computeStrictEvidenceComplete({ kind, dep });
+  const normalizedDep: CleanupDependencyEvidence = {
+    ...dep,
+    evidenceComplete: strictEvidence.complete,
+    missingEvidenceReasons: strictEvidence.missingReasons,
+  };
   const hasActiveProject = matchedProjects.some((p) => {
     const cls = getProjectRegistryClass(p);
     return cls === 'active' || (!cls && ACTIVE_LIFECYCLE_STATUSES.has(p.status));
@@ -305,13 +374,13 @@ export function classifyCleanupResource(params: {
     blockedReasonVi = 'Chặn xóa Vercel project đang gắn domain tùy chỉnh.';
   }
   // 2. Missing evidence / permissions => ALWAYS UNKNOWN_BLOCKED (never assume orphan!)
-  else if (!dep.evidenceComplete) {
+  else if (!normalizedDep.evidenceComplete) {
     classification = 'UNKNOWN_BLOCKED';
     recommendedAction = 'review_manual';
     riskLevel = 'high';
-    const missing = dep.missingEvidenceReasons.join('; ') || 'Thiếu quyền hoặc bằng chứng phụ thuộc trực tiếp.';
+    const missing = normalizedDep.missingEvidenceReasons.join('; ') || 'Thiếu quyền hoặc bằng chứng phụ thuộc trực tiếp.';
     reasonVi = `Thiếu bằng chứng phụ thuộc để kết luận an toàn: ${missing}`;
-    backupPlanVi = 'Cấp quyền read-only đầy đủ và quét lại trước khi đánh giá.';
+    backupPlanVi = 'Cấp quyền read-only đầy đủ và chạy Deep Scan Queue trước khi đánh giá.';
     blockedReasonVi = 'Chặn xóa do thiếu bằng chứng xác minh (UNKNOWN_BLOCKED).';
   }
   // 3. Historical / already archived
@@ -394,7 +463,7 @@ export function classifyCleanupResource(params: {
     exactId,
     classification,
     matchedProjectCodes: matchedCodes,
-    dep,
+    dep: normalizedDep,
   });
 
   return {
@@ -412,7 +481,7 @@ export function classifyCleanupResource(params: {
     canDelete,
     blockedReasonVi,
     matchedProjectCodes: matchedCodes,
-    dependencyEvidence: dep,
+    dependencyEvidence: normalizedDep,
     evidenceFingerprint,
     lastCheckedAt: checkedAtIso,
   };
@@ -703,6 +772,7 @@ export async function runResourceCleanupScan(
     vcDupCounts.set(key, (vcDupCounts.get(key) || 0) + 1);
   }
 
+  const protectedProExactIds = getProtectedProExactResourceIds(store);
   const items: CleanupResourceItem[] = [];
 
   for (const r of ghRepos) {
@@ -751,6 +821,7 @@ export async function runResourceCleanupScan(
         duplicateGroupSize: ghDupCounts.get(dupKey) || 1,
         dep,
         checkedAtIso,
+        protectedProExactIds,
       })
     );
   }
@@ -804,6 +875,7 @@ export async function runResourceCleanupScan(
         duplicateGroupSize: vcDupCounts.get(dupKey) || 1,
         dep,
         checkedAtIso,
+        protectedProExactIds,
       })
     );
   }
@@ -1541,3 +1613,250 @@ export async function checkMainWebsiteHealth(
     return 'warning';
   }
 }
+
+/**
+ * V3.8.3 Reconciliation: compares reference inventory (198) vs live GitHub/Vercel scan (e.g. 178)
+ * and surfaces exact audit status for TIM016 (NESTRA Pro), TIM018 (NTRIP Pro), TIM026 (iMix), and TIM038 (DOCMAC).
+ */
+export function buildInventoryReconciliation(
+  store: HubStore,
+  scan: CleanupScanReport | null,
+  options?: { referenceReportedInventoryCount?: number; now?: Date }
+): InventoryReconciliationSummary {
+  const nonDeleted = (store.projects || []).filter((p) => !p.isDeleted);
+  const activeCount = nonDeleted.filter(isActiveOrConsolidatedClass).length;
+  const refCount = options?.referenceReportedInventoryCount ?? REFERENCE_REPORTED_INVENTORY_COUNT;
+  const liveCount = scan ? scan.totalResources : null;
+  const liveGh = scan ? scan.paginationSummary.githubCount : null;
+  const liveVc = scan ? scan.paginationSummary.vercelCount : null;
+  const delta = liveCount !== null ? refCount - liveCount : null;
+  const proExactIds = [...getProtectedProExactResourceIds(store)];
+  const unknownCount = scan ? scan.countsByClass.UNKNOWN_BLOCKED : 0;
+
+  const targetCodes = ['TIM016', 'TIM018', 'TIM026', 'TIM038'];
+  const keyAudits: InventoryReconciliationItem[] = [];
+  for (const code of targetCodes) {
+    const p = nonDeleted.find((x) => x.code === code) || nonDeleted.find((x) => /docmac/i.test(x.name) && code === 'TIM038');
+    if (!p) continue;
+    const gh = p.resources?.github;
+    const vc = p.resources?.vercel;
+    const isPro = isProPreservedProject(p);
+    let protectionStatus: InventoryReconciliationItem['protectionStatus'] = 'REVIEW_REQUIRED';
+    let noteVi = 'Cần kiểm tra vai trò và mã nguồn thực tế trước khi kết luận.';
+
+    if (isPro) {
+      protectionStatus = 'PRO_PROTECTED_EXACT';
+      noteVi = gh?.githubRepoId || vc?.vercelProjectId
+        ? 'Bảo toàn độc lập bằng exact resource ID — không gộp vào bản tiêu dùng, không xóa.'
+        : 'Đã đánh dấu bảo toàn độc lập (PRO_PROTECTED); sẽ tự động khóa exact ID ngay khi mapping GitHub/Vercel hoàn tất.';
+    } else if (p.code === 'TIM026') {
+      protectionStatus = 'NEEDS_VERIFICATION';
+      noteVi = gh?.repoFullName
+        ? `Đang liên kết ${gh.repoFullName}; cần xác minh bằng chứng trực tiếp trước khi chốt.`
+        : 'iMix (TIM026) đang chờ xác minh liên kết repository Kairo-V1 — tuyệt đối không tự gán theo tên.';
+    } else if (/docmac/i.test(p.name) || p.code === 'TIM038') {
+      protectionStatus = 'REVIEW_REQUIRED';
+      noteVi = 'DOCMAC (TIM038) ở trạng thái NEEDS_REVIEW — chưa tự kết nối hoặc đánh dấu mồ côi khi chưa có bằng chứng DOCMAC-V1.';
+    } else if (isActiveOrConsolidatedClass(p)) {
+      protectionStatus = 'ACTIVE_PROTECTED';
+      noteVi = 'Dự án đang hoạt động chính thức — luôn bảo vệ.';
+    }
+
+    keyAudits.push({
+      code: p.code,
+      name: p.name,
+      status: p.status,
+      registryClass: getProjectRegistryClass(p) || 'unclassified',
+      linkedGithub: gh?.repoFullName || null,
+      linkedGithubId: gh?.githubRepoId ? String(gh.githubRepoId) : null,
+      linkedVercel: vc?.projectName || null,
+      linkedVercelId: vc?.vercelProjectId || null,
+      protectionStatus,
+      noteVi,
+    });
+  }
+
+  const explanationVi =
+    delta === null
+      ? `Chưa có bản quét trực tiếp GitHub/Vercel trong phiên hiện tại. Số tham chiếu kho: ${refCount} mục; dịch vụ cấu hình trong Hub: ${(store.services || []).length}.`
+      : delta === 0
+        ? `Khớp hoàn toàn: ${liveCount}/${refCount} tài nguyên GitHub (${liveGh}) + Vercel (${liveVc}).`
+        : `Chênh lệch ${delta > 0 ? '+' : ''}${delta} mục giữa kho tham chiếu (${refCount}) và báo cáo quét trực tiếp GitHub (${liveGh}) + Vercel (${liveVc}) = ${liveCount}. Chênh lệch thường đến từ dịch vụ ngoài GitHub/Vercel (database, payment, AI, DNS, Drive), repo thiếu quyền đọc, hoặc dự án lưu trữ/chờ xác minh (TIM026 iMix, TIM038 DOCMAC).`;
+
+  return {
+    schemaVersion: V382_VERSION,
+    generatedAt: (options?.now || new Date()).toISOString(),
+    canonicalProjectCount: nonDeleted.length,
+    activeProjectCount: activeCount,
+    servicesInventoryCount: (store.services || []).length,
+    referenceReportedInventoryCount: refCount,
+    liveScanCount: liveCount,
+    liveGithubCount: liveGh,
+    liveVercelCount: liveVc,
+    deltaInventoryVsLive: delta,
+    explanationVi,
+    unknownEvidenceCount: unknownCount,
+    proProtectedExactIds: proExactIds,
+    keyAudits,
+  };
+}
+
+/**
+ * V3.8.3 Batched, rate-limited Deep Scan Queue (read-only, persistent progress, zero manual per-item clicks).
+ */
+export function createDeepScanQueue(params: {
+  scan: CleanupScanReport;
+  resourceIds?: string[];
+  batchSize?: number;
+  rateLimitDelayMs?: number;
+  maxRequestsPerMinute?: number;
+  actor: string;
+  now?: Date;
+}): DeepScanQueueState {
+  const nowIso = (params.now || new Date()).toISOString();
+  const requested = Array.isArray(params.resourceIds) && params.resourceIds.length > 0
+    ? new Set(params.resourceIds)
+    : null;
+  const ids = params.scan.items
+    .filter((i) => !requested || requested.has(i.id))
+    .map((i) => i.id);
+  const batchSize = Math.max(1, Math.min(50, Math.floor(params.batchSize || 10)));
+  const rateLimitDelayMs = Math.max(0, Math.min(10_000, Math.floor(params.rateLimitDelayMs ?? 300)));
+  const maxRequestsPerMinute = Math.max(5, Math.min(120, Math.floor(params.maxRequestsPerMinute || 30)));
+
+  const batches: DeepScanQueueBatch[] = [];
+  for (let i = 0; i < ids.length; i += batchSize) {
+    batches.push({
+      batchIndex: batches.length,
+      resourceIds: ids.slice(i, i + batchSize),
+      status: 'pending',
+      processedAt: null,
+      error: null,
+    });
+  }
+
+  return {
+    queueId: makeCleanupId('dsq'),
+    schemaVersion: V382_VERSION,
+    sourceScanId: params.scan.scanId,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    createdBy: params.actor,
+    status: batches.length === 0 ? 'completed' : 'idle',
+    batchSize,
+    rateLimitDelayMs,
+    maxRequestsPerMinute,
+    totalResources: ids.length,
+    processedCount: 0,
+    progressPct: batches.length === 0 ? 100 : 0,
+    currentBatchIndex: 0,
+    batches,
+    results: [],
+    lastError: null,
+  };
+}
+
+export function processNextDeepScanBatch(params: {
+  queue: DeepScanQueueState;
+  scan: CleanupScanReport;
+  now?: Date;
+}): { queue: DeepScanQueueState; processedBatch: DeepScanQueueBatch | null; batchItems: CleanupDeepScanItem[] } {
+  const nowDate = params.now || new Date();
+  const nowIso = nowDate.toISOString();
+
+  if (params.queue.status === 'paused' || params.queue.status === 'completed') {
+    return { queue: params.queue, processedBatch: null, batchItems: [] };
+  }
+
+  const nextBatch = params.queue.batches.find((b) => b.status === 'pending');
+  if (!nextBatch) {
+    return {
+      queue: {
+        ...params.queue,
+        status: 'completed',
+        progressPct: 100,
+        updatedAt: nowIso,
+      },
+      processedBatch: null,
+      batchItems: [],
+    };
+  }
+
+  const deepRes = runDeepEvidenceScan({
+    scan: params.scan,
+    resourceIds: nextBatch.resourceIds,
+    now: nowDate,
+  });
+
+  const updatedBatch: DeepScanQueueBatch = {
+    ...nextBatch,
+    status: 'completed',
+    processedAt: nowIso,
+    error: null,
+  };
+
+  const updatedBatches = params.queue.batches.map((b) =>
+    b.batchIndex === nextBatch.batchIndex ? updatedBatch : b
+  );
+  const existingById = new Map(params.queue.results.map((r) => [r.resourceId, r]));
+  for (const item of deepRes.items) {
+    existingById.set(item.resourceId, item);
+  }
+  const mergedResults = [...existingById.values()];
+  const processedCount = mergedResults.length;
+  const hasMore = updatedBatches.some((b) => b.status === 'pending');
+  const progressPct = params.queue.totalResources > 0
+    ? Math.min(100, Math.round((processedCount / params.queue.totalResources) * 100))
+    : 100;
+
+  return {
+    queue: {
+      ...params.queue,
+      status: hasMore ? 'running' : 'completed',
+      updatedAt: nowIso,
+      processedCount,
+      progressPct,
+      currentBatchIndex: nextBatch.batchIndex + (hasMore ? 1 : 0),
+      batches: updatedBatches,
+      results: mergedResults,
+      lastError: null,
+    },
+    processedBatch: updatedBatch,
+    batchItems: deepRes.items,
+  };
+}
+
+export function controlDeepScanQueue(params: {
+  queue: DeepScanQueueState;
+  action: 'pause' | 'resume' | 'reset';
+  now?: Date;
+}): DeepScanQueueState {
+  const nowIso = (params.now || new Date()).toISOString();
+  if (params.action === 'pause') {
+    return {
+      ...params.queue,
+      status: params.queue.status === 'completed' ? 'completed' : 'paused',
+      updatedAt: nowIso,
+    };
+  }
+  if (params.action === 'resume') {
+    const hasMore = params.queue.batches.some((b) => b.status === 'pending');
+    return {
+      ...params.queue,
+      status: hasMore ? 'running' : 'completed',
+      updatedAt: nowIso,
+    };
+  }
+  return {
+    ...params.queue,
+    status: params.queue.batches.length === 0 ? 'completed' : 'idle',
+    processedCount: 0,
+    progressPct: params.queue.batches.length === 0 ? 100 : 0,
+    currentBatchIndex: 0,
+    updatedAt: nowIso,
+    batches: params.queue.batches.map((b) => ({ ...b, status: 'pending', processedAt: null, error: null })),
+    results: [],
+    lastError: null,
+  };
+}
+

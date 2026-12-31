@@ -1612,4 +1612,95 @@ export function reverifyOneCommandEvidence(payload: {
   });
 }
 
+// --- V3.8.3: Final Resource Hardening, Product DNA & Autonomous Factory Foundation Helpers ---
+export function fetchCleanupReconciliation(): Promise<{
+  schemaVersion: string;
+  reconciliation: import('./types.ts').InventoryReconciliationSummary;
+}> {
+  return apiRequest('/api/v38/cleanup/reconciliation');
+}
+
+export function fetchDeepScanQueue(): Promise<{
+  schemaVersion: string;
+  queue: import('./types.ts').DeepScanQueueState | null;
+}> {
+  return apiRequest('/api/v38/cleanup/deep-scan/queue');
+}
+
+export function createDeepScanQueueApi(payload: {
+  resourceIds?: string[];
+  batchSize?: number;
+  rateLimitDelayMs?: number;
+  maxRequestsPerMinute?: number;
+}): Promise<{
+  schemaVersion: string;
+  queue: import('./types.ts').DeepScanQueueState;
+}> {
+  return apiRequest('/api/v38/cleanup/deep-scan/queue', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function stepDeepScanQueueApi(): Promise<{
+  schemaVersion: string;
+  queue: import('./types.ts').DeepScanQueueState;
+  processedBatch: import('./types.ts').DeepScanQueueBatch | null;
+  batchItemsCount: number;
+}> {
+  return apiRequest('/api/v38/cleanup/deep-scan/queue/step', { method: 'POST' });
+}
+
+export function controlDeepScanQueueApi(action: 'pause' | 'resume' | 'reset'): Promise<{
+  schemaVersion: string;
+  queue: import('./types.ts').DeepScanQueueState;
+}> {
+  return apiRequest('/api/v38/cleanup/deep-scan/queue/control', {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  });
+}
+
+export function fetchProductDnaConfig(): Promise<{
+  schemaVersion: string;
+  vision: string;
+  targetScore: number;
+  coreEngines: Array<{ id: string; order: number; nameVi: string; nameEn: string; roleVi: string; currentStatus: string }>;
+  rubric: import('./types.ts').ProductDnaCriterion[];
+  defaultEvaluation: import('./types.ts').ProductDnaEvaluation;
+}> {
+  return apiRequest('/api/v38/product-dna');
+}
+
+export function fetchFactoryCapabilities(): Promise<{
+  schemaVersion: string;
+  capabilityLabels: Array<{ key: import('./types.ts').AgentExecutionCapabilityKey; labelVi: string; labelEn: string }>;
+  inventory: {
+    schemaVersion: string;
+    totalAgents: number;
+    summaryCounts: Record<import('./types.ts').AgentExecutionCapabilityKey, Record<import('./types.ts').AgentCapabilityStatus, number>>;
+    agents: Array<{
+      roleCode: string;
+      roleNameVi: string;
+      executionMode: string;
+      capabilities: Record<import('./types.ts').AgentExecutionCapabilityKey, import('./types.ts').AgentCapabilityStatus>;
+      currentRealityVi: string;
+      gapForV39Vi: string;
+    }>;
+    workedCapabilitiesVi: string[];
+    missingCapabilitiesVi: string[];
+    v39Architecture: {
+      targetVersion: string;
+      titleVi: string;
+      eliminatesMandatoryAisCopyPaste: boolean;
+      components: Array<{ id: string; nameVi: string; provider: string; status: string; noteVi: string }>;
+      executionFlowVi: string[];
+      safetyRulesVi: string[];
+    };
+  };
+}> {
+  return apiRequest('/api/v38/factory/capabilities');
+}
+
+
 

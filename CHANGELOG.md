@@ -1,5 +1,29 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.8.3 (2026-12-30) — Intelligent Wiki, Final Resource Hardening & Premium Factory Foundation
+
+### Added & Hardened
+- **Final Resource Hardening (`cleanupEngine.ts`, `server.ts`, `src/api.ts`, `src/components/CleanupHardeningBar.tsx`, `src/components/ResourceCleanupPanel.tsx`, `src/types.ts`)**:
+  - **Inventory Reconciliation** (`GET /api/v38/cleanup/reconciliation`): compares reference inventory (`198`) vs live GitHub/Vercel scan count (e.g., `178`, delta `+20`), surfacing honest key audit cards for `TIM016` (NESTRA Pro), `TIM018` (NTRIP Pro), `TIM026` (iMix ↔ Kairo-V1 verification pending), and `TIM038` (DOCMAC `NEEDS_REVIEW` / DOCMAC-V1).
+  - **Exact Resource ID Protection for Pro**: `getProtectedProExactResourceIds()` hard-protects `TIM016` and `TIM018` by exact `gh:<id>` / `vc:<id>` IDs even if renamed or unlinked by name.
+  - **Strict `evidenceComplete` Logic**: `computeStrictEvidenceComplete()` guarantees `evidenceComplete` is strictly `false` (and classifies as `UNKNOWN_BLOCKED`) whenever any required dependency dimension is `'unknown'`/`null` or `missingEvidenceReasons` is non-empty.
+  - **Batched, Rate-Limited Deep Scan Queue** (`GET/POST /api/v38/cleanup/deep-scan/queue`, `/step`, `/control`): processes deep scans in configurable batches with rate-limit metadata (`rateLimitDelayMs`, `maxRequestsPerMinute`), persisted progress (`pause` / `resume` / `reset`), and RBAC (`403` for viewer). Eliminates manual per-item clicking with ZERO real delete/archive/pause.
+- **Intelligent Wiki W01–W20 & Contextual Help (`src/wikiData.ts`, `src/components/IntelligentWikiView.tsx`, `src/components/FactoryOpsViews.tsx`, `src/App.tsx`)**:
+  - Added complete **20-chapter Vietnamese-first Intelligent Wiki (`W01`–`W20`)** inside **Trung tâm tri thức (`knowledge_base`)** alongside the existing TH70–72 AI Knowledge Base tab.
+  - Every chapter includes real truthful guides aligned with existing live features (no unbuilt features presented as live), clickable module deep links, instant search, category filter, sticky Table of Contents, FAQ, troubleshooting, copyable sample prompts (`W19`), version changelog (`W20`), print view (`window.print()`), and Markdown/JSON export.
+  - Added contextual **Trợ giúp (`Help`)** button in the top header opening `<WikiHelpDrawer />` mapped automatically to the active screen (`getWikiTopicForModule(module)`).
+- **Premium Product DNA & Autonomous Factory Foundation (`productDnaEngine.ts`, `server.ts`, `src/api.ts`, `src/components/PremiumFactoryPanel.tsx`, `src/components/FactoryView.tsx`)**:
+  - Embedded **Vision**: `ONE IDEA. ONE COMMAND. ONE EXCEPTIONAL PRODUCT.`, **3 Core Engines** (`Autonomous Software Factory`, `Premium Design Engine`, `Product Quality Gate`), and **100-Point Signature Rubric** (target `95/100`: UX `25`, UI `20`, Brand Identity `10`, Functionality `10`, Mobile Experience `10`, Performance `10`, Security & Stability `5`, Accessibility `5`, Motion & Interaction `5`).
+  - **Honesty & Blocking Gate**: `evaluateProductDna()` rejects scores without `evidenceRef` (`NOT_EVALUATED`, `score: null`) and sets `deliveryBlocked: true` whenever critical security fails or core functionality is broken.
+  - **18 AI Agent Execution Capability Matrix & V3.9 Architecture** (`GET /api/v38/factory/capabilities`): transparently inventories all 18 roles across 7 real dimensions (`prompt_generation`, `code_generation`, `code_execution`, `real_testing`, `github_commit`, `vercel_deploy`, `browser_qa`), separating working vs missing capabilities, and defines the **V3.9 Autonomous Orchestrator** blueprint (Gemini API + Supabase durable queue + GitHub Actions isolated runner + Draft PR + Playwright CI + Owner Gate — eliminating mandatory copy-paste to AIS).
+- **Tests & Global Version Bump (`3.8.3`)**:
+  - Added **Test 48** (V3.8.3 Unit) & **Test 49** (V3.8.3 Integration) verifying exact Pro ID protection, strict `evidenceComplete`, 198-vs-178 reconciliation, Deep Scan Queue lifecycle + RBAC, Wiki W01–W20 completeness, Product DNA honesty & critical blockers, and 18 Agent × 7 capability matrix.
+  - Bumped global version from `3.8.2.1` → `3.8.3`. Preserved 44 Project 360 records, 20 Active, 18 AI Agents, 10 centers, Supabase primary DB, Neon LAB isolated, zero new services/costs.
+
+### Rollback & Acceptance Notes
+- **Rollback**: Redeploy previous `V3.8.2.1` commit on Vercel. All new fields (`deepScanQueue`, Product DNA endpoints, Wiki data) are additive and backward-compatible.
+- **GitHub Sync**: Repository `taminhnghia/TTH-V1` is the canonical source; do not create duplicate PRs, auto-merge, or deploy production without Owner approval.
+
 ## V3.8.2.1 (2026-12-30) — Unified Release: Arcade Dashboard, Resource Cleanup, Export Hotfix & Owner Approval
 
 ### Added & Upgraded

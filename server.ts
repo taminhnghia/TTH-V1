@@ -129,15 +129,28 @@ import {
 import {
   V382_VERSION,
   buildDryRunPreview,
+  buildInventoryReconciliation,
   checkMainWebsiteHealth,
+  controlDeepScanQueue,
   createCleanupLogEntry,
   createCleanupProposal,
+  createDeepScanQueue,
   formatCleanupExportPayload,
   formatCleanupReportCsv,
+  processNextDeepScanBatch,
   runDeepEvidenceScan,
   runResourceCleanupScan,
   type CleanupEngineOptions,
 } from './cleanupEngine.ts';
+import {
+  EXECUTION_CAPABILITY_LABELS,
+  PRODUCT_DNA_CORE_ENGINES,
+  PRODUCT_DNA_RUBRIC_100,
+  PRODUCT_DNA_TARGET_SCORE,
+  PRODUCT_DNA_VISION,
+  buildAgentCapabilityInventory,
+  evaluateProductDna,
+} from './productDnaEngine.ts';
 import {
   AGENT_CAPABILITY_MAP,
   AUTONOMY_LEVELS_5,
@@ -278,7 +291,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.8.2.1';
+const SCHEMA_VERSION = '3.8.3';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -2107,7 +2120,7 @@ export function createApp(options?: {
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.8.2.1',
+          'User-Agent': 'TIM-TECH-HUB/3.8.3',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2520,7 +2533,7 @@ export function createApp(options?: {
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.8.2.1',
+              'User-Agent': 'TIM-TECH-HUB/3.8.3',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -12773,7 +12786,7 @@ export function createApp(options?: {
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.8.2.1',
+            'User-Agent': 'TIM-TECH-HUB/3.8.3',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),
@@ -13585,6 +13598,7 @@ export function createApp(options?: {
         lastScan: report,
         proposals: store.cleanupState?.proposals || [],
         logs: [logEntry, ...(store.cleanupState?.logs || [])].slice(0, 120),
+        deepScanQueue: store.cleanupState?.deepScanQueue || null,
       };
       appendAudit(store, {
         actor,
@@ -13598,6 +13612,158 @@ export function createApp(options?: {
       });
     });
     res.json({ schemaVersion: SCHEMA_VERSION, report, log: logEntry });
+  });
+
+  // --- V3.8.3 Final Resource Hardening: Reconciliation & Batched Rate-Limited Deep Scan Queue ---
+  app.get('/api/v38/cleanup/reconciliation', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const summary = buildInventoryReconciliation(store, store.cleanupState?.lastScan || null, {
+      now: cleanupEngineOptions.now ? cleanupEngineOptions.now() : undefined,
+    });
+    res.json({ schemaVersion: SCHEMA_VERSION, reconciliation: summary });
+  });
+
+  app.get('/api/v38/cleanup/deep-scan/queue', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      queue: store.cleanupState?.deepScanQueue || null,
+    });
+  });
+
+  app.post('/api/v38/cleanup/deep-scan/queue', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền khởi tạo hàng đợi Deep Scan.` });
+      return;
+    }
+    const lastScan = store.cleanupState?.lastScan;
+    if (!lastScan) {
+      res.status(400).json({ error: 'Chưa có báo cáo quét tài nguyên. Vui lòng chạy "Quét toàn bộ" trước.' });
+      return;
+    }
+    const queue = createDeepScanQueue({
+      scan: lastScan,
+      resourceIds: Array.isArray(req.body?.resourceIds) ? req.body.resourceIds : undefined,
+      batchSize: Number(req.body?.batchSize) || 10,
+      rateLimitDelayMs: Number.isFinite(Number(req.body?.rateLimitDelayMs)) ? Number(req.body.rateLimitDelayMs) : 300,
+      maxRequestsPerMinute: Number(req.body?.maxRequestsPerMinute) || 30,
+      actor,
+      now: cleanupEngineOptions.now ? cleanupEngineOptions.now() : undefined,
+    });
+    await commitStorePatch(() => {
+      store.cleanupState = {
+        lastScan,
+        proposals: store.cleanupState?.proposals || [],
+        logs: store.cleanupState?.logs || [],
+        deepScanQueue: queue,
+      };
+    });
+    res.status(201).json({ schemaVersion: SCHEMA_VERSION, queue });
+  });
+
+  app.post('/api/v38/cleanup/deep-scan/queue/step', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy batch Deep Scan.` });
+      return;
+    }
+    const lastScan = store.cleanupState?.lastScan;
+    const currentQueue = store.cleanupState?.deepScanQueue;
+    if (!lastScan || !currentQueue) {
+      res.status(400).json({ error: 'Chưa có hàng đợi Deep Scan. Vui lòng khởi tạo hàng đợi trước.' });
+      return;
+    }
+    const stepped = processNextDeepScanBatch({
+      queue: currentQueue,
+      scan: lastScan,
+      now: cleanupEngineOptions.now ? cleanupEngineOptions.now() : undefined,
+    });
+    await commitStorePatch(() => {
+      store.cleanupState = {
+        lastScan,
+        proposals: store.cleanupState?.proposals || [],
+        logs: store.cleanupState?.logs || [],
+        deepScanQueue: stepped.queue,
+      };
+    });
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      queue: stepped.queue,
+      processedBatch: stepped.processedBatch,
+      batchItemsCount: stepped.batchItems.length,
+    });
+  });
+
+  app.post('/api/v38/cleanup/deep-scan/queue/control', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền điều khiển hàng đợi Deep Scan.` });
+      return;
+    }
+    const currentQueue = store.cleanupState?.deepScanQueue;
+    if (!currentQueue) {
+      res.status(404).json({ error: 'Chưa có hàng đợi Deep Scan.' });
+      return;
+    }
+    const action = req.body?.action;
+    if (action !== 'pause' && action !== 'resume' && action !== 'reset') {
+      res.status(400).json({ error: 'Action phải là pause, resume hoặc reset.' });
+      return;
+    }
+    const updated = controlDeepScanQueue({
+      queue: currentQueue,
+      action,
+      now: cleanupEngineOptions.now ? cleanupEngineOptions.now() : undefined,
+    });
+    await commitStorePatch(() => {
+      store.cleanupState = {
+        lastScan: store.cleanupState?.lastScan || null,
+        proposals: store.cleanupState?.proposals || [],
+        logs: store.cleanupState?.logs || [],
+        deepScanQueue: updated,
+      };
+    });
+    res.json({ schemaVersion: SCHEMA_VERSION, queue: updated });
+  });
+
+  // --- V3.8.3 Premium Product DNA & Autonomous Factory Foundation ---
+  app.get('/api/v38/product-dna', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      vision: PRODUCT_DNA_VISION,
+      targetScore: PRODUCT_DNA_TARGET_SCORE,
+      coreEngines: PRODUCT_DNA_CORE_ENGINES,
+      rubric: PRODUCT_DNA_RUBRIC_100,
+      defaultEvaluation: evaluateProductDna({}),
+    });
+  });
+
+  app.post('/api/v38/product-dna/evaluate', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const evaluation = evaluateProductDna({
+      scores: req.body?.scores && typeof req.body.scores === 'object' ? req.body.scores : {},
+      criticalSecurityPassed: req.body?.criticalSecurityPassed,
+      coreFunctionalityPassed: req.body?.coreFunctionalityPassed,
+    });
+    res.json({ schemaVersion: SCHEMA_VERSION, evaluation });
+  });
+
+  app.get('/api/v38/factory/capabilities', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const rolesSource = OPS_AGENT_ROLES_18.length === 18 ? OPS_AGENT_ROLES_18 : store.factoryAgents;
+    const inventory = buildAgentCapabilityInventory(
+      rolesSource.map((r: { id?: string; code?: string; name?: string; nameVi?: string; role?: string }) => r)
+    );
+    res.json({
+      schemaVersion: SCHEMA_VERSION,
+      capabilityLabels: EXECUTION_CAPABILITY_LABELS,
+      inventory,
+    });
   });
 
   // --- V3.8.2.1 Deep Evidence Scan (read-only; supports protected & unknown resources too) ---

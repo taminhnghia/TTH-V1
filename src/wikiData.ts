@@ -1,0 +1,623 @@
+/**
+ * TIM TECH HUB V3.8.3 — Intelligent Wiki (W01–W20).
+ *
+ * Truthful, Vietnamese-first documentation strictly aligned with REAL implemented features.
+ * Planned items (e.g. V3.9 Autonomous Orchestrator) and sandbox-blocked checks are labeled honestly.
+ */
+
+import type { ModuleId } from './types.ts';
+
+export interface WikiSection {
+  id: string;
+  heading: string;
+  body: string;
+  steps?: string[];
+}
+
+export interface WikiFaqItem {
+  q: string;
+  a: string;
+}
+
+export interface WikiChapter {
+  id: string; // W01–W20
+  slug: string;
+  category: 'Bắt đầu' | 'AI & Sản phẩm' | 'Hạ tầng & Dữ liệu' | 'Vận hành & Bảo mật' | 'Tham chiếu';
+  title: string;
+  summary: string;
+  versionUpdated: string;
+  linkedModules: Array<{ id: ModuleId; label: string }>;
+  sections: WikiSection[];
+  faq: WikiFaqItem[];
+  troubleshooting: Array<{ issue: string; fix: string }>;
+  samplePrompts?: string[];
+}
+
+export const WIKI_VERSION = '3.8.3';
+
+export const WIKI_CHAPTERS: WikiChapter[] = [
+  {
+    id: 'W01',
+    slug: 'gioi-thieu-tth',
+    category: 'Bắt đầu',
+    title: 'Giới thiệu TIM TECH HUB (TTH)',
+    summary: 'Tổng quan tầm nhìn, 10 trung tâm chức năng và kiến trúc Customer Zero của TTH V3.8.3.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'overview', label: 'Trang chủ Arcade Dashboard' },
+      { id: 'portfolio', label: 'Danh mục 44 dự án' },
+    ],
+    sections: [
+      {
+        id: 'vision',
+        heading: 'Tầm nhìn & 3 Bộ máy cốt lõi',
+        body: 'TIM TECH HUB theo đuổi tầm nhìn ONE IDEA. ONE COMMAND. ONE EXCEPTIONAL PRODUCT., vận hành dựa trên 3 bộ máy cốt lõi: Autonomous Software Factory, Premium Design Engine và Product Quality Gate (chuẩn Signature 95/100).',
+      },
+      {
+        id: 'centers',
+        heading: 'Cấu trúc 10 trung tâm chức năng',
+        body: 'Toàn bộ 30 tuyến màn hình được gom gọn vào 10 trung tâm: Điều hành (01), Trung tâm AI (02), Dự án (03), Phát triển (04), Hạ tầng & Triển khai (05), Tài nguyên & Chi phí (06), Vận hành & Nhật ký (07), Media & SOCIVI (08), Trung tâm tri thức (09) và Quản trị & Bảo mật (10).',
+      },
+    ],
+    faq: [
+      { q: 'TTH có tự tạo dịch vụ trả phí mới không?', a: 'Không. TTH tuân thủ nguyên tắc không tự tạo dịch vụ mới hoặc phát sinh chi phí khi chưa có phê duyệt từ Owner.' },
+    ],
+    troubleshooting: [
+      { issue: 'Không thấy đầy đủ menu bên trái', fix: 'Nhấn nút mở rộng thanh bên (Accordion Sidebar) hoặc thu nhỏ zoom trình duyệt để hiển thị đủ 10 trung tâm.' },
+    ],
+  },
+  {
+    id: 'W02',
+    slug: 'bat-dau-nhanh',
+    category: 'Bắt đầu',
+    title: 'Bắt đầu nhanh trong 5 phút',
+    summary: 'Lộ trình thao tác nhanh cho Owner từ Arcade Dashboard đến kiểm toán chỉ đọc an toàn.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'overview', label: 'Arcade Dashboard' },
+      { id: 'factory', label: 'AI Software Factory' },
+    ],
+    sections: [
+      {
+        id: 'steps',
+        heading: 'Quy trình 4 bước đầu tiên',
+        body: 'Bạn có thể kiểm tra sức khỏe toàn hệ sinh thái mà không làm thay đổi bất kỳ dữ liệu production nào.',
+        steps: [
+          'Bước 1: Mở Trang chủ (01) để xem KPI tổng quan, cảnh báo và 10 thẻ trung tâm.',
+          'Bước 2: Mở AI Software Factory (02) và chọn chế độ Kiểm toán (chỉ đọc).',
+          'Bước 3: Mở Trung tâm tài nguyên (06) → Kho tài nguyên → Trung tâm dọn dẹp để xem báo cáo tài nguyên.',
+          'Bước 4: Dùng nút Trợ giúp (?) ở thanh tiêu đề bất cứ lúc nào để mở đúng chương Wiki theo màn hình hiện tại.',
+        ],
+      },
+    ],
+    faq: [
+      { q: 'Chế độ kiểm toán chỉ đọc có tạo rác dữ liệu không?', a: 'Không. Chế độ audit_project chỉ đọc và không tạo Blueprint hay cổng GATE_01 giả.' },
+    ],
+    troubleshooting: [
+      { issue: 'Báo lỗi thiếu biến môi trường trên Production', fix: 'Kiểm tra tab Biến môi trường (05) để xác minh tên biến cấu hình (không nhập/in giá trị secret ra giao diện).' },
+    ],
+  },
+  {
+    id: 'W03',
+    slug: 'one-command',
+    category: 'AI & Sản phẩm',
+    title: 'One Command 2.0',
+    summary: 'Cách tách biệt chế độ vận hành (Mode) và phạm vi thực thi (Scope) để kiểm soát chính xác.',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'factory', label: 'Mở One Command 2.0' }],
+    sections: [
+      {
+        id: 'modes',
+        heading: '6 chế độ vận hành',
+        body: 'Hỗ trợ: Tạo dự án mới, Nâng cấp, Kiểm toán (chỉ đọc), Sửa lỗi, GoLive và Vận hành.',
+      },
+      {
+        id: 'scopes',
+        heading: '4 phạm vi thực thi & Chọn tất cả Active',
+        body: 'Chọn 1 dự án (SINGLE_PROJECT), Chọn nhiều (SELECTED_PROJECTS), Toàn bộ Active (ALL_ACTIVE_PROJECTS) hoặc Dự án mới (NEW_PROJECT). Trong chế độ Chọn nhiều, dùng nút "Chọn tất cả Active" để chọn nhanh toàn bộ dự án đang hoạt động mà không gộp dự án đã xóa/lưu trữ.',
+        steps: [
+          'Chọn chế độ (ví dụ: Kiểm toán chỉ đọc).',
+          'Chọn phạm vi (ví dụ: Chọn nhiều).',
+          'Dùng ô tìm kiếm hoặc nút Chọn tất cả Active.',
+          'Chạy lệnh và nhấn vào từng dòng báo cáo để xem chi tiết PASS/FAIL/WARN/UNKNOWN.',
+        ],
+      },
+    ],
+    faq: [
+      { q: 'Vì sao trước đây "Chọn nhiều" báo EMPTY_EXECUTION_SCOPE?', a: 'Đã được khắc phục từ V3.8.2: danh sách checkbox luôn hiển thị và gửi chính xác selectedProjectIds lên backend.' },
+    ],
+    troubleshooting: [
+      { issue: 'Kết quả hiển thị UNKNOWN', fix: 'Thiếu bằng chứng live (token/quyền API) — dùng nút "Kiểm tra lại" sau khi cấu hình token ở máy chủ.' },
+    ],
+  },
+  {
+    id: 'W04',
+    slug: 'tao-web-app-tu-y-tuong',
+    category: 'AI & Sản phẩm',
+    title: 'Tạo web app từ ý tưởng',
+    summary: 'Quy trình chuẩn từ mô tả ý tưởng đến Blueprint, Super Mega Prompt và bàn giao.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'factory', label: 'AI Software Factory' },
+      { id: 'templates', label: 'Mẫu dự án' },
+    ],
+    sections: [
+      {
+        id: 'flow',
+        heading: 'Lộ trình hiện hữu (V3.8.3)',
+        body: 'Hiện tại TTH sinh Blueprint, Super Mega Prompt, quản lý GATE 01–04 và chuẩn bị bàn giao sang môi trường phát triển. Tự động hóa không cần sao chép prompt thủ công đang ở giai đoạn kiến trúc V3.9 Autonomous Orchestrator.',
+        steps: [
+          'Nhập ý tưởng ngắn gọn tại thanh One Command trên Trang chủ hoặc trong Factory.',
+          'Kiểm tra Blueprint được tạo ở GATE 01 (Owner duyệt thủ công).',
+          'Xuất Super Mega Prompt sau khi duyệt GATE 02.',
+          'Đối chiếu chất lượng bằng Product Quality Gate (chuẩn 95/100) trước khi Go Live.',
+        ],
+      },
+    ],
+    faq: [
+      { q: 'Hệ thống có tự duyệt GATE 01 không?', a: 'Tuyệt đối không. AI Agent không được phép tự duyệt bất kỳ cổng phê duyệt nào.' },
+    ],
+    troubleshooting: [
+      { issue: 'Không chuyển sang bước tiếp theo trong workflow', fix: 'Kiểm tra trạng thái cổng GATE tương ứng trong Trung tâm phê duyệt (01).' },
+    ],
+  },
+  {
+    id: 'W05',
+    slug: 'doi-ngu-18-ai-agent',
+    category: 'AI & Sản phẩm',
+    title: 'Đội ngũ 18 AI Agent',
+    summary: 'Phân vai 18 AI Agent và ma trận năng lực thực thi thực tế (cái gì đã chạy, cái gì còn thiếu).',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'factory', label: 'Xem ma trận 18 AI Agent' }],
+    sections: [
+      {
+        id: 'reality',
+        heading: 'Trung thực về năng lực thực thi',
+        body: 'Cả 18 vai trò hiện vận hành ở chế độ logical_role: mạnh ở tạo prompt, đặc tả, kiểm toán logic và điều phối kế hoạch. Các tác vụ thực thi mã nguồn cô lập, commit GitHub tự động, deploy Vercel tự động và kiểm tra trình duyệt Playwright CI chưa tự động hóa hoàn toàn — được theo dõi rõ tại tab "DNA & Năng lực V3.9" trong Factory.',
+      },
+    ],
+    faq: [
+      { q: 'AI Agent có được xóa/dọn tài nguyên không?', a: 'Không. Backend chặn cứng với mã lỗi 403 AI_EXECUTION_FORBIDDEN.' },
+    ],
+    troubleshooting: [
+      { issue: 'Gemini báo chưa cấu hình', fix: 'Kiểm tra GEMINI_API_KEY ở môi trường server-side (không nhập key vào UI).' },
+    ],
+  },
+  {
+    id: 'W06',
+    slug: 'project-360',
+    category: 'AI & Sản phẩm',
+    title: 'Project 360 (44 hồ sơ chính thức)',
+    summary: 'Quản lý danh mục chính thức TIM001–TIM044, dự án Active, dùng chung và bảo toàn Pro.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'portfolio', label: 'Danh mục dự án' },
+      { id: 'projects', label: 'Hồ sơ Project 360' },
+    ],
+    sections: [
+      {
+        id: 'rules',
+        heading: 'Nguyên tắc bảo toàn danh mục',
+        body: 'TIM002 (NEXO ERP) kế thừa bằng chứng nền tảng dùng chung từ TIM004 (NEXO-VinaOffice-Suite). TIM016 (NESTRA Pro) và TIM018 (NTRIP Pro) được bảo toàn độc lập (PRO_PROTECTED), không bao giờ tự gộp vào bản tiêu dùng.',
+      },
+      {
+        id: 'pending',
+        heading: 'Các hồ sơ đang rà soát',
+        body: 'TIM026 (iMix) cần xác minh liên kết repository Kairo-V1 trước khi chốt chính thức. TIM038 (DOCMAC) đang ở trạng thái NEEDS_REVIEW chờ kiểm tra vai trò và mã nguồn thực tế.',
+      },
+    ],
+    faq: [
+      { q: 'Kiểm toán One Command có tạo bản sao Project 360 không?', a: 'Không. Cơ chế đối chiếu sử dụng canonical registry và chặn nhân bản hồ sơ.' },
+    ],
+    troubleshooting: [
+      { issue: 'Số lượng dự án hiển thị khác 44', fix: 'Kiểm tra bộ lọc đã xóa (isDeleted) hoặc hồ sơ kiểm thử cục bộ; bản chuẩn luôn bảo toàn 44 mã TIM001–TIM044.' },
+    ],
+  },
+  {
+    id: 'W07',
+    slug: 'ai-software-factory',
+    category: 'AI & Sản phẩm',
+    title: 'AI Software Factory & Product DNA',
+    summary: 'Tiêu chuẩn chất lượng Signature 100 điểm (mục tiêu 95/100) và nền tảng V3.9 Orchestrator.',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'factory', label: 'Mở AI Software Factory' }],
+    sections: [
+      {
+        id: 'rubric',
+        heading: 'Bộ tiêu chuẩn Signature 100 điểm',
+        body: 'UX (25), UI (20), Brand Identity (10), Functionality (10), Mobile Experience (10), Performance (10), Security & Stability (5), Accessibility (5), Motion & Interaction (5). Mục tiêu Signature: 95/100.',
+      },
+      {
+        id: 'gate',
+        heading: 'Luật trung thực & Chặn bàn giao',
+        body: 'Hệ thống từ chối tự tạo điểm khi chưa cung cấp bằng chứng (evidenceRef). Mọi lỗi bảo mật nghiêm trọng hoặc chức năng cốt lõi hỏng đều chặn bàn giao bắt buộc bất kể tổng điểm.',
+      },
+    ],
+    faq: [
+      { q: 'Có thể bàn giao khi chưa đạt 95/100 không?', a: 'Chỉ khi Owner xác nhận ngoại lệ và KHÔNG có lỗi bảo mật nghiêm trọng hay hỏng chức năng cốt lõi.' },
+    ],
+    troubleshooting: [
+      { issue: 'Điểm đánh giá hiển thị NOT_EVALUATED', fix: 'Cung cấp bằng chứng cụ thể (evidenceRef) cho từng tiêu chí trước khi tính điểm.' },
+    ],
+  },
+  {
+    id: 'W08',
+    slug: 'github-va-ais',
+    category: 'Hạ tầng & Dữ liệu',
+    title: 'GitHub và Google AI Studio (AIS)',
+    summary: 'Đồng bộ mã nguồn chính thức, nguyên tắc không tạo PR trùng và kiểm soát nhánh main.',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'github', label: 'Trung tâm GitHub' }],
+    sections: [
+      {
+        id: 'workflow',
+        heading: 'Nguyên tắc GitHub là nguồn mã chính thức',
+        body: 'Repository chuẩn là taminhnghia/TTH-V1. Không tạo PR trùng, không tự merge vào nhánh main và không tự deploy production khi chưa được Owner phê duyệt.',
+      },
+      {
+        id: 'sync',
+        heading: 'Đồng bộ từ AI Studio',
+        body: 'Trong sandbox không có thư mục .git, hãy dùng nút đồng bộ GitHub tích hợp của AI Studio sau khi kiểm tra test sạch.',
+      },
+    ],
+    faq: [
+      { q: 'Làm sao biết token GitHub còn hạn?', a: 'Kiểm tra trạng thái trong Trung tâm GitHub (04) hoặc chạy quét chỉ đọc tại Trung tâm dọn dẹp.' },
+    ],
+    troubleshooting: [
+      { issue: 'Quét GitHub trả về 403/404', fix: 'Bổ sung quyền read-only cho GITHUB_TOKEN; các mục thiếu quyền sẽ tự động gắn UNKNOWN_BLOCKED thay vì báo mồ côi.' },
+    ],
+  },
+  {
+    id: 'W09',
+    slug: 'vercel',
+    category: 'Hạ tầng & Dữ liệu',
+    title: 'Vercel & Kiểm soát triển khai',
+    summary: 'Quản lý dự án Vercel, tên miền production và cơ chế fallback thủ công trung thực.',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'vercel', label: 'Trung tâm Vercel' }],
+    sections: [
+      {
+        id: 'protection',
+        heading: 'Bảo vệ tên miền Production',
+        body: 'Các project gắn domain tùy chỉnh (như roarcoffee.vn, *.roarcoffee.vn) hoặc mã lõi (tth-v1, roar-coffee-v3) bị khóa hoàn toàn khỏi tác vụ dọn dẹp.',
+      },
+      {
+        id: 'pause',
+        heading: 'Pause / Resume trung thực',
+        body: 'Nếu API Vercel trả về 403/404 (ví dụ giới hạn gói Hobby), hệ thống KHÔNG giả vờ thành công mà trả về hướng dẫn thao tác thủ công chi tiết (manualStepsVi).',
+      },
+    ],
+    faq: [
+      { q: 'TTH V3.8.3 có gọi lệnh Delete Vercel không?', a: 'Không. Mọi lệnh xóa bị khóa ở backend với mã 400 DELETE_DISABLED_IN_V3821.' },
+    ],
+    troubleshooting: [
+      { issue: 'Vercel báo ambiguous github_repo_id', fix: 'Đối chiếu project ID, deployment metadata và domain chính xác; tuyệt đối không chọn theo tên na ná.' },
+    ],
+  },
+  {
+    id: 'W10',
+    slug: 'supabase-neon-firebase',
+    category: 'Hạ tầng & Dữ liệu',
+    title: 'Supabase, Neon và Firebase',
+    summary: 'Phân vai rõ ràng giữa database chính (Supabase), LAB độc lập (Neon) và Firebase.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'database', label: 'Trung tâm Database' },
+      { id: 'services', label: 'Trung tâm Dịch vụ' },
+    ],
+    sections: [
+      {
+        id: 'roles',
+        heading: 'Tách biệt vai trò tuyệt đối',
+        body: 'Supabase là database chính của TIM TECH HUB. Neon LAB (TIM-TECH-HUB-LAB, Singapore, project-scoped) chỉ là database phụ trợ/sandbox độc lập. Cả Supabase, Neon và Firebase đều bị khóa xóa hoàn toàn.',
+      },
+    ],
+    faq: [
+      { q: 'Neon API key có quét toàn organization không?', a: 'Không. Key là project-scoped; adapter chỉ gọi các endpoint cho phép trong phạm vi project.' },
+    ],
+    troubleshooting: [
+      { issue: 'Neon báo UNKNOWN hoặc NOT_CONFIGURED trong sandbox', fix: 'Các biến NEON_* chỉ lưu trên Vercel Production; chạy kiểm tra kết nối trực tiếp trên môi trường đã cấu hình.' },
+    ],
+  },
+  {
+    id: 'W11',
+    slug: 'one-time-setup',
+    category: 'Hạ tầng & Dữ liệu',
+    title: 'One-Time Setup Engine',
+    summary: 'Thiết lập kết nối chuẩn hóa 1 lần, tách bạch 5 tầng kết nối và xem trước biến môi trường an toàn.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'auto_config', label: 'Cấu hình tự động' },
+      { id: 'wizard', label: 'Trình hướng dẫn Setup' },
+    ],
+    sections: [
+      {
+        id: 'layers',
+        heading: '5 tầng kiểm tra kết nối',
+        body: 'Tách biệt sự có mặt của biến môi trường khỏi kết nối live thực sự. Không bao giờ báo CONNECTED chỉ vì thấy tên biến env.',
+      },
+    ],
+    faq: [
+      { q: 'Import Env Preview có lưu secret vào database không?', a: 'Không. Chỉ xử lý và hiển thị tên biến (names-only).' },
+    ],
+    troubleshooting: [
+      { issue: 'Cảnh báo thiếu env trên Vercel', fix: 'Kiểm tra đúng tên biến và phạm vi Production/Preview trước khi Redeploy.' },
+    ],
+  },
+  {
+    id: 'W12',
+    slug: 'kiem-thu-va-tu-sua-loi',
+    category: 'Vận hành & Bảo mật',
+    title: 'Kiểm thử và tự sửa lỗi',
+    summary: 'Chiến lược kiểm thử 4 lớp (typecheck, build, smoke, reliability) và pipeline tự sửa có kiểm duyệt.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'testing', label: 'Trung tâm kiểm thử' },
+      { id: 'ops_center', label: 'Trung tâm vận hành' },
+    ],
+    sections: [
+      {
+        id: 'layers',
+        heading: 'Các lớp kiểm thử hiện hữu',
+        body: 'npm run lint (tsc --noEmit), npm run build (Vite), npm test (16 smoke tests), npm run test:reliability (unit + integration + security + RBAC). Playwright E2E chạy tốt trên GitHub Actions CI.',
+      },
+    ],
+    faq: [
+      { q: 'Vì sao Playwright bị chặn trong sandbox này?', a: 'Do lệch phiên bản Chromium cục bộ (1247 so với 1260 mà Playwright yêu cầu); báo cáo luôn ghi trung thực BLOCKED.' },
+    ],
+    troubleshooting: [
+      { issue: 'Test reliability gặp 429 rate limit', fix: 'Sử dụng helper test resetRateLimitBucketsForTests() mà không làm yếu rate limit production.' },
+    ],
+  },
+  {
+    id: 'W13',
+    slug: 'phe-duyet-va-bao-mat',
+    category: 'Vận hành & Bảo mật',
+    title: 'Phê duyệt (GATE 01–04) và Bảo mật',
+    summary: 'RBAC nghiêm ngặt, TTL phê duyệt 24 giờ, khóa vân tay bằng chứng và che secret toàn diện.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'approvals', label: 'Trung tâm phê duyệt' },
+      { id: 'security', label: 'Bảo mật & RBAC' },
+    ],
+    sections: [
+      {
+        id: 'guards',
+        heading: 'Các chốt chặn bắt buộc',
+        body: 'Mọi đề xuất dọn dẹp đều hết hạn sau 24 giờ (409 APPROVAL_EXPIRED), đối chiếu lại evidenceFingerprint trước khi chạy (409 STALE_APPROVAL_EVIDENCE), chặn thực thi trùng (409 DUPLICATE_EXECUTION_BLOCKED) và chặn AI Agent (403 AI_EXECUTION_FORBIDDEN).',
+      },
+    ],
+    faq: [
+      { q: 'Dữ liệu xuất JSON/CSV có thể chứa token không?', a: 'Không. sanitizeExportString và stripSecretsDeep tự động xóa trường nhạy cảm và che ghp_, github_pat_, sk-, vcp_, AIza, JWT, Bearer và DSN.' },
+    ],
+    troubleshooting: [
+      { issue: 'Nhận lỗi 409 APPROVAL_EXPIRED', fix: 'Tạo đề xuất mới từ bản quét gần nhất và nhờ Owner phê duyệt lại.' },
+    ],
+  },
+  {
+    id: 'W14',
+    slug: 'don-dep-tai-nguyen',
+    category: 'Vận hành & Bảo mật',
+    title: 'Dọn dẹp tài nguyên & Deep Scan Queue',
+    summary: '8 lớp phân loại, bảo vệ exact ID cho Pro, sửa logic evidenceComplete và hàng đợi Deep Scan theo batch.',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'services', label: 'Mở Kho tài nguyên & Dọn dẹp' }],
+    sections: [
+      {
+        id: 'classes',
+        heading: '8 phân loại an toàn',
+        body: 'ACTIVE_PROTECTED, SHARED_PROTECTED, PRO_PROTECTED (bảo vệ bằng exact resource ID cho TIM016 NESTRA Pro & TIM018 NTRIP Pro), HISTORICAL_ARCHIVE, DUPLICATE_CANDIDATE, TEST_CANDIDATE, ORPHAN_CANDIDATE và UNKNOWN_BLOCKED.',
+      },
+      {
+        id: 'queue',
+        heading: 'Hàng đợi Deep Scan chia batch & kiểm soát rate limit',
+        body: 'Thay vì yêu cầu TIM kiểm tra thủ công từng tài nguyên, hàng đợi Deep Scan chia nhỏ thành các batch (lưu tiến độ bền vững, kiểm soát tốc độ gọi API, cho phép Tạm dừng / Tiếp tục / Chạy từng batch).',
+        steps: [
+          'Quét toàn bộ tài nguyên (chỉ đọc) tại Kho tài nguyên → Trung tâm dọn dẹp.',
+          'Khởi tạo Hàng đợi Deep Scan với batchSize mong muốn (mặc định 10 tài nguyên/batch).',
+          'Nhấn Chạy batch tiếp theo hoặc Tạm dừng bất kỳ lúc nào — tiến độ được lưu lại.',
+          'Xuất báo cáo JSON/CSV theo 6 phạm vi sau khi hoàn tất.',
+        ],
+      },
+    ],
+    faq: [
+      { q: 'Khi nào evidenceComplete được đặt là true?', a: 'Chỉ khi KHÔNG còn bất kỳ chiều phụ thuộc bắt buộc nào ở trạng thái UNKNOWN/null và danh sách missingEvidenceReasons rỗng.' },
+    ],
+    troubleshooting: [
+      { issue: 'Chênh lệch giữa tổng kho (198) và quét trực tiếp GitHub/Vercel (178)', fix: 'Dùng bảng Đối chiếu kiểm kê (Reconciliation) ngay trong Trung tâm dọn dẹp — phần chênh lệch được giải thích trung thực (dịch vụ ngoài GitHub/Vercel, hồ sơ thiếu ID hoặc chưa xác minh như TIM026/TIM038).' },
+    ],
+  },
+  {
+    id: 'W15',
+    slug: 'chi-phi-va-han-muc',
+    category: 'Vận hành & Bảo mật',
+    title: 'Chi phí và Hạn mức',
+    summary: 'Nguyên tắc trung thực về chi phí thực tế — tuyệt đối không bịa số tiền tiết kiệm.',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'costs', label: 'Trung tâm chi phí' }],
+    sections: [
+      {
+        id: 'honesty',
+        heading: 'Quy tắc hiển thị null / UNKNOWN',
+        body: 'Khi API nhà cung cấp (GitHub, Vercel, Neon) chưa trả dữ liệu billing thực tế, hệ thống hiển thị null / UNKNOWN thay vì ước lượng giả định.',
+      },
+    ],
+    faq: [
+      { q: 'TTH có tự nâng cấp gói trả phí không?', a: 'Không. Cờ autoUpgradeAllowed luôn khóa ở false.' },
+    ],
+    troubleshooting: [
+      { issue: 'Ô chi phí tháng để trống hoặc báo Chưa có dữ liệu', fix: 'Đây là hành vi trung thực đúng thiết kế khi provider chưa cung cấp billing API.' },
+    ],
+  },
+  {
+    id: 'W16',
+    slug: 'go-live-va-thuong-mai-hoa',
+    category: 'Vận hành & Bảo mật',
+    title: 'Go Live và Thương mại hóa',
+    summary: 'Checklist kiểm định trước khi phát hành production và mở thanh toán thực tế.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'readiness', label: 'Độ sẵn sàng Go Live' },
+      { id: 'release_center', label: 'Trung tâm phát hành' },
+      { id: 'payments', label: 'Cổng thanh toán' },
+    ],
+    sections: [
+      {
+        id: 'checklist',
+        heading: 'Điều kiện tiên quyết',
+        body: 'Đạt build sạch, kiểm thử đầy đủ, secret scan sạch, không lỗi bảo mật nghiêm trọng, và có phê duyệt rõ ràng từ Owner tại GATE 04.',
+      },
+    ],
+    faq: [
+      { q: 'Link đã xác minh có đồng nghĩa sẵn sàng Go Live không?', a: 'Không. Xác minh liên kết repo/Vercel tách biệt hoàn toàn với độ sẵn sàng vận hành và thương mại hóa.' },
+    ],
+    troubleshooting: [
+      { issue: 'Dự án bị chặn phát hành', fix: 'Kiểm tra danh sách điều kiện còn thiếu tại trang Độ sẵn sàng (03) hoặc Product Quality Gate.' },
+    ],
+  },
+  {
+    id: 'W17',
+    slug: 'giam-sat-va-bao-tri',
+    category: 'Vận hành & Bảo mật',
+    title: 'Giám sát và Bảo trì',
+    summary: 'Theo dõi sức khỏe hệ thống (/api/health/ready), nhật ký audit và sao lưu trước mọi thay đổi.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'ops_center', label: 'Trung tâm vận hành' },
+      { id: 'audit', label: 'Nhật ký Audit' },
+    ],
+    sections: [
+      {
+        id: 'probes',
+        heading: 'Các endpoint kiểm tra sức khỏe chuẩn',
+        body: '/api/health/live trả về trạng thái sống và phiên bản hiện tại; /api/health/ready trả về tình trạng kết nối database và snapshot đã nạp.',
+      },
+    ],
+    faq: [
+      { q: 'Nhật ký audit có bị xóa khi nâng cấp phiên bản không?', a: 'Không. Mọi bản nâng cấp đều giữ tương thích ngược và bảo toàn lịch sử audit.' },
+    ],
+    troubleshooting: [
+      { issue: 'Cảnh báo persistenceMode = local_json', fix: 'Đây là chế độ dev cục bộ. Trên Vercel Production phải kết nối Supabase PostgreSQL.' },
+    ],
+  },
+  {
+    id: 'W18',
+    slug: 'xu-ly-su-co',
+    category: 'Tham chiếu',
+    title: 'Cẩm nang xử lý sự cố thường gặp',
+    summary: 'Bảng tra cứu nhanh mã lỗi HTTP 400/403/409 và cách khôi phục an toàn.',
+    versionUpdated: '3.8.3',
+    linkedModules: [
+      { id: 'audit', label: 'Xem nhật ký lỗi' },
+      { id: 'ops_center', label: 'Trung tâm sự cố' },
+    ],
+    sections: [
+      {
+        id: 'codes',
+        heading: 'Mã lỗi an toàn quan trọng',
+        body: '400 DELETE_DISABLED_IN_V3821 (chức năng xóa đang khóa) · 403 AI_EXECUTION_FORBIDDEN (AI không được thực thi) · 409 APPROVAL_EXPIRED (hết hạn 24h) · 409 STALE_APPROVAL_EVIDENCE (bằng chứng đã thay đổi) · 409 DUPLICATE_EXECUTION_BLOCKED (chống chạy trùng).',
+      },
+    ],
+    faq: [
+      { q: 'Rollback phiên bản thực hiện như thế nào?', a: 'Redeploy commit ổn định trước đó trên Vercel; các trường schema mới đều tùy chọn và tương thích ngược.' },
+    ],
+    troubleshooting: [
+      { issue: 'Lỗi 409 khi lưu dữ liệu (optimistic lock)', fix: 'Tải lại dữ liệu mới nhất rồi áp dụng lại thay đổi.' },
+    ],
+  },
+  {
+    id: 'W19',
+    slug: 'thu-vien-cau-lenh-mau',
+    category: 'Tham chiếu',
+    title: 'Thư viện câu lệnh mẫu (One Command)',
+    summary: 'Các câu lệnh thực tế sẵn sàng dùng ngay cho kiểm toán, rà soát tài nguyên và đánh giá chất lượng.',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'factory', label: 'Mở One Command 2.0' }],
+    sections: [
+      {
+        id: 'usage',
+        heading: 'Cách dùng hiệu quả',
+        body: 'Sao chép câu lệnh mẫu bên dưới, chọn đúng Mode & Scope trong One Command 2.0 để có kết quả chính xác và an toàn.',
+      },
+    ],
+    faq: [
+      { q: 'Câu lệnh mẫu có làm thay đổi dữ liệu thật không?', a: 'Không nếu chọn chế độ Kiểm toán (chỉ đọc) hoặc giữ Dry-Run ON.' },
+    ],
+    troubleshooting: [
+      { issue: 'Kết quả quá rộng', fix: 'Thu hẹp Scope sang SELECTED_PROJECTS và chọn cụ thể mã TIM cần rà soát.' },
+    ],
+    samplePrompts: [
+      'Kiểm toán chỉ đọc toàn bộ 20 dự án Active: đối chiếu GitHub, Vercel, CI, Database và liệt kê các điểm UNKNOWN cần xác minh.',
+      'Rà soát TIM026 (iMix) và liên kết Kairo-V1: chỉ báo bằng chứng xác minh thật, không tự gán liên kết nếu chưa đủ dữ kiện.',
+      'Đánh giá chất lượng Signature 100 điểm cho TIM001 (TTH-V1): liệt kê rõ tiêu chí nào đã có bằng chứng và tiêu chí nào NOT_EVALUATED.',
+      'Quét dọn dẹp tài nguyên ở chế độ Dry-Run: phân loại rõ PRO_PROTECTED (TIM016/TIM018), ACTIVE_PROTECTED và UNKNOWN_BLOCKED.',
+    ],
+  },
+  {
+    id: 'W20',
+    slug: 'nhat-ky-phien-ban',
+    category: 'Tham chiếu',
+    title: 'Nhật ký phiên bản (V3.8.0 → V3.8.3)',
+    summary: 'Tóm tắt lịch sử nâng cấp gần nhất và trạng thái tương thích ngược của TIM TECH HUB.',
+    versionUpdated: '3.8.3',
+    linkedModules: [{ id: 'release_center', label: 'Trung tâm phát hành' }],
+    sections: [
+      {
+        id: 'history',
+        heading: 'Các mốc phát hành gần đây',
+        body: 'Mỗi phiên bản đều kế thừa dữ liệu và bảo toàn 44 hồ sơ, 18 AI Agents, Supabase chính và Neon LAB độc lập.',
+        steps: [
+          'V3.8.3: Final Resource Hardening (reconciliation, exact Pro IDs, strict evidenceComplete, Deep Scan Queue), Intelligent Wiki (W01–W20 + nút Trợ giúp theo ngữ cảnh), Premium Product DNA (95/100) & Autonomous Factory Foundation (18 Agent matrix + V3.9 blueprint).',
+          'V3.8.2.1: Arcade Dashboard 10 trung tâm, 11 Shared UI Kit components, Export Hotfix 6 phạm vi, TTL 24h & khóa Delete.',
+          'V3.8.2: Trung tâm dọn dẹp tài nguyên & Hotfix One Command 2.0 SELECTED_PROJECTS.',
+          'V3.8.1: Tích hợp Neon PostgreSQL LAB chỉ đọc tách biệt Supabase.',
+          'V3.8.0: One-Time Setup Engine, tách Mode & Scope One Command.',
+        ],
+      },
+    ],
+    faq: [
+      { q: 'Khi nào ra mắt V3.9 Autonomous Orchestrator?', a: 'Kiến trúc đã sẵn sàng ở V3.8.3; triển khai sau khi hoàn thiện GitHub Actions runner cô lập và Playwright CI trên kho chính thức.' },
+    ],
+    troubleshooting: [
+      { issue: 'Chưa thấy số phiên bản mới trên Production', fix: 'Xác nhận đã đồng bộ mã lên GitHub main và Vercel hoàn tất triển khai bản 3.8.3.' },
+    ],
+  },
+];
+
+const MODULE_TO_WIKI_ID: Partial<Record<ModuleId, string>> = {
+  overview: 'W02',
+  approvals: 'W13',
+  release_center: 'W16',
+  factory: 'W03',
+  ai_ops: 'W05',
+  workflows: 'W04',
+  portfolio: 'W06',
+  projects: 'W06',
+  readiness: 'W16',
+  templates: 'W04',
+  github: 'W08',
+  testing: 'W12',
+  vercel: 'W09',
+  database: 'W10',
+  payments: 'W16',
+  auto_config: 'W11',
+  wizard: 'W11',
+  service_accounts: 'W11',
+  env_vars: 'W11',
+  services: 'W14',
+  costs: 'W15',
+  ops_center: 'W17',
+  audit: 'W18',
+  socivi: 'W06',
+  knowledge_base: 'W01',
+  docs: 'W01',
+  drive_registry: 'W06',
+  identity: 'W13',
+  security: 'W13',
+  modules_catalog: 'W01',
+};
+
+export function getWikiTopicForModule(moduleId: ModuleId): WikiChapter {
+  const id = MODULE_TO_WIKI_ID[moduleId] || 'W01';
+  return WIKI_CHAPTERS.find((c) => c.id === id) || WIKI_CHAPTERS[0];
+}

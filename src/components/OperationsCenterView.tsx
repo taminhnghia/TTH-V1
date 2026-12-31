@@ -322,12 +322,12 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `tth-v${v37?.schemaVersion || '3.8.2.1'}-operations-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `tth-v${v37?.schemaVersion || '3.8.3'}-operations-export-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      onNotify(`Đã xuất báo cáo vận hành V${v37?.schemaVersion || '3.8.2.1'} (.json).`);
+      onNotify(`Đã xuất báo cáo vận hành V${v37?.schemaVersion || '3.8.3'} (.json).`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Xuất báo cáo JSON thất bại', 'error');
     }
@@ -496,7 +496,7 @@ export const OperationsCenterView: React.FC<OperationsCenterViewProps> = ({
   const pending9 = finalization.filter((r) => r.currentDecision === 'pending').length;
   const openRepairs = (v37?.repairIncidents || []).filter((i) => i.status !== 'closed' && i.status !== 'dismissed');
   const awaitingApprovals = openRepairs.filter((i) => !i.ownerApproved && (i.pipelineStage === 'APPROVAL' || i.autonomyLevel >= 5));
-  const versionLabel = v37?.schemaVersion || dashboard?.schemaVersion || '3.8.2.1';
+  const versionLabel = v37?.schemaVersion || dashboard?.schemaVersion || '3.8.3';
 
   const tabs: Array<{ id: OpsTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
     { id: 'overview', label: 'Tổng quan', icon: Activity },

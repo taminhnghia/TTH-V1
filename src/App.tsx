@@ -20,6 +20,7 @@ import {
   LayoutDashboard,
   FolderKanban,
   ShieldAlert,
+  HelpCircle,
 } from 'lucide-react';
 import type { Lang, ModuleId, Project, RoleId, ThemeMode } from './types.ts';
 import { MODULE_META, ROLE_LABELS, tr } from './i18n.ts';
@@ -39,6 +40,8 @@ import {
 } from './api.ts';
 import { CommandPalette } from './components/CommandPalette.tsx';
 import { AccordionSidebar } from './components/ui/HubUiKit.tsx';
+import { WikiHelpDrawer } from './components/IntelligentWikiView.tsx';
+import { getWikiTopicForModule } from './wikiData.ts';
 
 // Lazy-loaded business route modules for route-level code splitting
 const OverviewView = lazy(() =>
@@ -176,6 +179,7 @@ export default function App() {
   });
   const [role, setRole] = useState<RoleId>('owner');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('tim-sidebar-collapsed') === 'true';
@@ -931,6 +935,18 @@ export default function App() {
               )}
             </div>
 
+            {/* Contextual Intelligent Wiki Help Trigger */}
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              aria-label={tr(lang, 'Trợ giúp theo ngữ cảnh (Wiki)', 'Contextual Help (Wiki)')}
+              title={tr(lang, 'Trợ giúp theo ngữ cảnh (Intelligent Wiki)', 'Contextual Help (Intelligent Wiki)')}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-[#0B1E3B] dark:text-blue-300" />
+              <span className="hidden sm:inline">{tr(lang, 'Trợ giúp', 'Help')}</span>
+            </button>
+
             {/* Header Account Popover Trigger */}
             <div ref={accountRef} className="relative">
               <button
@@ -1272,6 +1288,7 @@ export default function App() {
                   role={role}
                   onRefresh={loadStore}
                   onNotify={notify}
+                  onNavigate={navigate}
                 />
               )}
               {module === 'workflows' && (
@@ -1344,6 +1361,21 @@ export default function App() {
         onNewProject={() => setNewProjectOpen(true)}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         onToggleLang={() => setLang((l) => (l === 'vi' ? 'en' : 'vi'))}
+      />
+
+      <WikiHelpDrawer
+        open={helpOpen}
+        chapter={getWikiTopicForModule(module)}
+        lang={lang}
+        onClose={() => setHelpOpen(false)}
+        onOpenFullWiki={(chapterId) => {
+          try {
+            sessionStorage.setItem('tth-wiki-chapter', chapterId);
+          } catch {
+            // ignore
+          }
+          navigate('knowledge_base');
+        }}
       />
 
       {/* Mobile Bottom Navigation Bar (< md) */}
