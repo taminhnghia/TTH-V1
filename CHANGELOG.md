@@ -1,5 +1,30 @@
 # CHANGELOG — TIM TECH HUB
 
+## V3.9.0 (2026-12-31) — Autonomous AI Orchestrator, Real Execution Engine & One Command Workspace
+
+### Added & Verified
+- **Autonomous Orchestrator (`orchestratorEngine.ts`)**:
+  - Natural-language idea → structured `OrchestratorBlueprint` + cycle-checked Task Dependency Graph (DAG) with explicit parallel (`SA`, `SEC`) and sequential (`BA` → `SA`/`SEC` → `FE` → `QA` → `DOC` → conditional `REL` Owner Gate) stages.
+  - Strict cross-project isolation (`projectId` enforced on every task and artifact).
+- **Real Execution Engine (8 Honest Adapters)**:
+  - Distinguishes `AVAILABLE`, `CONFIGURED`, `VERIFIED`, `EXECUTABLE`, `BLOCKED`, `MANUAL_REQUIRED`.
+  - Live-verified `EXECUTABLE` in sandbox: `code_workspace`, `test_runner`, `documentation_generator`. External services without live credentials stay honestly `CONFIGURED` / `AVAILABLE` / `MANUAL_REQUIRED`.
+- **Durable Job Engine**:
+  - Atomic single-worker lease claim, heartbeat renewal, duplicate-claim prevention, idempotency keys, concurrency limit, exponential backoff retry, dead-letter queue (DLQ), expired-lease crash recovery, pause/resume/cancel, and checkpoint history.
+  - Added proposal-only SQL migration `supabase/migrations/20261231_v390_orchestrator_proposal.sql` (`FOR UPDATE SKIP LOCKED` atomic claim + RLS notes; NOT auto-applied). Neon remains LAB-isolated.
+- **18-Agent Structured Contracts**:
+  - Reuses all 18 canonical roles (`OPS_AGENT_ROLES_18`) with exact IDs (`SEC=agent-09`, `DOC=agent-15`, `REL=agent-17`, etc.), `inputSchema`, `outputSchema`, `toolPermissions`, `forbiddenActions`, `executionPolicy`, `tokenBudgetPerTask`, and `canExpandOwnPermissions: false`.
+- **One Command Workspace & Real SSE Stream (`src/components/OneCommandWorkspace.tsx`, `src/components/FactoryView.tsx`, `src/components/OverviewView.tsx`, `server.ts`, `src/api.ts`)**:
+  - Added `Orchestrator V3.9` tab inside `FactoryView` (keeping all 8 prior tabs intact) with single-screen composer, DAG accordion, 18-Agent contract viewer, live logs, sandboxed `<iframe sandbox="" srcDoc>` preview, Owner approvals/blockers, and 8-adapter + quota panel.
+  - Wired real server-push SSE (`GET /api/v39/orchestrator/stream`) updating both One Command Workspace and Portfolio Command Center (`OverviewView`).
+- **Real Isolated Execution Verification**:
+  - Customer Zero `TIM001` (`orch-mybc2kxa-059e82`): completed `6/6` (100%), real `node --test verify_artifact.test.mjs` PASS (exit 0, SHA-256 evidence digests, `PARTIAL_EVIDENCE` without fabricating 95/100).
+  - Sandbox Sample App (`orch-mybc2l6b-b1b5ca`): completed `6/6` (100%), generated `index.html`, `appLogic.mjs`, `app.test.mjs`, `EVIDENCE_REPORT.md`, real `node --test app.test.mjs` PASS (exit 0).
+- **Wiki, Docs & Acceptance Tests**:
+  - Updated `src/wikiData.ts` (`WIKI_VERSION = '3.9.0'`, `W20` guide separating real V3.9.0 vs V3.9.1+ roadmap).
+  - Added `ARCHITECTURE_V39.md`.
+  - Added **Test 50** (V3.9.0 Unit) & **Test 51** (V3.9.0 Integration) to `tests/reliability.test.mjs`.
+
 ## V3.8.3 (2026-12-30) — Intelligent Wiki, Final Resource Hardening & Premium Factory Foundation
 
 ### Added & Hardened

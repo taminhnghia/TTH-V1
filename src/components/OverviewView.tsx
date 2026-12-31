@@ -11,8 +11,10 @@ import {
 import type { ConnectionCenterReport, Lang, ModuleId, Project } from '../types.ts';
 import {
   fetchAdaptersStatus,
+  fetchOrchestratorOverview,
   fetchV38ConnectionCenter,
   type ExternalAdapterStatus,
+  type OrchestratorPortfolioSummary,
   type StoreResponse,
 } from '../api.ts';
 import { READINESS_LABELS, tr } from '../i18n.ts';
@@ -37,6 +39,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [quickIdea, setQuickIdea] = useState('');
   const [adapters, setAdapters] = useState<ExternalAdapterStatus[]>([]);
   const [connCenter, setConnCenter] = useState<ConnectionCenterReport | null>(null);
+  const [orchSummary, setOrchSummary] = useState<OrchestratorPortfolioSummary | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -50,8 +53,29 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         if (active) setConnCenter(res);
       })
       .catch(() => {});
+    fetchOrchestratorOverview()
+      .then((res) => {
+        if (active) setOrchSummary(res.summary);
+      })
+      .catch(() => {});
+    let es: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      es = new EventSource('/api/v39/orchestrator/stream');
+      const applySummary = (ev: Event) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as { summary?: OrchestratorPortfolioSummary };
+          if (active && parsed.summary) setOrchSummary(parsed.summary);
+        } catch {
+          // ignore malformed event
+        }
+      };
+      es.addEventListener('init', applySummary);
+      es.addEventListener('run:created', applySummary);
+      es.addEventListener('run:updated', applySummary);
+    }
     return () => {
       active = false;
+      es?.close();
     };
   }, []);
 
@@ -291,7 +315,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     : tr(lang, 'Chế độ trải nghiệm · Dữ liệu cô lập an toàn', 'Experience Mode · Safely Isolated Data')}
                 </p>
                 <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-white">
-                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.8.3'} · Arcade Dashboard`}
+                  {`TIM TECH HUB V${store.runtime?.schemaVersion || '3.9.0'} · Arcade Dashboard`}
                 </h1>
               </div>
             </div>
@@ -374,6 +398,28 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           },
         ]}
       />
+
+      {/* 2b. Live Orchestrator V3.9.0 Progress Strip (SSE server-push) */}
+      {orchSummary && orchSummary.totalRuns > 0 && (
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300 tabular-nums">
+            <span className="font-semibold text-slate-900 dark:text-white">Orchestrator V3.9 Realtime</span>
+            <span>Runs: <strong>{orchSummary.totalRuns}</strong></span>
+            <span>Đang chạy: <strong>{orchSummary.activeRuns}</strong></span>
+            <span>Hoàn tất: <strong>{orchSummary.completedRuns}</strong></span>
+            <span>Chờ Owner: <strong>{orchSummary.waitingOwnerRuns}</strong></span>
+            <span>Run mới nhất: <strong>{orchSummary.latestProgressPct}%</strong></span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('factory')}
+            className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-400 font-medium hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Mở One Command Workspace
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      )}
 
       {/* 3. Critical Alerts & Pending TIM Approvals */}
       {(criticalAlerts.length > 0 || totalApprovalPending > 0) && (

@@ -478,8 +478,8 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               {tr(
                 lang,
-                'Trung tâm dọn dẹp tài nguyên & Kiểm soát chi phí (V3.8.3)',
-                'Resource Cleanup Center & Cost Control (V3.8.3)'
+                'Trung tâm dọn dẹp tài nguyên & Kiểm soát chi phí (V3.9.0)',
+                'Resource Cleanup Center & Cost Control (V3.9.0)'
               )}
             </h3>
           </div>
@@ -536,7 +536,7 @@ export const ResourceCleanupPanel: React.FC<ResourceCleanupPanelProps> = ({
         </div>
       </div>
 
-      {/* V3.8.3 Inventory Reconciliation & Batched Rate-Limited Deep Scan Queue */}
+      {/* V3.9.0 Inventory Reconciliation & Batched Rate-Limited Deep Scan Queue */}
       <CleanupHardeningBar lang={lang} hasScan={Boolean(report)} onNotify={onNotify} />
 
       {/* Cost Control & Safety Notice */}

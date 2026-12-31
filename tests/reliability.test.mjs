@@ -587,7 +587,7 @@ test('V3.2.2 HTTP unified health & 11-class error engine', async () => {
   await withApp(createApp(), async (baseUrl) => {
     const live = await fetch(`${baseUrl}/api/health/live`).then((r) => r.json());
     assert.equal(live.ok, true);
-    assert.equal(live.version, '3.8.3');
+    assert.equal(live.version, '3.9.0');
 
     const ready = await fetch(`${baseUrl}/api/health/ready`).then((r) => r.json());
     assert.equal(ready.dbReady, true);
@@ -1090,7 +1090,7 @@ test('V3.2.3 HTTP integration: persistent probe state across cold start & AI Sof
       const statusRes = await fetch(`${baseUrl2}/api/adapters/status`);
       assert.equal(statusRes.status, 200);
       const statusJson = await statusRes.json();
-      assert.equal(statusJson.schemaVersion, '3.8.3');
+      assert.equal(statusJson.schemaVersion, '3.9.0');
       const gemini = statusJson.adapters.find((a) => a.id === 'gemini');
       assert.equal(gemini.state, 'CONNECTED');
       assert.equal(gemini.model, 'gemini-3.5-flash-lite');
@@ -1647,7 +1647,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   // 1. Workspace package.json evidence reads 3.4.0 and real stack (never Next.js)
   const ev = readWorkspacePackageEvidence(process.cwd());
   assert.equal(ev.confidence, 'VERIFIED');
-  assert.equal(ev.sourceVersion, '3.8.3');
+  assert.equal(ev.sourceVersion, '3.9.0');
   assert.ok(ev.detectedStack.includes('React'));
   assert.ok(ev.detectedStack.includes('Vite'));
   assert.ok(ev.detectedStack.includes('Express'));
@@ -1746,7 +1746,7 @@ test('V3.4.0 unit: evidence-based stack detection, 6-class Smart Mapping, Univer
   ensureProjectResourceDefaults(store);
   const tim001 = store.projects.find((p) => p.code === 'TIM001');
   assert.ok(tim001);
-  assert.equal(tim001.resources.github.sourceVersion, '3.8.3');
+  assert.equal(tim001.resources.github.sourceVersion, '3.9.0');
   assert.equal(tim001.resources.vercel.teamId, 'team_Skt6pTIWrN1ZEXc7ebtyx3vE');
   assert.ok(tim001.resources.github.verifiedStack.includes('React'));
   assert.ok(!tim001.resources.github.verifiedStack.includes('Next.js'));
@@ -1860,7 +1860,7 @@ test('V3.4.0 HTTP: One-Click Setup, Batch Setup, Checkpoints, Config Diff, GoLiv
       const gwHealth = await fetch(`${baseUrl}/api/connect/v1/health`).then((r) => r.json());
       assert.equal(gwHealth.ok, true);
       assert.equal(gwHealth.gateway, 'tim-connect-v1');
-      assert.equal(gwHealth.hubVersion, '3.8.3');
+      assert.equal(gwHealth.hubVersion, '3.9.0');
 
       const gwCaps = await fetch(`${baseUrl}/api/connect/v1/capabilities`).then((r) => r.json());
       assert.equal(gwCaps.replayWindowSec, 300);
@@ -2802,7 +2802,7 @@ test('V3.5.1 Integration: canonical-registry, mapping changelog/rollback RBAC 40
       const regRes = await fetch(`${baseUrl}/api/portfolio/canonical-registry`, { headers: ownerHeaders });
       assert.equal(regRes.status, 200);
       const regJson = await regRes.json();
-      assert.equal(regJson.schemaVersion, '3.8.3');
+      assert.equal(regJson.schemaVersion, '3.9.0');
       assert.equal(regJson.total, 44);
       assert.equal(regJson.preservedVerifiedCodes.length, 5);
       assert.equal(regJson.items.find((i) => i.code === 'TIM015').platformPreference, 'unified');
@@ -2879,8 +2879,8 @@ test('V3.5.2 Unit: Active Projects First, TIM001 version sync 3.4.0->3.5.2, TIM0
   const tim001 = seed.projects.find((p) => p.code === 'TIM001');
   tim001.version = '3.4.0';
   ensureProjectResourceDefaults(seed);
-  assert.equal(tim001.version, '3.8.3');
-  assert.equal(tim001.resources.github.sourceVersion, '3.8.3');
+  assert.equal(tim001.version, '3.9.0');
+  assert.equal(tim001.resources.github.sourceVersion, '3.9.0');
   assert.notEqual(tim001.resources.runtimeHealth?.status, 'healthy', 'Must not fake runtimeHealth on sync');
 
   // 2. TIM026 candidate taminhnghia/iMix- stays no_source without live proof, promotes only with live_api + verified
@@ -3044,7 +3044,7 @@ test('V3.5.2 Integration: NOT_REQUIRED for non-software, Bulk Confirm dry-run/ap
       });
       assert.equal(analyzeRes.status, 200);
       const analyzeJson = await analyzeRes.json();
-      assert.equal(analyzeJson.schemaVersion, '3.8.3');
+      assert.equal(analyzeJson.schemaVersion, '3.9.0');
       assert.equal(analyzeJson.total, 44);
       assert.equal(analyzeJson.items[0].registryClass, 'active');
       assert.equal(analyzeJson.activeSummary.activeTotal, 20);
@@ -3356,7 +3356,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       assert.equal(dryRes.status, 200);
       const dryJson = await dryRes.json();
       assert.equal(dryJson.dryRun, true);
-      assert.equal(dryJson.schemaVersion, '3.8.3');
+      assert.equal(dryJson.schemaVersion, '3.9.0');
 
       // 3. Cancel active job then run batch -> returns 6-stage results & separated metrics
       const cancelRes = await fetch(`${baseUrl}/api/jobs/${activeJobId}/cancel`, {
@@ -3372,7 +3372,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       });
       assert.equal(batchRes.status, 201);
       const batchJson = await batchRes.json();
-      assert.equal(batchJson.schemaVersion, '3.8.3');
+      assert.equal(batchJson.schemaVersion, '3.9.0');
       assert.equal(batchJson.executionMetrics.processingProgressPct, 100);
       assert.equal(batchJson.stageResults.length, 6);
       assert.equal(batchJson.job.progressPct, 100);
@@ -3399,7 +3399,7 @@ test('V3.5.3 Integration: batch 6-stage metrics, duplicate 409 lock, checkpoints
       const ecRes = await fetch(`${baseUrl}/api/ecosystem/contracts`, { headers: ownerHeaders });
       assert.equal(ecRes.status, 200);
       const ecJson = await ecRes.json();
-      assert.equal(ecJson.schemaVersion, '3.8.3');
+      assert.equal(ecJson.schemaVersion, '3.9.0');
       assert.equal(ecJson.total, 5);
       assert.equal(ecJson.autoCrossProjectAccess, false);
 
@@ -3706,7 +3706,7 @@ test('V3.5.4 Integration: PureOils unified flow, paginated search (>60 repos), T
 
       // 7. Owner Resolution Queue excludes confirmed, shared_platform, no_source & deferred by default
       const queueDefault = await (await fetch(`${baseUrl}/api/owner/resolution-queue`, { headers: ownerHeaders })).json();
-      assert.equal(queueDefault.schemaVersion, '3.8.3');
+      assert.equal(queueDefault.schemaVersion, '3.9.0');
       const codesInQueue = new Set(queueDefault.items.map((x) => x.projectCode));
       assert.equal(codesInQueue.has('TIM014'), false);
       assert.equal(codesInQueue.has('TIM002'), false);
@@ -4133,7 +4133,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
       // 1. Deep readiness check on /api/health/ready
       const ready = await (await fetch(`${baseUrl}/api/health/ready`)).json();
       assert.equal(ready.ok, true);
-      assert.equal(ready.schemaVersion, '3.8.3');
+      assert.equal(ready.schemaVersion, '3.9.0');
       assert.ok(ready.deepReadiness);
       assert.equal(typeof ready.deepReadiness.dbLatencyMs, 'number');
       assert.equal(ready.deepReadiness.auditLogCount, baselineAuditCount);
@@ -4141,7 +4141,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 2. Operations Center overview
       const ov = await (await fetch(`${baseUrl}/api/ops/overview`, { headers: ownerHeaders })).json();
-      assert.equal(ov.schemaVersion, '3.8.3');
+      assert.equal(ov.schemaVersion, '3.9.0');
       assert.equal(ov.projects.length, 44);
       assert.equal(ov.agentRoles.length, 18);
       assert.ok(ov.agentRoles.every((a) => a.executionMode === 'logical_role'));
@@ -4267,7 +4267,7 @@ test('V3.6.0 Integration: deep readiness, ops overview, owner 9 finalization gua
 
       // 6. Operational JSON export preserves schemaVersion 3.6.0 & TIM002->TIM004 without duplicate TIM004
       const exp = await (await fetch(`${baseUrl}/api/ops/export`, { headers: ownerHeaders })).json();
-      assert.equal(exp.schemaVersion, '3.8.3');
+      assert.equal(exp.schemaVersion, '3.9.0');
       assert.ok(exp.exportedAt);
       const expTim002 = exp.projects.find((p) => p.projectCode === 'TIM002');
       const expTim004 = exp.projects.filter((p) => p.projectCode === 'TIM004');
@@ -4606,7 +4606,7 @@ test('V3.8.0 Unit: scope resolution, read-only GATE_01 policy, no-Blueprint audi
       geminiModelLabel: 'gemini-flash',
       geminiConfigured: false,
     },
-    schemaVersion: '3.8.3',
+    schemaVersion: '3.9.0',
     envPresentSet: new Set(['GITHUB_TOKEN']),
   });
   assert.equal(conn.layers.length, 5);
@@ -5217,7 +5217,7 @@ test('V3.8.2 Unit: anti-delete protections, 7 classifications, DB block & CSV fo
   // 10. Database resource IDs strictly blocked in createCleanupProposal
   const mockScan = {
     scanId: 'scan_test',
-    schemaVersion: '3.8.3',
+    schemaVersion: '3.9.0',
     scannedAt: nowIso,
     source: 'cached_inventory',
     readOnly: true,
@@ -5741,7 +5741,7 @@ test('V3.8.2.1 Unit: ROAR-Coffee-V3/roarcoffee.vn hard protection, PRO_PROTECTED
 
   const scanReport = {
     scanId: 'clnscan-v3821',
-    schemaVersion: '3.8.3',
+    schemaVersion: '3.9.0',
     scannedAt: nowIso,
     source: 'live_api',
     readOnly: true,
@@ -6036,10 +6036,10 @@ test('V3.8.2.1 Integration: Customer Zero roar-coffee-201126-v1-4-1 flow, APPROV
 });
 
 // =========================================================================
-// V3.8.3 — INTELLIGENT WIKI, RESOURCE HARDENING & PREMIUM FACTORY TESTS
+// V3.9.0 — INTELLIGENT WIKI, RESOURCE HARDENING & PREMIUM FACTORY TESTS
 // =========================================================================
 
-test('V3.8.3 Unit: exact Pro IDs, strict evidenceComplete, reconciliation 198 vs 178, Deep Scan Queue, Wiki W01-W20, Product DNA & 18 Agent Matrix', () => {
+test('V3.9.0 Unit: exact Pro IDs, strict evidenceComplete, reconciliation 198 vs 178, Deep Scan Queue, Wiki W01-W20, Product DNA & 18 Agent Matrix', () => {
   const seed = createSeedStore();
   ensureProjectResourceDefaults(seed);
   const now = new Date('2026-12-30T12:00:00.000Z');
@@ -6145,7 +6145,7 @@ test('V3.8.3 Unit: exact Pro IDs, strict evidenceComplete, reconciliation 198 vs
   // 4. Reconciliation 198 vs 178 & key audit statuses (TIM016, TIM018, TIM026, TIM038)
   const fakeScan178 = {
     scanId: 'scan_178',
-    schemaVersion: '3.8.3',
+    schemaVersion: '3.9.0',
     scannedAt: now.toISOString(),
     source: 'live_api',
     readOnly: true,
@@ -6239,7 +6239,7 @@ test('V3.8.3 Unit: exact Pro IDs, strict evidenceComplete, reconciliation 198 vs
   assert.ok(capInv.missingCapabilitiesVi.length >= 3);
 });
 
-test('V3.8.3 Integration: reconciliation API, Deep Scan Queue lifecycle + RBAC, Product DNA evaluate & 18 Agent capabilities', async () => {
+test('V3.9.0 Integration: reconciliation API, Deep Scan Queue lifecycle + RBAC, Product DNA evaluate & 18 Agent capabilities', async () => {
   resetRateLimitBucketsForTests();
   const prevAppMode = process.env.APP_MODE;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v383-'));
@@ -6295,7 +6295,7 @@ test('V3.8.3 Integration: reconciliation API, Deep Scan Queue lifecycle + RBAC, 
 
       // 1. Scan & Reconciliation
       const scanRes = await (await fetch(`${baseUrl}/api/v38/cleanup/scan`, { method: 'POST', headers: ownerHeaders })).json();
-      assert.equal(scanRes.schemaVersion, '3.8.3');
+      assert.equal(scanRes.schemaVersion, '3.9.0');
       const reconRes = await (await fetch(`${baseUrl}/api/v38/cleanup/reconciliation`, { headers: ownerHeaders })).json();
       assert.equal(reconRes.reconciliation.liveScanCount, 2);
       assert.equal(reconRes.reconciliation.deltaInventoryVsLive, 196);
@@ -6326,7 +6326,7 @@ test('V3.8.3 Integration: reconciliation API, Deep Scan Queue lifecycle + RBAC, 
 
       // 3. Product DNA endpoints
       const dnaRes = await (await fetch(`${baseUrl}/api/v38/product-dna`, { headers: ownerHeaders })).json();
-      assert.equal(dnaRes.schemaVersion, '3.8.3');
+      assert.equal(dnaRes.schemaVersion, '3.9.0');
       assert.equal(dnaRes.targetScore, 95);
       assert.equal(dnaRes.coreEngines.length, 3);
 
@@ -6339,9 +6339,208 @@ test('V3.8.3 Integration: reconciliation API, Deep Scan Queue lifecycle + RBAC, 
 
       // 4. 18 AI Agent Capabilities endpoint
       const capRes = await (await fetch(`${baseUrl}/api/v38/factory/capabilities`, { headers: ownerHeaders })).json();
-      assert.equal(capRes.schemaVersion, '3.8.3');
+      assert.equal(capRes.schemaVersion, '3.9.0');
       assert.equal(capRes.inventory.totalAgents, 18);
       assert.equal(capRes.capabilityLabels.length, 7);
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE;
+    else process.env.APP_MODE = prevAppMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// =========================================================================
+// V3.9.0 — AUTONOMOUS AI ORCHESTRATOR & REAL EXECUTION ENGINE TESTS
+// =========================================================================
+
+test('V3.9.0 Unit: DAG cycle check, atomic claim, duplicate block, retry/backoff/DLQ, lease recovery, pause/resume/cancel, permission boundary & quota pause', async () => {
+  const {
+    assertAgentToolPermission,
+    buildAgentContractsV39,
+    claimNextRunnableTask,
+    controlOrchestratorRun,
+    createOrchestratorRunFromIdea,
+    failOrRetryTask,
+    heartbeatTaskLease,
+    inspectExecutionAdapters,
+    recoverExpiredLeases,
+    topologicalSortTasks,
+  } = await import('../orchestratorEngine.ts');
+
+  const contracts = buildAgentContractsV39();
+  assert.equal(contracts.length, 18);
+  assert.ok(contracts.every((c) => c.canExpandOwnPermissions === false));
+  assert.equal(assertAgentToolPermission('agent-09', 'verify_permission_boundaries').allowed, true);
+  assert.equal(assertAgentToolPermission('agent-06', 'production_deploy').allowed, false);
+  assert.equal(assertAgentToolPermission('agent-06', 'delete_resource').allowed, false);
+  assert.equal(assertAgentToolPermission('agent-03', 'write_sandbox_file').allowed, false);
+
+  const adapters = await inspectExecutionAdapters({ env: {} });
+  assert.equal(adapters.length, 8);
+  assert.equal(adapters.find((a) => a.id === 'code_workspace')?.tier, 'EXECUTABLE');
+  assert.equal(adapters.find((a) => a.id === 'test_runner')?.tier, 'EXECUTABLE');
+  assert.equal(adapters.find((a) => a.id === 'documentation_generator')?.tier, 'EXECUTABLE');
+  assert.equal(adapters.find((a) => a.id === 'gemini_ai')?.tier, 'MANUAL_REQUIRED');
+  assert.equal(adapters.find((a) => a.id === 'github')?.tier, 'MANUAL_REQUIRED');
+  assert.equal(adapters.find((a) => a.id === 'vercel')?.tier, 'MANUAL_REQUIRED');
+
+  const t0 = new Date('2026-12-31T08:00:00.000Z');
+  const run = createOrchestratorRunFromIdea({
+    idea: 'Xây dựng ứng dụng quản lý đặt lịch và deploy production thật',
+    projectId: 'TIM001',
+    mode: 'autonomous_safe',
+    createdBy: 'owner-test',
+    now: t0,
+  });
+  assert.ok(run.tasks.every((t) => t.projectId === 'TIM001'));
+  assert.ok(run.blueprint.riskFlags.includes('production_deploy'));
+  assert.ok(run.tasks.some((t) => t.requiresOwnerApproval));
+  assert.equal(topologicalSortTasks(run.tasks).ok, true);
+
+  const cyclic = run.tasks.map((t) => ({ ...t, dependencies: [...t.dependencies] }));
+  cyclic[0].dependencies = [cyclic[1].id];
+  assert.equal(topologicalSortTasks(cyclic).ok, false);
+
+  const c1 = claimNextRunnableTask({ run, workerId: 'worker-A', leaseMs: 10_000, now: t0 });
+  assert.equal(c1.claimed, true);
+  assert.equal(c1.task?.workerId, 'worker-A');
+  const cDup = claimNextRunnableTask({ run, workerId: 'worker-B', taskId: c1.task?.id, leaseMs: 10_000, now: t0 });
+  assert.equal(cDup.claimed, false);
+  assert.match(cDup.reasonVi || '', /chống chạy trùng|claim/);
+
+  const hbWrong = heartbeatTaskLease({ run, taskId: c1.task.id, workerId: 'worker-B', now: t0 });
+  assert.equal(hbWrong.ok, false);
+  const hbOk = heartbeatTaskLease({ run, taskId: c1.task.id, workerId: 'worker-A', leaseMs: 5_000, now: t0 });
+  assert.equal(hbOk.ok, true);
+  const rec = recoverExpiredLeases({ run, now: new Date(t0.getTime() + 10_000) });
+  assert.deepEqual(rec.recoveredTaskIds, [c1.task.id]);
+
+  const c2 = claimNextRunnableTask({ run, workerId: 'worker-A', now: new Date(t0.getTime() + 10_000) });
+  assert.equal(c2.claimed, true);
+  const r2 = failOrRetryTask({ run, taskId: c2.task.id, errorMessage: 'err-2', now: new Date(t0.getTime() + 10_000) });
+  assert.equal(r2.movedToDeadLetter, false);
+  const c3 = claimNextRunnableTask({ run, workerId: 'worker-A', now: new Date(t0.getTime() + 30_000) });
+  assert.equal(c3.claimed, true);
+  const r3 = failOrRetryTask({ run, taskId: c3.task.id, errorMessage: 'err-3', now: new Date(t0.getTime() + 30_000) });
+  assert.equal(r3.movedToDeadLetter, true);
+  assert.equal(run.deadLetters.length, 1);
+
+  const run2 = createOrchestratorRunFromIdea({ idea: 'Demo app đặt món', projectId: 'TIM099', createdBy: 'owner-test', now: t0 });
+  controlOrchestratorRun({ run: run2, action: 'simulate_quota_pause', actor: 'owner-test', now: t0 });
+  assert.equal(run2.status, 'paused_quota');
+  assert.throws(() => controlOrchestratorRun({ run: run2, action: 'resume', actor: 'owner-test', now: t0 }));
+  controlOrchestratorRun({ run: run2, action: 'restore_quota', actor: 'owner-test', now: t0 });
+  assert.equal(run2.status, 'queued');
+  controlOrchestratorRun({ run: run2, action: 'pause', actor: 'owner-test', now: t0 });
+  assert.equal(run2.status, 'paused');
+  controlOrchestratorRun({ run: run2, action: 'resume', actor: 'owner-test', now: t0 });
+  assert.equal(run2.status, 'queued');
+  controlOrchestratorRun({ run: run2, action: 'cancel', actor: 'owner-test', now: t0 });
+  assert.equal(run2.status, 'cancelled');
+  assert.ok(run2.tasks.every((t) => t.status === 'cancelled'));
+});
+
+test('V3.9.0 Integration: API overview, idempotent runs, RBAC Owner 403, Customer Zero TIM001, Sandbox Sample App & SSE stream', async () => {
+  const prevAppMode = process.env.APP_MODE;
+  process.env.APP_MODE = 'experience';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v390-'));
+  const fixturePath = path.resolve(process.cwd(), 'data/tim-tech-hub.fixture.json');
+  const tmpStorePath = path.join(tmpDir, 'store.json');
+  fs.copyFileSync(fixturePath, tmpStorePath);
+
+  const storage = createStorageAdapter({ localFilePath: tmpStorePath });
+  const app = createApp({ storageAdapter: storage, attachVite: false, aiRunner: async () => { throw new Error('no-ai'); } });
+  const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner' };
+  const viewerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'viewer' };
+  const operatorHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'operator' };
+
+  try {
+    await withApp(app, async (baseUrl) => {
+      const ov = await (await fetch(`${baseUrl}/api/v39/orchestrator/overview`, { headers: ownerHeaders })).json();
+      assert.equal(ov.schemaVersion, '3.9.0');
+      assert.equal(ov.agents.length, 18);
+      assert.equal(ov.adapters.length, 8);
+      assert.equal(ov.costControl.autoUpgradeAllowed, false);
+
+      const viewerDeny = await fetch(`${baseUrl}/api/v39/orchestrator/runs`, {
+        method: 'POST',
+        headers: viewerHeaders,
+        body: JSON.stringify({ idea: 'Blocked viewer run' }),
+      });
+      assert.equal(viewerDeny.status, 403);
+
+      const created1 = await (await fetch(`${baseUrl}/api/v39/orchestrator/runs`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          idea: 'Tạo trang thanh toán live và deploy production',
+          projectId: 'TIM001',
+          idempotencyKey: 'idem-v39-gate-test',
+        }),
+      })).json();
+      assert.equal(created1.run.blueprint.riskFlags.includes('production_deploy'), true);
+
+      const createdDup = await (await fetch(`${baseUrl}/api/v39/orchestrator/runs`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          idea: 'Tạo trang thanh toán live và deploy production',
+          projectId: 'TIM001',
+          idempotencyKey: 'idem-v39-gate-test',
+        }),
+      })).json();
+      assert.equal(createdDup.deduplicated, true);
+      assert.equal(createdDup.run.id, created1.run.id);
+
+      const opApproveDeny = await fetch(`${baseUrl}/api/v39/orchestrator/runs/${created1.run.id}/approve`, {
+        method: 'POST',
+        headers: operatorHeaders,
+        body: JSON.stringify({}),
+      });
+      assert.equal(opApproveDeny.status, 403);
+
+      const ownerApproveOk = await fetch(`${baseUrl}/api/v39/orchestrator/runs/${created1.run.id}/approve`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({}),
+      });
+      assert.equal(ownerApproveOk.status, 200);
+
+      const c0 = await (await fetch(`${baseUrl}/api/v39/orchestrator/customer-zero`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({}),
+      })).json();
+      assert.equal(c0.run.projectId, 'TIM001');
+      assert.equal(c0.run.status, 'completed');
+      assert.equal(c0.run.progressPct, 100);
+      assert.equal(c0.run.previewArtifact.testPassed, true);
+      assert.equal(c0.run.previewArtifact.testExitCode, 0);
+
+      const sample = await (await fetch(`${baseUrl}/api/v39/orchestrator/sandbox-app`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ idea: 'Ứng dụng theo dõi đơn hàng quán cà phê Việt' }),
+      })).json();
+      assert.equal(sample.run.status, 'completed');
+      assert.equal(sample.run.previewArtifact.testPassed, true);
+      assert.ok(sample.run.previewArtifact.previewHtml.includes('<!DOCTYPE html>'));
+
+      const ac = new AbortController();
+      const sseRes = await fetch(`${baseUrl}/api/v39/orchestrator/stream`, {
+        signal: ac.signal,
+        headers: { Connection: 'close' },
+      });
+      assert.equal(sseRes.status, 200);
+      assert.match(sseRes.headers.get('content-type') || '', /text\/event-stream/);
+      const reader = sseRes.body.getReader();
+      const firstChunk = await reader.read();
+      const text = new TextDecoder().decode(firstChunk.value);
+      assert.match(text, /event: init/);
+      assert.match(text, /"schemaVersion":"3\.9\.0"/);
+      await reader.cancel().catch(() => {});
+      ac.abort();
     });
   } finally {
     if (prevAppMode === undefined) delete process.env.APP_MODE;

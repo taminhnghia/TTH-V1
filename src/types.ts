@@ -1475,6 +1475,8 @@ export interface HubStore {
     logs: CleanupAuditLogEntry[];
     deepScanQueue?: DeepScanQueueState | null;
   };
+  // V3.9.0 Autonomous AI Orchestrator, Real Execution Engine & Durable Job Queue
+  orchestratorState?: OrchestratorState;
 }
 
 export interface PersistedAdapterVerification {
@@ -3539,10 +3541,245 @@ export interface ProductDnaEvaluation {
   items: ProductDnaEvaluationItem[];
 }
 
+// --- V3.9.0: Autonomous AI Orchestrator & Real Execution Engine ---
 
+export type AdapterExecutionTier =
+  | 'AVAILABLE'
+  | 'CONFIGURED'
+  | 'VERIFIED'
+  | 'EXECUTABLE'
+  | 'BLOCKED'
+  | 'MANUAL_REQUIRED';
 
+export type ExecutionAdapterId =
+  | 'gemini_ai'
+  | 'github'
+  | 'vercel'
+  | 'database'
+  | 'code_workspace'
+  | 'test_runner'
+  | 'browser_testing'
+  | 'documentation_generator';
 
+export interface ExecutionAdapterSpec {
+  id: ExecutionAdapterId;
+  nameVi: string;
+  nameEn: string;
+  tier: AdapterExecutionTier;
+  executableVerified: boolean;
+  freeTierSupported: boolean;
+  lastCheckedAt: string;
+  verificationMethodVi: string;
+  evidenceSummaryVi: string;
+  blockerVi: string | null;
+  recommendedFreePathVi: string;
+}
 
+export type OrchestratorForbiddenAction =
+  | 'auto_merge'
+  | 'production_deploy'
+  | 'delete_resource'
+  | 'production_migration'
+  | 'dns_change'
+  | 'rotate_secret'
+  | 'live_payment'
+  | 'upgrade_paid_plan';
 
+export interface AgentContractV39 {
+  agentId: string;
+  index: number;
+  code: string;
+  nameVi: string;
+  nameEn: string;
+  responsibilityVi: string;
+  inputSchema: Record<string, string>;
+  outputSchema: Record<string, string>;
+  toolPermissions: string[];
+  forbiddenActions: OrchestratorForbiddenAction[];
+  executionPolicy: {
+    mode: 'structured_orchestrated' | 'read_only_audit' | 'approval_gated';
+    maxRetries: number;
+    timeoutMs: number;
+    requiresOwnerGateOnRisk: boolean;
+  };
+  qualityCriteriaVi: string[];
+  tokenBudgetPerTask: number;
+  evidenceRequirementsVi: string[];
+  canExpandOwnPermissions: false;
+}
 
+export type OrchestratorTaskStatus =
+  | 'queued'
+  | 'claimed'
+  | 'running'
+  | 'completed'
+  | 'retrying'
+  | 'waiting_owner_approval'
+  | 'paused'
+  | 'cancelled'
+  | 'dead_letter';
+
+export type OrchestratorRunStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_owner_approval'
+  | 'paused'
+  | 'paused_quota'
+  | 'completed'
+  | 'cancelled'
+  | 'failed';
+
+export type OrchestratorExecutionMode = 'autonomous_safe' | 'dry_run_plan' | 'customer_zero' | 'sandbox_app';
+
+export interface OrchestratorEvidenceItem {
+  id: string;
+  kind: 'file_read' | 'file_write_sandbox' | 'test_output' | 'hash_digest' | 'blueprint' | 'review_diff' | 'adapter_probe';
+  labelVi: string;
+  value: string;
+  verifiedAt: string;
+  sha256?: string;
+}
+
+export interface OrchestratorTask {
+  id: string;
+  projectId: string;
+  agentId: string;
+  agentCode: string;
+  titleVi: string;
+  phase: 'research' | 'blueprint' | 'build' | 'test' | 'review' | 'docs' | 'owner_gate';
+  executionKind: 'parallel' | 'sequential';
+  dependencies: string[];
+  input: Record<string, unknown>;
+  output: Record<string, unknown> | null;
+  status: OrchestratorTaskStatus;
+  attempts: number;
+  maxAttempts: number;
+  timeoutMs: number;
+  backoffMs: number;
+  nextEligibleAt: string | null;
+  workerId: string | null;
+  leaseExpiresAt: string | null;
+  heartbeatAt: string | null;
+  idempotencyKey: string;
+  error: string | null;
+  remediationProposalVi: string | null;
+  requiresOwnerApproval: boolean;
+  ownerApprovalReasonVi: string | null;
+  ownerApprovedBy: string | null;
+  ownerApprovedAt: string | null;
+  toolUsed: string | null;
+  tokensUsed: number;
+  evidence: OrchestratorEvidenceItem[];
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface OrchestratorBlueprint {
+  id: string;
+  idea: string;
+  summaryVi: string;
+  productName: string;
+  targetProjectId: string;
+  deliverablesVi: string[];
+  riskFlags: string[];
+  signatureTargetScore: number;
+  designEngineNextVersion: '3.9.1';
+  createdAt: string;
+}
+
+export interface OrchestratorCheckpoint {
+  id: string;
+  at: string;
+  reason: 'created' | 'task_completed' | 'owner_gate' | 'paused' | 'quota_exhausted' | 'recovered' | 'cancelled' | 'dead_letter' | 'completed';
+  completedTaskIds: string[];
+  activeTaskId: string | null;
+  noteVi: string;
+}
+
+export interface OrchestratorDeadLetterEntry {
+  id: string;
+  taskId: string;
+  runId: string;
+  projectId: string;
+  attempts: number;
+  lastError: string;
+  remediationProposalVi: string;
+  movedAt: string;
+}
+
+export interface OrchestratorLogEntry {
+  id: string;
+  runId: string;
+  taskId: string | null;
+  at: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  source: string;
+  messageVi: string;
+}
+
+export interface OrchestratorCostSnapshot {
+  tokensUsed: number;
+  tokenBudget: number;
+  apiCallsUsed: number;
+  apiCallsLimit: number;
+  estimatedCostUsd: number;
+  quotaExhausted: boolean;
+  quotaReasonVi: string | null;
+  autoUpgradeAllowed: false;
+  freeTierPriority: true;
+  updatedAt: string;
+}
+
+export interface SandboxArtifactPreview {
+  artifactId: string;
+  titleVi: string;
+  sandboxDirName: string;
+  files: Array<{ relativePath: string; bytes: number; sha256: string }>;
+  previewHtml: string | null;
+  diffSummary: string | null;
+  testCommand: string;
+  testPassed: boolean;
+  testExitCode: number | null;
+  testOutputSnippet: string;
+  generatedAt: string;
+}
+
+export interface OrchestratorRun {
+  id: string;
+  schemaVersion: string;
+  projectId: string;
+  idea: string;
+  mode: OrchestratorExecutionMode;
+  status: OrchestratorRunStatus;
+  idempotencyKey: string;
+  concurrencyLimit: number;
+  progressPct: number;
+  blueprint: OrchestratorBlueprint;
+  tasks: OrchestratorTask[];
+  checkpoints: OrchestratorCheckpoint[];
+  deadLetters: OrchestratorDeadLetterEntry[];
+  logs: OrchestratorLogEntry[];
+  cost: OrchestratorCostSnapshot;
+  blockersVi: string[];
+  previewArtifact: SandboxArtifactPreview | null;
+  dnaScoreStatus: 'NOT_EVALUATED_NO_EVIDENCE' | 'PARTIAL_EVIDENCE';
+  dnaNoteVi: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface OrchestratorState {
+  schemaVersion: string;
+  runs: OrchestratorRun[];
+  lastAdapterProbe: ExecutionAdapterSpec[];
+  lastAdapterProbeAt: string | null;
+  totalTokensUsed: number;
+  globalTokenBudget: number;
+  globalApiCallsUsed: number;
+  globalApiCallsLimit: number;
+}
 

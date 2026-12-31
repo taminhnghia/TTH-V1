@@ -152,6 +152,18 @@ import {
   evaluateProductDna,
 } from './productDnaEngine.ts';
 import {
+  V39_VERSION,
+  approveOrchestratorCheckpoint,
+  buildAgentContractsV39,
+  buildOrchestratorPortfolioSummary,
+  controlOrchestratorRun,
+  createDefaultOrchestratorState,
+  createOrchestratorRunFromIdea,
+  executeNextOrchestratorStep,
+  inspectExecutionAdapters,
+  runFullOrchestratorPipeline,
+} from './orchestratorEngine.ts';
+import {
   AGENT_CAPABILITY_MAP,
   AUTONOMY_LEVELS_5,
   REPAIR_PIPELINE_STAGES,
@@ -291,7 +303,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.8.3';
+const SCHEMA_VERSION = '3.9.0';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1107,6 +1119,7 @@ export function createApp(options?: {
   });
 
   const isExternalNonStoreMutation = (reqPath: string): boolean =>
+    reqPath.startsWith('/v39/orchestrator/') ||
     reqPath.startsWith('/adapters/') && reqPath.endsWith('/probe') ||
     reqPath.startsWith('/factory/providers/') && reqPath.endsWith('/probe') ||
     (reqPath.startsWith('/projects/') && (
@@ -2120,7 +2133,7 @@ export function createApp(options?: {
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.8.3',
+          'User-Agent': 'TIM-TECH-HUB/3.9.0',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2533,7 +2546,7 @@ export function createApp(options?: {
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.8.3',
+              'User-Agent': 'TIM-TECH-HUB/3.9.0',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -12786,7 +12799,7 @@ export function createApp(options?: {
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.8.3',
+            'User-Agent': 'TIM-TECH-HUB/3.9.0',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),
@@ -13614,7 +13627,7 @@ export function createApp(options?: {
     res.json({ schemaVersion: SCHEMA_VERSION, report, log: logEntry });
   });
 
-  // --- V3.8.3 Final Resource Hardening: Reconciliation & Batched Rate-Limited Deep Scan Queue ---
+  // --- V3.9.0 Final Resource Hardening: Reconciliation & Batched Rate-Limited Deep Scan Queue ---
   app.get('/api/v38/cleanup/reconciliation', async (_req: Request, res: Response) => {
     await syncStoreForRead();
     const summary = buildInventoryReconciliation(store, store.cleanupState?.lastScan || null, {
@@ -13730,7 +13743,7 @@ export function createApp(options?: {
     res.json({ schemaVersion: SCHEMA_VERSION, queue: updated });
   });
 
-  // --- V3.8.3 Premium Product DNA & Autonomous Factory Foundation ---
+  // --- V3.9.0 Premium Product DNA & Autonomous Factory Foundation ---
   app.get('/api/v38/product-dna', async (_req: Request, res: Response) => {
     await syncStoreForRead();
     res.json({
@@ -14463,6 +14476,441 @@ export function createApp(options?: {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="tth-audit-${run.consolidatedReport.id}.json"`);
     res.send(JSON.stringify(run.consolidatedReport, null, 2));
+  });
+
+  // =========================================================================
+  // V3.9.0 — Autonomous AI Orchestrator, Real Execution Engine & SSE Stream
+  // =========================================================================
+  const orchestratorSseClients = new Set<Response>();
+  let orchestratorEventSeq = 0;
+
+  const broadcastOrchestratorEvent = (event: string, data: Record<string, unknown>) => {
+    orchestratorEventSeq += 1;
+    const payload = `id: ${orchestratorEventSeq}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of orchestratorSseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        orchestratorSseClients.delete(client);
+      }
+    }
+  };
+
+  const ensureOrchestratorState = () => {
+    if (!store.orchestratorState) {
+      store.orchestratorState = createDefaultOrchestratorState();
+    }
+    return store.orchestratorState;
+  };
+
+  // Real server-push SSE stream (no fake setInterval polling)
+  app.get('/api/v39/orchestrator/stream', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+    orchestratorSseClients.add(res);
+    const summary = buildOrchestratorPortfolioSummary(store);
+    res.write(`event: init\ndata: ${JSON.stringify({ schemaVersion: V39_VERSION, summary, at: new Date().toISOString() })}\n\n`);
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        orchestratorSseClients.delete(res);
+      }
+    }, 20_000);
+    if (typeof keepAlive.unref === 'function') keepAlive.unref();
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      orchestratorSseClients.delete(res);
+    });
+  });
+
+  app.get('/api/v39/orchestrator/overview', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const state = ensureOrchestratorState();
+    const adapters = state.lastAdapterProbe.length > 0
+      ? state.lastAdapterProbe
+      : await inspectExecutionAdapters();
+    res.json({
+      schemaVersion: V39_VERSION,
+      summary: buildOrchestratorPortfolioSummary(store),
+      adapters,
+      agents: buildAgentContractsV39(),
+      runs: state.runs,
+      costControl: {
+        totalTokensUsed: state.totalTokensUsed,
+        globalTokenBudget: state.globalTokenBudget,
+        globalApiCallsUsed: state.globalApiCallsUsed,
+        globalApiCallsLimit: state.globalApiCallsLimit,
+        autoUpgradeAllowed: false,
+        freeTierPriority: true,
+      },
+    });
+  });
+
+  app.get('/api/v39/orchestrator/adapters', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const adapters = await inspectExecutionAdapters();
+    await commitStorePatch(() => {
+      const state = ensureOrchestratorState();
+      state.lastAdapterProbe = adapters;
+      state.lastAdapterProbeAt = new Date().toISOString();
+    });
+    res.json({ schemaVersion: V39_VERSION, adapters, probedAt: new Date().toISOString() });
+  });
+
+  app.get('/api/v39/orchestrator/agents', async (_req: Request, res: Response) => {
+    res.json({ schemaVersion: V39_VERSION, total: 18, agents: buildAgentContractsV39() });
+  });
+
+  app.get('/api/v39/orchestrator/runs', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const state = ensureOrchestratorState();
+    res.json({
+      schemaVersion: V39_VERSION,
+      summary: buildOrchestratorPortfolioSummary(store),
+      runs: state.runs,
+    });
+  });
+
+  app.get('/api/v39/orchestrator/runs/:id', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const state = ensureOrchestratorState();
+    const run = state.runs.find((r) => r.id === req.params.id);
+    if (!run) {
+      res.status(404).json({ error: 'Không tìm thấy Orchestrator Run.' });
+      return;
+    }
+    res.json({ schemaVersion: V39_VERSION, run });
+  });
+
+  app.get('/api/v39/orchestrator/runs/:id/preview', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const state = ensureOrchestratorState();
+    const run = state.runs.find((r) => r.id === req.params.id);
+    if (!run || !run.previewArtifact) {
+      res.status(404).json({ error: 'Chưa có preview sandbox cho run này.' });
+      return;
+    }
+    res.json({ schemaVersion: V39_VERSION, preview: run.previewArtifact });
+  });
+
+  app.get('/api/v39/orchestrator/cost-control', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const state = ensureOrchestratorState();
+    res.json({
+      schemaVersion: V39_VERSION,
+      totalTokensUsed: state.totalTokensUsed,
+      globalTokenBudget: state.globalTokenBudget,
+      globalApiCallsUsed: state.globalApiCallsUsed,
+      globalApiCallsLimit: state.globalApiCallsLimit,
+      autoUpgradeAllowed: false,
+      freeTierPriority: true,
+      runs: state.runs.map((r) => ({ id: r.id, projectId: r.projectId, status: r.status, cost: r.cost })),
+    });
+  });
+
+  app.post('/api/v39/orchestrator/runs', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền khởi tạo Orchestrator Run.` });
+      return;
+    }
+    const idea = typeof req.body?.idea === 'string' ? req.body.idea.trim() : '';
+    if (!idea) {
+      res.status(400).json({ error: 'Vui lòng nhập ý tưởng hoặc yêu cầu kỹ thuật.' });
+      return;
+    }
+    const mode = req.body?.mode === 'dry_run_plan' || req.body?.mode === 'customer_zero' || req.body?.mode === 'sandbox_app'
+      ? req.body.mode
+      : 'autonomous_safe';
+    const projectId = typeof req.body?.projectId === 'string' && req.body.projectId.trim()
+      ? req.body.projectId.trim()
+      : mode === 'customer_zero'
+        ? 'TIM001'
+        : 'SANDBOX-APP';
+    const providedIdemKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : undefined;
+
+    const state = ensureOrchestratorState();
+    if (providedIdemKey) {
+      const existing = state.runs.find((r) => r.idempotencyKey === providedIdemKey);
+      if (existing) {
+        res.status(200).json({ schemaVersion: V39_VERSION, run: existing, deduplicated: true });
+        return;
+      }
+    }
+
+    const run = createOrchestratorRunFromIdea({
+      idea,
+      projectId,
+      mode,
+      createdBy: actor,
+      idempotencyKey: providedIdemKey,
+      concurrencyLimit: Number(req.body?.concurrencyLimit) || 2,
+      tokenBudget: Number.isFinite(Number(req.body?.tokenBudget)) ? Number(req.body.tokenBudget) : undefined,
+    });
+
+    await commitStorePatch(() => {
+      const st = ensureOrchestratorState();
+      st.runs = [run, ...st.runs].slice(0, 40);
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'orchestrator.create_run',
+        resourceType: 'project',
+        resourceId: run.id,
+        resourceName: `${run.projectId} · ${run.blueprint.productName}`,
+        detail: `mode=${run.mode}, tasks=${run.tasks.length}, riskFlags=${run.blueprint.riskFlags.join(',') || 'none'}`,
+        severity: run.blueprint.riskFlags.length > 0 ? 'warning' : 'info',
+      });
+    });
+
+    broadcastOrchestratorEvent('run:created', {
+      runId: run.id,
+      projectId: run.projectId,
+      status: run.status,
+      progressPct: run.progressPct,
+      summary: buildOrchestratorPortfolioSummary(store),
+    });
+
+    res.status(201).json({ schemaVersion: V39_VERSION, run });
+  });
+
+  app.post('/api/v39/orchestrator/runs/:id/step', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền thực thi tác vụ Orchestrator.` });
+      return;
+    }
+    const state = ensureOrchestratorState();
+    const run = state.runs.find((r) => r.id === req.params.id);
+    if (!run) {
+      res.status(404).json({ error: 'Không tìm thấy Orchestrator Run.' });
+      return;
+    }
+    const beforeTokens = run.cost.tokensUsed;
+    const beforeCalls = run.cost.apiCallsUsed;
+    const step = await executeNextOrchestratorStep({
+      run,
+      workerId: typeof req.body?.workerId === 'string' && req.body.workerId.trim() ? req.body.workerId.trim() : 'tth-local-worker-1',
+    });
+
+    await commitStorePatch(() => {
+      const st = ensureOrchestratorState();
+      st.totalTokensUsed += Math.max(0, run.cost.tokensUsed - beforeTokens);
+      st.globalApiCallsUsed += Math.max(0, run.cost.apiCallsUsed - beforeCalls);
+    });
+
+    broadcastOrchestratorEvent('run:updated', {
+      runId: run.id,
+      status: run.status,
+      progressPct: run.progressPct,
+      latestTaskId: step.task?.id || null,
+      latestLog: run.logs[0] || null,
+      summary: buildOrchestratorPortfolioSummary(store),
+    });
+
+    res.json({ schemaVersion: V39_VERSION, run, step });
+  });
+
+  app.post('/api/v39/orchestrator/runs/:id/control', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền điều khiển Orchestrator Run.` });
+      return;
+    }
+    const action = req.body?.action;
+    if (!['pause', 'resume', 'cancel', 'recover', 'simulate_quota_pause', 'restore_quota'].includes(action)) {
+      res.status(400).json({ error: 'Action phải là pause, resume, cancel, recover, simulate_quota_pause hoặc restore_quota.' });
+      return;
+    }
+    const state = ensureOrchestratorState();
+    const run = state.runs.find((r) => r.id === req.params.id);
+    if (!run) {
+      res.status(404).json({ error: 'Không tìm thấy Orchestrator Run.' });
+      return;
+    }
+    try {
+      controlOrchestratorRun({ run, action, actor });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Không thể thực hiện thao tác.' });
+      return;
+    }
+    await commitStorePatch(() => {
+      appendAudit(store, {
+        actor,
+        role,
+        action: `orchestrator.${action}`,
+        resourceType: 'project',
+        resourceId: run.id,
+        resourceName: run.projectId,
+        detail: `status=${run.status}, progress=${run.progressPct}%`,
+        severity: action === 'cancel' ? 'warning' : 'info',
+      });
+    });
+
+    broadcastOrchestratorEvent('run:updated', {
+      runId: run.id,
+      status: run.status,
+      progressPct: run.progressPct,
+      latestLog: run.logs[0] || null,
+      summary: buildOrchestratorPortfolioSummary(store),
+    });
+
+    res.json({ schemaVersion: V39_VERSION, run });
+  });
+
+  app.post('/api/v39/orchestrator/runs/:id/approve', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    const state = ensureOrchestratorState();
+    const run = state.runs.find((r) => r.id === req.params.id);
+    if (!run) {
+      res.status(404).json({ error: 'Không tìm thấy Orchestrator Run.' });
+      return;
+    }
+    try {
+      approveOrchestratorCheckpoint({
+        run,
+        taskId: typeof req.body?.taskId === 'string' ? req.body.taskId : undefined,
+        actor,
+        role,
+      });
+    } catch (err) {
+      const statusCode = (err as { statusCode?: number }).statusCode || 400;
+      res.status(statusCode).json({ error: err instanceof Error ? err.message : 'Phê duyệt thất bại.' });
+      return;
+    }
+    await commitStorePatch(() => {
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'orchestrator.owner_approve',
+        resourceType: 'project',
+        resourceId: run.id,
+        resourceName: run.projectId,
+        detail: `Owner approved checkpoint. status=${run.status}`,
+        severity: 'info',
+      });
+    });
+
+    broadcastOrchestratorEvent('run:updated', {
+      runId: run.id,
+      status: run.status,
+      progressPct: run.progressPct,
+      latestLog: run.logs[0] || null,
+      summary: buildOrchestratorPortfolioSummary(store),
+    });
+
+    res.json({ schemaVersion: V39_VERSION, run });
+  });
+
+  // Real isolated Customer Zero (TIM001) end-to-end execution + node --test verification
+  app.post('/api/v39/orchestrator/customer-zero', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy kiểm chứng Customer Zero.` });
+      return;
+    }
+    const idea =
+      typeof req.body?.idea === 'string' && req.body.idea.trim()
+        ? req.body.idea.trim()
+        : 'Kiểm chứng TIM001: đọc metadata mã nguồn, đối chiếu target Product DNA 95/100, sinh gói review cô lập và chạy node --test thật.';
+
+    const run = createOrchestratorRunFromIdea({
+      idea,
+      projectId: 'TIM001',
+      mode: 'customer_zero',
+      createdBy: actor,
+    });
+    await runFullOrchestratorPipeline({ run, maxSteps: 10 });
+
+    await commitStorePatch(() => {
+      const st = ensureOrchestratorState();
+      st.runs = [run, ...st.runs].slice(0, 40);
+      st.totalTokensUsed += run.cost.tokensUsed;
+      st.globalApiCallsUsed += run.cost.apiCallsUsed;
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'orchestrator.customer_zero',
+        resourceType: 'project',
+        resourceId: run.id,
+        resourceName: 'TIM001 Customer Zero Verification',
+        detail: `status=${run.status}, progress=${run.progressPct}%, testPassed=${Boolean(run.previewArtifact?.testPassed)}`,
+        severity: 'info',
+      });
+    });
+
+    broadcastOrchestratorEvent('run:updated', {
+      runId: run.id,
+      status: run.status,
+      progressPct: run.progressPct,
+      latestLog: run.logs[0] || null,
+      summary: buildOrchestratorPortfolioSummary(store),
+    });
+
+    res.status(201).json({ schemaVersion: V39_VERSION, run });
+  });
+
+  // Real isolated Sample App generation from ONE idea + real node --test execution
+  app.post('/api/v39/orchestrator/sandbox-app', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền tạo ứng dụng mẫu sandbox.` });
+      return;
+    }
+    const idea =
+      typeof req.body?.idea === 'string' && req.body.idea.trim()
+        ? req.body.idea.trim()
+        : 'Ứng dụng theo dõi đơn hàng & khách hàng thân thiết quán cà phê Việt Nam';
+
+    const run = createOrchestratorRunFromIdea({
+      idea,
+      projectId: 'SANDBOX-APP',
+      mode: 'sandbox_app',
+      createdBy: actor,
+    });
+    await runFullOrchestratorPipeline({ run, maxSteps: 10 });
+
+    await commitStorePatch(() => {
+      const st = ensureOrchestratorState();
+      st.runs = [run, ...st.runs].slice(0, 40);
+      st.totalTokensUsed += run.cost.tokensUsed;
+      st.globalApiCallsUsed += run.cost.apiCallsUsed;
+      appendAudit(store, {
+        actor,
+        role,
+        action: 'orchestrator.sandbox_app',
+        resourceType: 'project',
+        resourceId: run.id,
+        resourceName: run.blueprint.productName,
+        detail: `status=${run.status}, progress=${run.progressPct}%, testPassed=${Boolean(run.previewArtifact?.testPassed)}`,
+        severity: 'info',
+      });
+    });
+
+    broadcastOrchestratorEvent('run:updated', {
+      runId: run.id,
+      status: run.status,
+      progressPct: run.progressPct,
+      latestLog: run.logs[0] || null,
+      summary: buildOrchestratorPortfolioSummary(store),
+    });
+
+    res.status(201).json({ schemaVersion: V39_VERSION, run });
   });
 
   // Unknown /api/* routes ALWAYS return JSON 404 (never index.html)

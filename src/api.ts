@@ -1702,5 +1702,105 @@ export function fetchFactoryCapabilities(): Promise<{
   return apiRequest('/api/v38/factory/capabilities');
 }
 
+// --- V3.9.0: Autonomous AI Orchestrator & Real Execution Engine Helpers ---
+export interface OrchestratorPortfolioSummary {
+  schemaVersion: string;
+  totalRuns: number;
+  activeRuns: number;
+  waitingOwnerRuns: number;
+  completedRuns: number;
+  deadLetterCount: number;
+  latestRunId: string | null;
+  latestProgressPct: number;
+  latestStatus: string | null;
+  totalTokensUsed: number;
+  globalTokenBudget: number;
+}
 
+export function fetchOrchestratorOverview(): Promise<{
+  schemaVersion: string;
+  summary: OrchestratorPortfolioSummary;
+  adapters: import('./types.ts').ExecutionAdapterSpec[];
+  agents: import('./types.ts').AgentContractV39[];
+  runs: import('./types.ts').OrchestratorRun[];
+  costControl: {
+    totalTokensUsed: number;
+    globalTokenBudget: number;
+    globalApiCallsUsed: number;
+    globalApiCallsLimit: number;
+    autoUpgradeAllowed: false;
+    freeTierPriority: true;
+  };
+}> {
+  return apiRequest('/api/v39/orchestrator/overview');
+}
+
+export function probeOrchestratorAdapters(): Promise<{
+  schemaVersion: string;
+  adapters: import('./types.ts').ExecutionAdapterSpec[];
+  probedAt: string;
+}> {
+  return apiRequest('/api/v39/orchestrator/adapters');
+}
+
+export function createOrchestratorRunApi(payload: {
+  idea: string;
+  projectId?: string;
+  mode?: import('./types.ts').OrchestratorExecutionMode;
+  idempotencyKey?: string;
+  concurrencyLimit?: number;
+}): Promise<{ schemaVersion: string; run: import('./types.ts').OrchestratorRun; deduplicated?: boolean }> {
+  return apiRequest('/api/v39/orchestrator/runs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function stepOrchestratorRunApi(runId: string): Promise<{
+  schemaVersion: string;
+  run: import('./types.ts').OrchestratorRun;
+  step: { task: import('./types.ts').OrchestratorTask | null; blockedReasonVi: string | null; runCompleted: boolean };
+}> {
+  return apiRequest(`/api/v39/orchestrator/runs/${encodeURIComponent(runId)}/step`, { method: 'POST' });
+}
+
+export function controlOrchestratorRunApi(
+  runId: string,
+  action: 'pause' | 'resume' | 'cancel' | 'recover' | 'simulate_quota_pause' | 'restore_quota'
+): Promise<{ schemaVersion: string; run: import('./types.ts').OrchestratorRun }> {
+  return apiRequest(`/api/v39/orchestrator/runs/${encodeURIComponent(runId)}/control`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  });
+}
+
+export function approveOrchestratorCheckpointApi(
+  runId: string,
+  taskId?: string
+): Promise<{ schemaVersion: string; run: import('./types.ts').OrchestratorRun }> {
+  return apiRequest(`/api/v39/orchestrator/runs/${encodeURIComponent(runId)}/approve`, {
+    method: 'POST',
+    body: JSON.stringify({ taskId }),
+  });
+}
+
+export function runCustomerZeroApi(idea?: string): Promise<{
+  schemaVersion: string;
+  run: import('./types.ts').OrchestratorRun;
+}> {
+  return apiRequest('/api/v39/orchestrator/customer-zero', {
+    method: 'POST',
+    body: JSON.stringify({ idea }),
+  });
+}
+
+export function runSandboxAppApi(idea: string): Promise<{
+  schemaVersion: string;
+  run: import('./types.ts').OrchestratorRun;
+}> {
+  return apiRequest('/api/v39/orchestrator/sandbox-app', {
+    method: 'POST',
+    body: JSON.stringify({ idea }),
+  });
+}
 

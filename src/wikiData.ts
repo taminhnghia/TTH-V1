@@ -33,7 +33,7 @@ export interface WikiChapter {
   samplePrompts?: string[];
 }
 
-export const WIKI_VERSION = '3.8.3';
+export const WIKI_VERSION = '3.9.0';
 
 export const WIKI_CHAPTERS: WikiChapter[] = [
   {
@@ -557,16 +557,30 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     id: 'W20',
     slug: 'nhat-ky-phien-ban',
     category: 'Tham chiếu',
-    title: 'Nhật ký phiên bản (V3.8.0 → V3.8.3)',
-    summary: 'Tóm tắt lịch sử nâng cấp gần nhất và trạng thái tương thích ngược của TIM TECH HUB.',
-    versionUpdated: '3.8.3',
-    linkedModules: [{ id: 'release_center', label: 'Trung tâm phát hành' }],
+    title: 'Nhật ký phiên bản & Hướng dẫn Orchestrator (V3.8.0 → V3.9.0)',
+    summary: 'Lịch sử phát hành, hướng dẫn vận hành Autonomous Orchestrator V3.9.0, Job Recovery, Cost Control, Owner Approval và phân biệt rõ tính năng Roadmap V3.9.1+.',
+    versionUpdated: '3.9.0',
+    linkedModules: [
+      { id: 'factory', label: 'AI Software Factory' },
+      { id: 'release_center', label: 'Trung tâm phát hành' },
+    ],
     sections: [
+      {
+        id: 'v390-guide',
+        heading: 'V3.9.0 — Thực thi thật đã hoạt động (vs Roadmap)',
+        body: 'V3.9.0 bổ sung Autonomous Orchestrator, Real Execution Engine (8 adapter trung thực), Durable Job Engine, hợp đồng 18 AI Agent bất biến và One Command Workspace kết nối SSE realtime.',
+        steps: [
+          'ĐÃ HOẠT ĐỘNG: Code Workspace cô lập (os.tmpdir()), Node Test Runner (node --test qua execFile), Documentation Generator (EVIDENCE_REPORT.md + SHA-256), SSE stream /api/v39/orchestrator/stream, Customer Zero TIM001, Sandbox Sample App generator, atomic lease claim, heartbeat, expired-lease recovery, exponential backoff retry, DLQ, pause/resume/cancel, quota pause & Owner Checkpoint HTTP 403.',
+          'CHƯA TỰ ĐỘNG / CẦN CẤU HÌNH LIVE: GitHub API/Draft PR tự động, Vercel deploy preview tự động, Supabase migration SQL (đã tạo file proposal riêng, chưa chạy lên prod), và Playwright Browser QA trong sandbox (cần CI GitHub Actions).',
+          'ROADMAP V3.9.1+: Premium Design Engine V3.9.1 tự động kiểm thử thị giác & chấm điểm Signature 95/100 kèm bằng chứng ảnh/UX đầy đủ.',
+        ],
+      },
       {
         id: 'history',
         heading: 'Các mốc phát hành gần đây',
         body: 'Mỗi phiên bản đều kế thừa dữ liệu và bảo toàn 44 hồ sơ, 18 AI Agents, Supabase chính và Neon LAB độc lập.',
         steps: [
+          'V3.9.0: Autonomous AI Orchestrator, Real Execution Engine (8 adapter), Durable Job Engine, 18-Agent structured contracts, One Command Workspace với SSE realtime, Customer Zero TIM001 & Sandbox Sample App.',
           'V3.8.3: Final Resource Hardening (reconciliation, exact Pro IDs, strict evidenceComplete, Deep Scan Queue), Intelligent Wiki (W01–W20 + nút Trợ giúp theo ngữ cảnh), Premium Product DNA (95/100) & Autonomous Factory Foundation (18 Agent matrix + V3.9 blueprint).',
           'V3.8.2.1: Arcade Dashboard 10 trung tâm, 11 Shared UI Kit components, Export Hotfix 6 phạm vi, TTL 24h & khóa Delete.',
           'V3.8.2: Trung tâm dọn dẹp tài nguyên & Hotfix One Command 2.0 SELECTED_PROJECTS.',
@@ -576,10 +590,12 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
       },
     ],
     faq: [
-      { q: 'Khi nào ra mắt V3.9 Autonomous Orchestrator?', a: 'Kiến trúc đã sẵn sàng ở V3.8.3; triển khai sau khi hoàn thiện GitHub Actions runner cô lập và Playwright CI trên kho chính thức.' },
+      { q: 'Khi hết quota miễn phí thì hệ thống có tự nâng cấp gói trả phí không?', a: 'Không. Orchestrator tự lưu checkpoint, chuyển sang paused_quota, hiển thị lý do và chờ Owner khôi phục hạn mức.' },
+      { q: 'Tác vụ có tự merge hoặc deploy production không?', a: 'Không. Mọi hành động rủi ro cao (auto_merge, production_deploy, delete_resource, production_migration, dns_change, rotate_secret, live_payment, upgrade_paid_plan) bị chặn cứng sau Owner Checkpoint.' },
     ],
     troubleshooting: [
-      { issue: 'Chưa thấy số phiên bản mới trên Production', fix: 'Xác nhận đã đồng bộ mã lên GitHub main và Vercel hoàn tất triển khai bản 3.8.3.' },
+      { issue: 'Chưa thấy số phiên bản mới trên Production', fix: 'Xác nhận đã đồng bộ mã lên GitHub main và Vercel hoàn tất triển khai bản 3.9.0.' },
+      { issue: 'Worker bị treo hoặc mất kết nối', fix: 'Vào One Command Workspace và bấm "Khôi phục lease" (recover) để đưa tác vụ hết hạn về hàng đợi an toàn.' },
     ],
   },
 ];

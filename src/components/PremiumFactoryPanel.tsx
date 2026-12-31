@@ -91,7 +91,7 @@ export const PremiumFactoryPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-[11px] font-mono uppercase tracking-widest text-blue-200">
-              TIM TECH HUB V3.8.3 · PREMIUM PRODUCT DNA
+              TIM TECH HUB V3.9.0 · PREMIUM PRODUCT DNA
             </div>
             <h2 className="text-lg sm:text-xl font-bold tracking-tight mt-1">{dna.vision}</h2>
           </div>

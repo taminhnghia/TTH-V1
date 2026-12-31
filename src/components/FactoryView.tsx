@@ -60,6 +60,7 @@ import {
 } from '../api.ts';
 import { AutomatedFixEnginePanel, PromptDiffPanel } from './Smp05Workbench.tsx';
 import { PremiumFactoryPanel } from './PremiumFactoryPanel.tsx';
+import { OneCommandWorkspace } from './OneCommandWorkspace.tsx';
 
 const ONE_CMD_MODES: Array<{
   id: OneCommandMode;
@@ -103,7 +104,7 @@ interface FactoryViewProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-type FactoryTab = 'one_command' | 'agents' | 'dna_v39' | 'prompts' | 'fix_engine' | 'gateways' | 'iterations' | 'costs';
+type FactoryTab = 'orchestrator_v39' | 'one_command' | 'agents' | 'dna_v39' | 'prompts' | 'fix_engine' | 'gateways' | 'iterations' | 'costs';
 
 export const FactoryView: React.FC<FactoryViewProps> = ({
   store,
@@ -600,7 +601,8 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
   };
 
   const tabs: Array<{ id: FactoryTab; labelVi: string; labelEn: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'one_command', labelVi: 'One Command', labelEn: 'One Command', icon: Sparkles },
+    { id: 'orchestrator_v39', labelVi: 'Orchestrator V3.9', labelEn: 'Orchestrator V3.9', icon: Cpu },
+    { id: 'one_command', labelVi: 'One Command 2.0', labelEn: 'One Command 2.0', icon: Sparkles },
     { id: 'agents', labelVi: `Đội ngũ Agent (${store.factoryAgents.length})`, labelEn: `Multi-Agent (${store.factoryAgents.length})`, icon: Bot },
     { id: 'dna_v39', labelVi: 'Product DNA & V3.9', labelEn: 'Product DNA & V3.9', icon: ShieldCheck },
     { id: 'prompts', labelVi: 'Prompt Engine & Diff', labelEn: 'Prompt Engine & Diff', icon: FileCode2 },
@@ -615,7 +617,7 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            {tr(lang, 'AI Software Factory · V3.8.3', 'AI Software Factory · V3.8.3')}
+            {tr(lang, 'AI Software Factory · V3.9.0', 'AI Software Factory · V3.9.0')}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {tr(
@@ -1694,6 +1696,9 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
       )}
 
       {/* TAB: PREMIUM PRODUCT DNA & V3.9 AUTONOMOUS FACTORY FOUNDATION */}
+      {tab === 'orchestrator_v39' && (
+        <OneCommandWorkspace lang={lang} role={role} onNotify={onNotify} onRefresh={onRefresh} />
+      )}
       {tab === 'dna_v39' && <PremiumFactoryPanel lang={lang} />}
 
       {/* TAB 6: AI COST CONTROLLER */}
