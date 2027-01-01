@@ -165,6 +165,20 @@ import {
   runFullOrchestratorPipeline,
 } from './orchestratorEngine.ts';
 import {
+  FACTORY_V392_VERSION,
+  FACTORY_16_STAGES,
+  approveFactoryOwnerGate,
+  buildFactoryCapabilityMatrix,
+  buildFactoryIdempotencyKey,
+  buildFactoryV392Summary,
+  buildInMemoryPreviewDataJson,
+  controlFactoryRun,
+  createDefaultFactoryV392State,
+  createFactoryPipelineRun,
+  executeFactoryPipeline,
+  readSandboxArtifactContent,
+} from './factoryExecutionEngine.ts';
+import {
   DESIGN_ENGINE_VERSION,
   DESIGN_REVIEW_AGENT_ROLES_8,
   INDUSTRY_DESIGN_RULES_12,
@@ -319,7 +333,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.9.1';
+const SCHEMA_VERSION = '3.9.2';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1137,6 +1151,7 @@ export function createApp(options?: {
   const isExternalNonStoreMutation = (reqPath: string): boolean =>
     reqPath.startsWith('/v39/orchestrator/') ||
     reqPath.startsWith('/v391/design/') ||
+    reqPath.startsWith('/v392/factory/') ||
     reqPath.startsWith('/adapters/') && reqPath.endsWith('/probe') ||
     reqPath.startsWith('/factory/providers/') && reqPath.endsWith('/probe') ||
     (reqPath.startsWith('/projects/') && (
@@ -2150,7 +2165,7 @@ export function createApp(options?: {
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.9.1',
+          'User-Agent': 'TIM-TECH-HUB/3.9.2',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2563,7 +2578,7 @@ export function createApp(options?: {
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.9.1',
+              'User-Agent': 'TIM-TECH-HUB/3.9.2',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -12816,7 +12831,7 @@ export function createApp(options?: {
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.9.1',
+            'User-Agent': 'TIM-TECH-HUB/3.9.2',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),
@@ -15177,6 +15192,466 @@ export function createApp(options?: {
     });
 
     res.status(201).json({ schemaVersion: DESIGN_ENGINE_VERSION, run });
+  });
+
+  // ===========================================================================
+  // V3.9.2: Autonomous Software Factory — End-to-End 16-Stage Execution + SSE
+  // ===========================================================================
+  const ensureFactoryV392State = () => {
+    if (!store.factoryV392State) {
+      store.factoryV392State = createDefaultFactoryV392State();
+    }
+    return store.factoryV392State;
+  };
+
+  const factorySseClients = new Set<Response>();
+  const broadcastFactoryEvent = (event: string, data: Record<string, unknown>) => {
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of factorySseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        factorySseClients.delete(client);
+      }
+    }
+  };
+
+  app.get('/api/v392/factory/stream', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    const st = ensureFactoryV392State();
+    res.write(`event: init\ndata: ${JSON.stringify({
+      schemaVersion: FACTORY_V392_VERSION,
+      summary: buildFactoryV392Summary(st),
+      latestRunId: st.runs[0]?.id || null,
+      at: new Date().toISOString(),
+    })}\n\n`);
+    factorySseClients.add(res);
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`event: heartbeat\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`);
+      } catch {
+        clearInterval(heartbeat);
+        factorySseClients.delete(res);
+      }
+    }, 25000);
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      factorySseClients.delete(res);
+    });
+  });
+
+  app.get('/api/v392/factory/overview', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const st = ensureFactoryV392State();
+    res.json({
+      schemaVersion: FACTORY_V392_VERSION,
+      stagesBlueprint: FACTORY_16_STAGES,
+      canonicalAgents: OPS_AGENT_ROLES_18.map((a) => ({ id: a.id, code: a.code, nameVi: a.nameVi, nameEn: a.nameEn })),
+      capabilityMatrix: buildFactoryCapabilityMatrix(process.env),
+      summary: buildFactoryV392Summary(st),
+      state: st,
+    });
+  });
+
+  const handleLaunchFactoryRun = async (req: Request, res: Response, forceCustomerZero: boolean) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền khởi chạy Nhà máy 16 bước.` });
+      return;
+    }
+
+    const rawIdea = typeof req.body?.idea === 'string' ? req.body.idea.trim() : '';
+    const isCustomerZero = forceCustomerZero || Boolean(req.body?.isCustomerZero);
+    if (!isCustomerZero && rawIdea.length < 6) {
+      res.status(400).json({ error: 'Vui lòng nhập ý tưởng sản phẩm tối thiểu 6 ký tự.' });
+      return;
+    }
+
+    const projectCode = typeof req.body?.projectCode === 'string' && req.body.projectCode.trim() ? req.body.projectCode.trim() : null;
+    const industryId = typeof req.body?.industryId === 'string' && req.body.industryId.trim()
+      ? (req.body.industryId.trim() as import('./src/types.ts').DesignIndustryId)
+      : null;
+    const forceNew = Boolean(req.body?.forceNew);
+
+    const st = ensureFactoryV392State();
+    const idemKey = buildFactoryIdempotencyKey(
+      isCustomerZero ? 'Tạo web app quản lý thị trường bất động sản Việt Nam, giao diện Premium, hỗ trợ quản lý dự án, căn hộ, khách hàng, giao dịch, biểu đồ thị trường và báo cáo quản trị.' : rawIdea,
+      projectCode,
+      isCustomerZero
+    );
+    if (!forceNew) {
+      const existing = st.runs.find((r) => r.idempotencyKey === idemKey && r.status !== 'cancelled' && r.status !== 'failed');
+      if (existing) {
+        res.status(200).json({ schemaVersion: FACTORY_V392_VERSION, idempotent: true, run: existing });
+        return;
+      }
+    }
+
+    const run = createFactoryPipelineRun({
+      idea: rawIdea,
+      projectCode,
+      industryId,
+      isCustomerZero,
+      createdBy: actor,
+      tokenBudget: typeof req.body?.tokenBudget === 'number' ? req.body.tokenBudget : undefined,
+    });
+
+    broadcastFactoryEvent('run:created', { runId: run.id, productName: run.productName, status: run.status });
+
+    await executeFactoryPipeline({
+      run,
+      repoRoot: process.cwd(),
+      env: process.env,
+      onStageEvent: (r, stageNumber) => {
+        broadcastFactoryEvent('stage:updated', {
+          runId: r.id,
+          stageNumber,
+          progressPct: r.progressPct,
+          status: r.stages[stageNumber - 1]?.status || r.status,
+          runStatus: r.status,
+        });
+      },
+    });
+
+    await commitStorePatch(() => {
+      const targetState = ensureFactoryV392State();
+      targetState.schemaVersion = FACTORY_V392_VERSION;
+      targetState.runs = [run, ...targetState.runs.filter((x) => x.id !== run.id)].slice(0, 20);
+      targetState.totalTokensUsed = (targetState.totalTokensUsed || 0) + run.tokensUsed;
+      appendAudit(store, {
+        actor,
+        role,
+        action: isCustomerZero ? 'factory_v392.customer_zero' : 'factory_v392.run_pipeline',
+        resourceType: 'project',
+        resourceId: run.id,
+        resourceName: run.productName,
+        detail: `status=${run.status}, files=${run.files.length}, syntax=${run.syntaxChecksPassed}, tests=${run.testsPassed}, security=${run.securityScan?.passed}`,
+        severity: 'info',
+      });
+    });
+
+    broadcastFactoryEvent('run:updated', { runId: run.id, status: run.status, progressPct: run.progressPct });
+    res.status(201).json({ schemaVersion: FACTORY_V392_VERSION, idempotent: false, run });
+  };
+
+  app.post('/api/v392/factory/runs', async (req: Request, res: Response) => {
+    await handleLaunchFactoryRun(req, res, false);
+  });
+
+  app.post('/api/v392/factory/customer-zero', async (req: Request, res: Response) => {
+    await handleLaunchFactoryRun(req, res, true);
+  });
+
+  app.get('/api/v392/factory/runs/:id/artifact', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const runId = String(req.params.id || '');
+    const fileParam = String(req.query.file || 'README.md');
+    const st = ensureFactoryV392State();
+    const run = st.runs.find((r) => r.id === runId);
+    if (!run) {
+      res.status(404).json({ error: 'Không tìm thấy phiên chạy Nhà máy V3.9.2.' });
+      return;
+    }
+    try {
+      const artifact = readSandboxArtifactContent(run.id, fileParam);
+      res.json({ schemaVersion: FACTORY_V392_VERSION, runId: run.id, relativePath: fileParam, ...artifact });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'ERROR';
+      if (msg === 'NOT_FOUND') {
+        res.status(404).json({ error: 'Không tìm thấy tệp trong sandbox.' });
+        return;
+      }
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  // Safe isolated preview endpoints serving the generated sandbox app inside the Command Center iframe
+  interface PreviewDemoState {
+    isDemo: boolean;
+    projects: Array<{ id: string; name: string; city: string; segment: string; totalUnits: number; soldUnits: number; avgPriceMilPerSqm: number; status: string }>;
+    units: Array<{ id: string; projectId: string; code: string; bedrooms: number; areaSqm: number; priceBillion: number; status: string }>;
+    customers: Array<{ id: string; name: string; phone: string; city: string; tier: string; budgetBillion: number }>;
+    transactions: Array<{ id: string; projectId: string; unitCode: string; customerName: string; amountBillion: number; stage: string; month: string }>;
+    monthlyTrend: Array<{ month: string; volumeBillion: number; absorptionPct: number }>;
+  }
+  const previewDemoStates = new Map<string, PreviewDemoState>();
+  const getPreviewDemoState = (run: import('./src/types.ts').FactoryPipelineRun): PreviewDemoState => {
+    const existing = previewDemoStates.get(run.id);
+    if (existing) return existing;
+    const base = JSON.parse(buildInMemoryPreviewDataJson(run)) as Partial<PreviewDemoState>;
+    const created: PreviewDemoState = {
+      isDemo: true,
+      projects: base.projects || [],
+      units: base.units || [],
+      customers: base.customers || [],
+      transactions: (base.transactions || []).map((t) => ({
+        id: t.id,
+        projectId: t.projectId,
+        unitCode: t.unitCode,
+        customerName: t.customerName,
+        amountBillion: t.amountBillion,
+        stage: (t as { stage?: string }).stage || 'completed',
+        month: (t as { month?: string }).month || '2026-12',
+      })),
+      monthlyTrend: [
+        { month: 'T07', volumeBillion: 142, absorptionPct: 58 },
+        { month: 'T08', volumeBillion: 168, absorptionPct: 62 },
+        { month: 'T09', volumeBillion: 159, absorptionPct: 60 },
+        { month: 'T10', volumeBillion: 194, absorptionPct: 67 },
+        { month: 'T11', volumeBillion: 221, absorptionPct: 72 },
+        { month: 'T12', volumeBillion: 248, absorptionPct: 75 },
+      ],
+    };
+    previewDemoStates.set(run.id, created);
+    return created;
+  };
+
+  app.get('/api/v392/factory/runs/:id/preview-app/api/state', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.json(getPreviewDemoState(run));
+  });
+
+  app.get('/api/v392/factory/runs/:id/preview-app/api/summary', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const s = getPreviewDemoState(run);
+    const totalUnits = s.projects.reduce((acc, p) => acc + p.totalUnits, 0);
+    const soldUnits = s.projects.reduce((acc, p) => acc + p.soldUnits, 0);
+    const totalRevenueBillion = Number(s.transactions.reduce((acc, t) => acc + t.amountBillion, 0).toFixed(2));
+    const avgPriceMilPerSqm = s.projects.length
+      ? Math.round(s.projects.reduce((acc, p) => acc + p.avgPriceMilPerSqm, 0) / s.projects.length)
+      : 0;
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.json({
+      isDemo: true,
+      summary: {
+        isDemo: true,
+        projectCount: s.projects.length,
+        totalUnits,
+        soldUnits,
+        absorptionRatePct: totalUnits > 0 ? Math.round((soldUnits / totalUnits) * 100) : 0,
+        availableUnitCount: s.units.filter((u) => u.status === 'available').length,
+        customerCount: s.customers.length,
+        transactionCount: s.transactions.length,
+        totalRevenueBillion,
+        avgPriceMilPerSqm,
+      },
+      monthlyTrend: s.monthlyTrend,
+    });
+  });
+
+  app.get('/api/v392/factory/runs/:id/preview-app/api/projects', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.json({ isDemo: true, projects: getPreviewDemoState(run).projects });
+  });
+
+  app.post('/api/v392/factory/runs/:id/preview-app/api/projects', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const s = getPreviewDemoState(run);
+    const name = String(req.body?.name || '').trim();
+    const city = String(req.body?.city || 'TP.HCM').trim();
+    const totalUnits = Math.max(1, Number(req.body?.totalUnits) || 100);
+    const avgPriceMilPerSqm = Math.max(1, Number(req.body?.avgPriceMilPerSqm) || 55);
+    if (name.length < 2) { res.status(400).json({ error: 'PROJECT_NAME_REQUIRED' }); return; }
+    const record = {
+      id: `PRJ-${String(s.projects.length + 1).padStart(2, '0')}`,
+      name: name.includes('(Demo)') ? name : `${name} (Demo)`,
+      city,
+      segment: String(req.body?.segment || 'Trung cấp'),
+      totalUnits,
+      soldUnits: 0,
+      avgPriceMilPerSqm,
+      status: 'Đang mở bán',
+    };
+    s.projects = [record, ...s.projects];
+    res.status(201).json({ isDemo: true, item: record });
+  });
+
+  app.get('/api/v392/factory/runs/:id/preview-app/api/units', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.json({ isDemo: true, units: getPreviewDemoState(run).units });
+  });
+
+  app.patch('/api/v392/factory/runs/:id/preview-app/api/units/:unitId', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const unit = getPreviewDemoState(run).units.find((u) => u.id === String(req.params.unitId || ''));
+    if (!unit) { res.status(404).json({ error: 'UNIT_NOT_FOUND' }); return; }
+    const nextStatus = String(req.body?.status || '');
+    if (!['available', 'reserved', 'sold'].includes(nextStatus)) { res.status(400).json({ error: 'INVALID_UNIT_STATUS' }); return; }
+    unit.status = nextStatus;
+    res.json({ isDemo: true, item: unit });
+  });
+
+  app.get('/api/v392/factory/runs/:id/preview-app/api/customers', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.json({ isDemo: true, customers: getPreviewDemoState(run).customers });
+  });
+
+  app.get('/api/v392/factory/runs/:id/preview-app/api/transactions', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.json({ isDemo: true, transactions: getPreviewDemoState(run).transactions });
+  });
+
+  app.get('/api/v392/factory/runs/:id/preview-app/api/reports/export.csv', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV392State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).send('Run not found'); return; }
+    const safeCell = (v: unknown) => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const header = 'id,projectId,unitCode,customerName,amountBillion,stage,month';
+    const rows = getPreviewDemoState(run).transactions.map((t) =>
+      [t.id, t.projectId, t.unitCode, t.customerName, t.amountBillion, t.stage, t.month].map(safeCell).join(',')
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send([header, ...rows].join('\n'));
+  });
+
+  app.get('/api/v392/factory/runs/:id/preview-app', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const st = ensureFactoryV392State();
+    const run = st.runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) {
+      res.status(404).send('Run not found');
+      return;
+    }
+    try {
+      const htmlArt = readSandboxArtifactContent(run.id, 'public/index.html');
+      const baseHref = `/api/v392/factory/runs/${encodeURIComponent(run.id)}/preview-app/`;
+      const html = htmlArt.content
+        .replace('<head>', `<head><base href="${baseHref}">`)
+        .replaceAll("fetch('/api/state')", `fetch('${baseHref}api/state')`);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(html);
+    } catch {
+      res.status(404).send('Sandbox preview not available. Re-run the pipeline to regenerate sandbox files.');
+    }
+  });
+
+  app.get('/api/v392/factory/runs/:id/preview-app/:asset', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const asset = String(req.params.asset || '');
+    if (!/^[a-zA-Z0-9._-]+\.(css|js|html|svg)$/.test(asset)) {
+      res.status(400).send('Invalid preview asset');
+      return;
+    }
+    const st = ensureFactoryV392State();
+    const run = st.runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) {
+      res.status(404).send('Run not found');
+      return;
+    }
+    try {
+      const file = readSandboxArtifactContent(run.id, `public/${asset}`);
+      const content = asset === 'app.js'
+        ? file.content.replaceAll("fetch('/api/", `fetch('/api/v392/factory/runs/${encodeURIComponent(run.id)}/preview-app/api/`)
+        : file.content;
+      res.setHeader('Content-Type', file.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(content);
+    } catch {
+      res.status(404).send('Asset not found');
+    }
+  });
+
+  app.post('/api/v392/factory/runs/:id/control', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền điều khiển phiên chạy.` });
+      return;
+    }
+    const action = String(req.body?.action || '') as 'pause' | 'resume' | 'cancel' | 'retry';
+    if (!['pause', 'resume', 'cancel', 'retry'].includes(action)) {
+      res.status(400).json({ error: 'Hành động không hợp lệ (pause | resume | cancel | retry).' });
+      return;
+    }
+    const st = ensureFactoryV392State();
+    const target = st.runs.find((r) => r.id === String(req.params.id || ''));
+    if (!target) {
+      res.status(404).json({ error: 'Không tìm thấy phiên chạy.' });
+      return;
+    }
+    await commitStorePatch(() => {
+      const live = ensureFactoryV392State().runs.find((r) => r.id === target.id);
+      if (live) {
+        controlFactoryRun({ run: live, action, actor });
+        appendAudit(store, {
+          actor,
+          role,
+          action: `factory_v392.control.${action}`,
+          resourceType: 'project',
+          resourceId: live.id,
+          resourceName: live.productName,
+          detail: `status=${live.status}`,
+          severity: 'info',
+        });
+      }
+    });
+    const updated = ensureFactoryV392State().runs.find((r) => r.id === target.id)!;
+    broadcastFactoryEvent('run:updated', { runId: updated.id, status: updated.status, progressPct: updated.progressPct });
+    res.json({ schemaVersion: FACTORY_V392_VERSION, run: updated });
+  });
+
+  app.post('/api/v392/factory/runs/:id/approve', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner') {
+      res.status(403).json({ error: 'Chỉ Owner (TIM) mới được phê duyệt cổng bàn giao V3.9.2.' });
+      return;
+    }
+    const st = ensureFactoryV392State();
+    const target = st.runs.find((r) => r.id === String(req.params.id || ''));
+    if (!target) {
+      res.status(404).json({ error: 'Không tìm thấy phiên chạy.' });
+      return;
+    }
+    await commitStorePatch(() => {
+      const live = ensureFactoryV392State().runs.find((r) => r.id === target.id);
+      if (live) {
+        approveFactoryOwnerGate({ run: live, actor, role });
+        appendAudit(store, {
+          actor,
+          role,
+          action: 'factory_v392.owner_approve',
+          resourceType: 'project',
+          resourceId: live.id,
+          resourceName: live.productName,
+          detail: `approvedBy=${actor}, status=${live.status}`,
+          severity: 'info',
+        });
+      }
+    });
+    const updated = ensureFactoryV392State().runs.find((r) => r.id === target.id)!;
+    broadcastFactoryEvent('run:updated', { runId: updated.id, status: updated.status, progressPct: updated.progressPct });
+    res.json({ schemaVersion: FACTORY_V392_VERSION, run: updated });
   });
 
   // Unknown /api/* routes ALWAYS return JSON 404 (never index.html)

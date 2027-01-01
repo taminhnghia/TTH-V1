@@ -218,11 +218,16 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     id: 'W07',
     slug: 'ai-software-factory',
     category: 'AI & Sản phẩm',
-    title: 'AI Software Factory, Design Studio V3.9.1 & Orchestrator',
-    summary: 'Kết hợp Design Engine V3.9.1 (12 ngành nghề, bảo toàn CIP, 8/18 vai trò Review), tiêu chuẩn Signature 95/100 trung thực và bộ điều phối thực thi thật V3.9.',
-    versionUpdated: '3.9.1',
+    title: 'AI Software Factory V3.9.2 (16 bước), Design Studio & Orchestrator',
+    summary: 'Nhà máy phát triển phần mềm tự hành 16 giai đoạn điều phối toàn bộ 18 AI Agent hiện hữu (agent-01..agent-18), kết hợp Design Engine V3.9.1, kiểm thử thực tế, self-repair có giới hạn và bàn giao Diff/PR.',
+    versionUpdated: '3.9.2',
     linkedModules: [{ id: 'factory', label: 'Mở AI Software Factory' }],
     sections: [
+      {
+        id: 'pipeline-16',
+        heading: 'Nhà máy 16 giai đoạn V3.9.2 (18 AI Agent · 0 trùng lặp)',
+        body: 'Từ ý tưởng đầu vào: Tiếp nhận (01) → Nghiên cứu (02) → Nghiệp vụ (03) → Blueprint (04) → Brand Kit (05) → UI/UX Premium (06) → Kiến trúc (07) → Frontend (08) → Backend (09) → DB/RLS (10) → Tích hợp (11) → Kiểm thử & Bảo mật thật (12) → Tự sửa lỗi tối đa 2 vòng (13) → Preview cô lập (14) → Signature Gate trung thực (15) → Bàn giao Diff/PR/Wiki chờ Owner duyệt (16).',
+      },
       {
         id: 'rubric',
         heading: 'Signature Quality Gate V3.9.1 (100 điểm · mục tiêu 95/100)',
@@ -240,8 +245,9 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
       },
     ],
     faq: [
+      { q: 'V3.9.2 có tự sửa đổi dự án hiện hữu như NESTRA không?', a: 'Không. Toàn bộ mã nguồn, kiểm thử và preview V3.9.2 chạy cô lập trong os.tmpdir()/tth-v392-factory/<runId> với dữ liệu seed gắn nhãn DEMO.' },
       { q: 'Có thể bàn giao khi chưa đạt 95/100 không?', a: 'Chỉ khi Owner xác nhận ngoại lệ và KHÔNG có lỗi bảo mật, lỗi chức năng hay nguy cơ mất dữ liệu.' },
-      { q: 'Hệ thống có tự sinh ảnh thương mại không?', a: 'V3.9.1 chưa tự gọi model sinh ảnh để tránh phát sinh chi phí/quota; ưu tiên logo chính thức, SVG vector và WebP/AVIF có tối ưu.' },
+      { q: 'Hệ thống có tự sinh ảnh thương mại không?', a: 'Chưa tự gọi model sinh ảnh trả phí để bảo vệ quota; ưu tiên logo chính thức, SVG vector và WebP/AVIF có tối ưu.' },
     ],
     troubleshooting: [
       { issue: 'Điểm đánh giá hiển thị NOT_EVALUATED', fix: 'Cung cấp bằng chứng cụ thể (evidenceRef) cho từng tiêu chí trước khi chấm điểm.' },
@@ -564,22 +570,30 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     id: 'W20',
     slug: 'nhat-ky-phien-ban',
     category: 'Tham chiếu',
-    title: 'Nhật ký phiên bản & Design Engine V3.9.1 (V3.8.0 → V3.9.1)',
-    summary: 'Lịch sử phát hành, hướng dẫn Signature Premium Design Engine V3.9.1, Orchestrator V3.9.0, Cost Control và phân biệt trung thực tính năng đã chạy vs cần cấu hình live.',
-    versionUpdated: '3.9.1',
+    title: 'Nhật ký phiên bản & Autonomous Software Factory V3.9.2 (V3.8.0 → V3.9.2)',
+    summary: 'Lịch sử phát hành, hướng dẫn Nhà máy 16 giai đoạn V3.9.2, Design Engine V3.9.1, Orchestrator V3.9.0, Cost Control và phân biệt trung thực tính năng thực thi thật vs chờ env.',
+    versionUpdated: '3.9.2',
     linkedModules: [
       { id: 'factory', label: 'AI Software Factory' },
       { id: 'release_center', label: 'Trung tâm phát hành' },
     ],
     sections: [
       {
+        id: 'v392-guide',
+        heading: 'V3.9.2 — Autonomous Software Factory (thực thi thật vs chờ env)',
+        body: 'V3.9.2 hoàn thiện dây chuyền 16 giai đoạn kết nối toàn bộ 18 AI Agent (agent-01..agent-18), tự sinh ứng dụng đa tệp thật tích hợp Design System V3.9.1 (Light/Dark, VI/EN, SVG charts), chạy node --check, node --test, quét bảo mật tĩnh, self-repair 2 vòng, live preview iframe, SSE realtime và xuất gói Diff/PR/Checklist One-Time Setup.',
+        steps: [
+          'ĐÃ THỰC THI THẬT: Sinh mã đa tệp trong sandbox cô lập, kiểm tra cú pháp node --check, chạy unit test node --test, quét bảo mật tĩnh, tự sửa lỗi có giới hạn, Customer Zero BĐS Việt Nam (DEMO, không chạm NESTRA), SSE /api/v392/factory/stream, RBAC 403 & Owner-only approval gate.',
+          'CHỜ CẤU HÌNH ENV (TRUNG THỰC): Đẩy Pull Request GitHub từ xa (thiếu GITHUB_TOKEN), Vercel Preview công khai (thiếu VERCEL_TOKEN), Supabase production migration (thiếu SUPABASE_*), Neon LAB (thiếu NEON_*). Hệ thống luôn gợi ý lộ trình miễn phí (GitHub Free, Vercel Hobby, Supabase Free, Neon Free).',
+        ],
+      },
+      {
         id: 'v391-guide',
         heading: 'V3.9.1 — Signature Premium Design Engine (đã hoạt động vs giới hạn)',
         body: 'V3.9.1 bổ sung Brand Intelligence Engine, Design System Generator (Light/Dark tokens), 12 hệ thiết kế ngành nghề riêng biệt, UX Intelligence, iframe sandbox preview, 8 vai trò review trên 18 AI Agent hiện hữu, Signature Quality Gate 95/100 trung thực và vòng lặp cải tiến có giới hạn vòng/token.',
         steps: [
-          'ĐÃ HOẠT ĐỘNG: Tab Design Studio trong AI Software Factory, 6 API /api/v391/design/* có kiểm tra RBAC 403, khóa bảo toàn CIP hiện hữu, preview HTML cô lập CSP chặt, Signature Gate từ chối điểm thiếu bằng chứng và loại trực tiếp lỗi bảo mật/chức năng/mất dữ liệu, cùng tinh chỉnh Customer Zero trên Overview/Portfolio/Factory/Mobile.',
+          'ĐÃ HOẠT ĐỘNG: Tab Design Studio trong AI Software Factory, 6 API /api/v391/design/* có kiểm tra RBAC 403, khóa bảo toàn CIP hiện hữu, preview HTML cô lập CSP chặt, Signature Gate từ chối điểm thiếu bằng chứng và loại trực tiếp lỗi bảo mật/chức năng/mất dữ liệu.',
           'GIỚI HẠN TRUNG THỰC: Visual Asset Engine chưa tự gọi API sinh ảnh (ưu tiên tài nguyên chính thức, SVG/WebP); external durable worker chưa gắn nên tác vụ nhiều bước xếp hàng không tự chạy tiếp sau khi đóng trình duyệt trên Vercel serverless.',
-          'CHƯA TỰ ĐỘNG / CẦN CẤU HÌNH LIVE: GitHub Draft PR tự động, Vercel deploy preview tự động, Supabase migration SQL (chỉ tạo đề xuất) và kết nối LIVE Supabase/Neon nếu chưa cấp env production.',
         ],
       },
       {
@@ -587,6 +601,7 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
         heading: 'Các mốc phát hành gần đây',
         body: 'Mỗi phiên bản đều kế thừa dữ liệu và bảo toàn 44 hồ sơ, 18 AI Agents, Supabase chính và Neon LAB độc lập.',
         steps: [
+          'V3.9.2: Autonomous Software Factory 16 giai đoạn / 18 AI Agent, sinh mã đa tệp thật, kiểm thử node --test, quét bảo mật tĩnh, self-repair 2 vòng, SSE Realtime Command Center, Preview iframe sống & Customer Zero BĐS Việt Nam (DEMO cô lập).',
           'V3.9.1: Signature Premium Design Engine (12 ngành nghề, Brand Kit, Light/Dark CSS tokens, UX Intelligence, 8/18 review roles, honest Signature 95/100 Gate, bounded improvement loop) & Customer Zero UI polish.',
           'V3.9.0: Autonomous AI Orchestrator, Real Execution Engine (8 adapter), Durable Job Engine (kèm Rollback checkpoint & Global Quota), 18-Agent structured contracts, One Command Workspace với SSE realtime, Customer Zero TIM001 & Sandbox Sample App.',
           'V3.8.3: Final Resource Hardening (reconciliation, exact Pro IDs, strict evidenceComplete, Deep Scan Queue), Intelligent Wiki (W01–W20 + nút Trợ giúp theo ngữ cảnh), Premium Product DNA (95/100) & Autonomous Factory Foundation.',

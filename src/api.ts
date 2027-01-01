@@ -1881,4 +1881,86 @@ export function improveDesignLoopApi(payload: {
   });
 }
 
+// --- V3.9.2: Autonomous Software Factory — 16-Stage End-to-End Execution ---
 
+export interface FactoryV392OverviewResponse {
+  schemaVersion: string;
+  stagesBlueprint: Array<{
+    stageNumber: number;
+    code: string;
+    titleVi: string;
+    titleEn: string;
+    agentIds: string[];
+    acceptanceCriteriaVi: string;
+  }>;
+  canonicalAgents: Array<{ id: string; code: string; nameVi: string; nameEn: string }>;
+  capabilityMatrix: import('./types.ts').FactoryCapabilityMatrixItem[];
+  summary: {
+    totalRuns: number;
+    waitingApprovalCount: number;
+    completedCount: number;
+    failedCount: number;
+    totalTokensUsed: number;
+    globalTokenBudget: number;
+    canonicalAgentsCount: number;
+    stagesPerPipeline: number;
+    autoUpgradeAllowed: boolean;
+  };
+  state: import('./types.ts').FactoryV392State;
+}
+
+export function fetchFactoryV392Overview(): Promise<FactoryV392OverviewResponse> {
+  return apiRequest('/api/v392/factory/overview');
+}
+
+export function launchFactoryV392Run(payload: {
+  idea: string;
+  projectCode?: string | null;
+  industryId?: import('./types.ts').DesignIndustryId | null;
+  forceNew?: boolean;
+}): Promise<{ schemaVersion: string; idempotent: boolean; run: import('./types.ts').FactoryPipelineRun }> {
+  return apiRequest('/api/v392/factory/runs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function launchFactoryV392CustomerZero(payload?: {
+  forceNew?: boolean;
+}): Promise<{ schemaVersion: string; idempotent: boolean; run: import('./types.ts').FactoryPipelineRun }> {
+  return apiRequest('/api/v392/factory/customer-zero', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export function fetchFactoryV392Artifact(runId: string, relativePath: string): Promise<{
+  schemaVersion: string;
+  runId: string;
+  relativePath: string;
+  content: string;
+  bytes: number;
+  sha256: string;
+  contentType: string;
+}> {
+  return apiRequest(`/api/v392/factory/runs/${encodeURIComponent(runId)}/artifact?file=${encodeURIComponent(relativePath)}`);
+}
+
+export function controlFactoryV392Run(
+  runId: string,
+  action: 'pause' | 'resume' | 'cancel' | 'retry'
+): Promise<{ schemaVersion: string; run: import('./types.ts').FactoryPipelineRun }> {
+  return apiRequest(`/api/v392/factory/runs/${encodeURIComponent(runId)}/control`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  });
+}
+
+export function approveFactoryV392Run(runId: string): Promise<{
+  schemaVersion: string;
+  run: import('./types.ts').FactoryPipelineRun;
+}> {
+  return apiRequest(`/api/v392/factory/runs/${encodeURIComponent(runId)}/approve`, {
+    method: 'POST',
+  });
+}

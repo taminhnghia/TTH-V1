@@ -1479,6 +1479,8 @@ export interface HubStore {
   orchestratorState?: OrchestratorState;
   // V3.9.1 Signature Premium Design Engine
   designStudioState?: DesignStudioState;
+  // V3.9.2 Autonomous Software Factory — End-to-End 16-Stage Execution
+  factoryV392State?: FactoryV392State;
 }
 
 export interface PersistedAdapterVerification {
@@ -3991,5 +3993,172 @@ export interface DesignStudioState {
   qualityReports: SignatureQualityEvaluation[];
   improvementRuns: DesignImprovementRun[];
 }
+
+// --- V3.9.2: Autonomous Software Factory — End-to-End 16-Stage Execution ---
+
+export type FactoryStageStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'waiting_owner_approval'
+  | 'blocked'
+  | 'failed'
+  | 'repaired';
+
+export type FactoryRunStatus =
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'paused_quota'
+  | 'waiting_owner_approval'
+  | 'completed_sandbox'
+  | 'completed_with_blockers'
+  | 'failed'
+  | 'cancelled';
+
+export interface FactoryStageEvidence {
+  kind: 'file_read' | 'file_write_sandbox' | 'syntax_check' | 'test_output' | 'security_scan' | 'browser_qa' | 'hash_digest' | 'design_token' | 'blocker';
+  labelVi: string;
+  value: string;
+  sha256?: string;
+  verifiedAt: string;
+}
+
+export interface FactoryStageRecord {
+  stageNumber: number; // 1..16
+  code: string;
+  titleVi: string;
+  titleEn: string;
+  agentIds: string[];
+  agentCodes: string[];
+  status: FactoryStageStatus;
+  acceptanceCriteriaVi: string;
+  outputSummaryVi: string;
+  artifacts: string[];
+  evidence: FactoryStageEvidence[];
+  blockerVi: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  durationMs: number | null;
+  attempts: number;
+}
+
+export interface FactoryArtifactFile {
+  relativePath: string;
+  category: 'frontend' | 'backend' | 'database' | 'test' | 'docs' | 'diff' | 'config';
+  bytes: number;
+  sha256: string;
+}
+
+export interface FactoryRepairAttempt {
+  attempt: number;
+  detectedError: string;
+  fixAppliedVi: string;
+  retestPassed: boolean;
+  at: string;
+}
+
+export interface FactorySecurityScanResult {
+  passed: boolean;
+  findings: Array<{ file: string; rule: string; severity: 'critical' | 'high' | 'medium'; message: string }>;
+  checkedFiles: number;
+  checkedAt: string;
+}
+
+export interface FactoryBrowserQaResult {
+  executed: boolean;
+  engine: string;
+  desktopOverflowX: boolean | null;
+  mobileOverflowX: boolean | null;
+  consoleErrors: number | null;
+  pageErrors: number | null;
+  interactiveChecksPassed: boolean | null;
+  screenshotPaths: string[];
+  noteVi: string;
+  checkedAt: string;
+}
+
+export interface FactoryLogEntry {
+  id: string;
+  at: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  stageNumber: number | null;
+  agentCode: string;
+  messageVi: string;
+}
+
+export interface FactoryCheckpoint {
+  id: string;
+  at: string;
+  completedStageNumber: number;
+  reason: 'created' | 'stage_completed' | 'paused' | 'owner_gate' | 'quota_exhausted' | 'repaired' | 'completed' | 'cancelled';
+  noteVi: string;
+}
+
+export interface FactoryPipelineRun {
+  id: string;
+  schemaVersion: string;
+  idea: string;
+  productName: string;
+  projectCode: string | null;
+  isCustomerZero: boolean;
+  industryId: DesignIndustryId;
+  industryNameVi: string;
+  sandboxDirName: string;
+  idempotencyKey: string;
+  status: FactoryRunStatus;
+  currentStageNumber: number;
+  progressPct: number;
+  demoDataLabeled: boolean;
+  productionMutated: false;
+  existingProjectsTouched: false;
+  stages: FactoryStageRecord[];
+  files: FactoryArtifactFile[];
+  unifiedDiff: string;
+  prPackageMarkdown: string;
+  setupChecklistMarkdown: string;
+  syntaxChecksPassed: boolean;
+  testsPassed: boolean;
+  testCommand: string;
+  testExitCode: number | null;
+  testOutputSnippet: string;
+  securityScan: FactorySecurityScanResult | null;
+  browserQa: FactoryBrowserQaResult | null;
+  repairHistory: FactoryRepairAttempt[];
+  designTokensCss: string;
+  brandKit: DesignBrandKit | null;
+  signatureEvaluation: SignatureQualityEvaluation | null;
+  ownerApprovalRequired: boolean;
+  ownerApprovedBy: string | null;
+  ownerApprovedAt: string | null;
+  blockersVi: string[];
+  freeTierRecommendationsVi: string[];
+  tokensUsed: number;
+  tokenBudget: number;
+  autoUpgradeAllowed: false;
+  checkpoints: FactoryCheckpoint[];
+  logs: FactoryLogEntry[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface FactoryCapabilityMatrixItem {
+  capabilityId: string;
+  labelVi: string;
+  status: 'REAL_EXECUTABLE' | 'CONFIGURED_NOT_LIVE_VERIFIED' | 'BLOCKED_MISSING_ENV' | 'MANUAL_OWNER_GATE';
+  evidenceVi: string;
+  freeTierPathVi: string;
+}
+
+export interface FactoryV392State {
+  schemaVersion: string;
+  runs: FactoryPipelineRun[];
+  totalTokensUsed: number;
+  globalTokenBudget: number;
+  autoUpgradeAllowed: false;
+}
+
 
 
