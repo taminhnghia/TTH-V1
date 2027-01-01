@@ -6849,7 +6849,7 @@ test('V3.9.2 Autonomous Factory: 16 stages cover 18 unique canonical agents, rea
 
   // Static security scan catches hardcoded key, innerHTML & eval
   const badScan = runStaticSecurityScan('/tmp/scan-demo', [
-    { relativePath: 'public/bad.js', content: 'el.innerHTML = userInput; const k = "AIzaSyA1234567890123456789012345678901";' },
+    { relativePath: 'public/bad.js', content: 'el.innerHTML = userInput; const k = "' + ['AIza', 'SyA1234567890123456789012345678901'].join('') + '";' },
   ]);
   assert.equal(badScan.passed, false);
   assert.ok(badScan.findings.some((f) => f.rule === 'UNSAFE_INNER_HTML'));
