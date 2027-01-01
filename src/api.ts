@@ -1964,3 +1964,164 @@ export function approveFactoryV392Run(runId: string): Promise<{
     method: 'POST',
   });
 }
+
+// --- V4.0: Real Autonomous Software Factory — Idea to Production ---
+
+export interface FactoryV400OverviewResponse {
+  schemaVersion: string;
+  industries: Array<{
+    id: import('./types.ts').V400IndustryId;
+    nameVi: string;
+    nameEn: string;
+    layoutArchetype: import('./types.ts').V400LayoutArchetype;
+    defaultProductName: string;
+    accentLight: string;
+    accentDark: string;
+    displayFont: string;
+  }>;
+  customerZeroPresets: Array<{
+    slot: 'A_REAL_ESTATE' | 'B_COFFEE_ECOMMERCE' | 'C_EDUCATION';
+    industryId: import('./types.ts').V400IndustryId;
+    productName: string;
+    idea: string;
+    badgeVi: string;
+  }>;
+  canonicalAgents: Array<{ id: string; code: string; nameVi: string; nameEn: string }>;
+  dagBlueprint: import('./types.ts').V400DagNode[];
+  serviceReadiness: import('./types.ts').V400ServiceReadinessItem[];
+  reportSlotsVn: import('./types.ts').V400PortfolioReportSlot[];
+  summary: {
+    totalRuns: number;
+    completedSandboxCount: number;
+    customerZeroCount: number;
+    durableArtifactsCount: number;
+    openImprovementsCount: number;
+    industriesCount: number;
+    canonicalAgentsCount: number;
+    autoUpgradeAllowed: false;
+  };
+  state: import('./types.ts').FactoryV400State;
+}
+
+export function fetchFactoryV400Overview(): Promise<FactoryV400OverviewResponse> {
+  return apiRequest('/api/v400/overview');
+}
+
+export function analyzeV400Idea(payload: {
+  idea: string;
+  industryId?: import('./types.ts').V400IndustryId | null;
+  productName?: string | null;
+  useAi?: boolean;
+}): Promise<{ schemaVersion: string; spec: import('./types.ts').V400ProductSpecification }> {
+  return apiRequest('/api/v400/analyze-idea', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function launchFactoryV400Run(payload: {
+  idea: string;
+  industryId?: import('./types.ts').V400IndustryId | null;
+  productName?: string | null;
+  forceNew?: boolean;
+  useAi?: boolean;
+}): Promise<{ schemaVersion: string; idempotent: boolean; run: import('./types.ts').V400RunRecord }> {
+  return apiRequest('/api/v400/runs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function launchV400CustomerZero(
+  slot: 'A_REAL_ESTATE' | 'B_COFFEE_ECOMMERCE' | 'C_EDUCATION' | 'ALL',
+  forceNew = false
+): Promise<{
+  schemaVersion: string;
+  idempotent?: boolean;
+  run?: import('./types.ts').V400RunRecord;
+  runs?: import('./types.ts').V400RunRecord[];
+}> {
+  return apiRequest(`/api/v400/customer-zero/${encodeURIComponent(slot)}`, {
+    method: 'POST',
+    body: JSON.stringify({ forceNew }),
+  });
+}
+
+export function fetchV400Artifact(runId: string, relativePath: string): Promise<{
+  schemaVersion: string;
+  runId: string;
+  relativePath: string;
+  content: string;
+  contentType: string;
+  source: 'sandbox' | 'regenerated_from_spec';
+}> {
+  return apiRequest(`/api/v400/runs/${encodeURIComponent(runId)}/artifact?file=${encodeURIComponent(relativePath)}`);
+}
+
+export function controlV400Run(
+  runId: string,
+  action: 'pause' | 'resume' | 'cancel'
+): Promise<{ schemaVersion: string; run: import('./types.ts').V400RunRecord }> {
+  return apiRequest(`/api/v400/runs/${encodeURIComponent(runId)}/control`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  });
+}
+
+export function approveV400Run(runId: string): Promise<{
+  schemaVersion: string;
+  run: import('./types.ts').V400RunRecord;
+}> {
+  return apiRequest(`/api/v400/runs/${encodeURIComponent(runId)}/approve`, {
+    method: 'POST',
+  });
+}
+
+export function checkV400EnvNames(names?: string[]): Promise<{
+  schemaVersion: string;
+  checkedAt: string;
+  items: Array<{ name: string; present: boolean; noteVi: string }>;
+  allReady: boolean;
+  missingCount: number;
+}> {
+  return apiRequest('/api/v400/setup/check-env', {
+    method: 'POST',
+    body: JSON.stringify({ names }),
+  });
+}
+
+export function prepareV400ReportSlot(slotTimeVn: '08:30' | '13:30' | '21:00'): Promise<{
+  schemaVersion: string;
+  slot: import('./types.ts').V400PortfolioReportSlot;
+  reportSlotsVn: import('./types.ts').V400PortfolioReportSlot[];
+}> {
+  return apiRequest('/api/v400/portfolio/prepare-report', {
+    method: 'POST',
+    body: JSON.stringify({ slotTimeVn }),
+  });
+}
+
+export function updateV400ImprovementStatus(
+  id: string,
+  status: 'approved' | 'applied_sandbox' | 'dismissed'
+): Promise<{ schemaVersion: string; improvement: import('./types.ts').V400ImprovementProposal }> {
+  return apiRequest(`/api/v400/improvements/${encodeURIComponent(id)}/status`, {
+    method: 'POST',
+    body: JSON.stringify({ status }),
+  });
+}
+
+export function recordV400QaEvidence(
+  runId: string,
+  evidence: {
+    desktopOverflowX: boolean;
+    mobileOverflowX: boolean;
+    consoleErrors: number;
+    screenshots?: string[];
+  }
+): Promise<{ schemaVersion: string; run: import('./types.ts').V400RunRecord }> {
+  return apiRequest(`/api/v400/runs/${encodeURIComponent(runId)}/qa-evidence`, {
+    method: 'POST',
+    body: JSON.stringify(evidence),
+  });
+}

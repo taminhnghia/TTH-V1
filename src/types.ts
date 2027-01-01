@@ -1481,6 +1481,8 @@ export interface HubStore {
   designStudioState?: DesignStudioState;
   // V3.9.2 Autonomous Software Factory — End-to-End 16-Stage Execution
   factoryV392State?: FactoryV392State;
+  // V4.0 Real Autonomous Software Factory — Idea to Production
+  factoryV400State?: FactoryV400State;
 }
 
 export interface PersistedAdapterVerification {
@@ -4160,5 +4162,258 @@ export interface FactoryV392State {
   autoUpgradeAllowed: false;
 }
 
+// ===========================================================================
+// V4.0: REAL AUTONOMOUS SOFTWARE FACTORY — IDEA TO PRODUCTION
+// ===========================================================================
 
+export type V400IndustryId =
+  | 'ecommerce'
+  | 'realestate'
+  | 'travel'
+  | 'fnb'
+  | 'education'
+  | 'recruitment'
+  | 'logistics'
+  | 'manufacturing'
+  | 'enterprise_admin'
+  | 'crm'
+  | 'erp'
+  | 'marketplace'
+  | 'affiliate'
+  | 'professional_services'
+  | 'media'
+  | 'finance'
+  | 'project_management'
+  | 'saas'
+  | 'retail_chain'
+  | 'custom';
 
+export type V400LayoutArchetype =
+  | 'editorial_storefront'
+  | 'architectural_studio'
+  | 'edtech_discovery'
+  | 'operations_command'
+  | 'kanban_workspace';
+
+export interface V400EntityField {
+  name: string;
+  type: 'text' | 'number' | 'currency' | 'date' | 'status' | 'boolean' | 'email';
+  labelVi: string;
+  labelEn: string;
+}
+
+export interface V400EntitySpec {
+  id: string;
+  tableName: string;
+  labelVi: string;
+  labelEn: string;
+  fields: V400EntityField[];
+}
+
+export interface V400ProductSpecification {
+  id: string;
+  idea: string;
+  productName: string;
+  industryId: V400IndustryId;
+  industryNameVi: string;
+  industryNameEn: string;
+  layoutArchetype: V400LayoutArchetype;
+  marketVi: string;
+  targetAudienceVi: string;
+  userNeedsVi: string[];
+  userBehaviorsVi: string[];
+  businessModelVi: string;
+  competitorNoteVi: string;
+  marketResearchMode: 'heuristic_local' | 'ai_enriched';
+  workflowsVi: string[];
+  entities: V400EntitySpec[];
+  roles: Array<{ roleKey: string; labelVi: string; permissionsVi: string[] }>;
+  featuresVi: string[];
+  integrationsRecommended: string[];
+  estimatedMonthlyCostUsd: number;
+  costPlanVi: string;
+  acceptanceCriteriaVi: string[];
+  clarifyingQuestionsVi: string[];
+  brand: {
+    displayFont: string;
+    bodyFont: string;
+    monoFont: string;
+    lightCanvas: string;
+    lightSurface: string;
+    lightBorder: string;
+    lightText: string;
+    lightMuted: string;
+    lightAccent: string;
+    lightAccentText: string;
+    darkCanvas: string;
+    darkSurface: string;
+    darkBorder: string;
+    darkText: string;
+    darkMuted: string;
+    darkAccent: string;
+    darkAccentText: string;
+    taglineVi: string;
+    taglineEn: string;
+    radiusPx: number;
+  };
+  generationMode: 'ai_provider' | 'template_fallback';
+  createdAt: string;
+}
+
+export type V400DagNodeStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'repaired'
+  | 'blocked'
+  | 'failed'
+  | 'cancelled';
+
+export interface V400DagNode {
+  id: string;
+  wave: number;
+  agentId: string;
+  agentCode: string;
+  agentNameVi: string;
+  taskTitleVi: string;
+  dependsOn: string[];
+  inputSummaryVi: string;
+  outputSummaryVi: string;
+  completionConditionVi: string;
+  status: V400DagNodeStatus;
+  attempts: number;
+  maxAttempts: number;
+  timeoutMs: number;
+  durationMs: number | null;
+  evidenceVi: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface V400DurableArtifact {
+  id: string;
+  runId: string;
+  relativePath: string;
+  category: 'frontend' | 'backend' | 'database' | 'test' | 'docs' | 'config' | 'workflow';
+  bytes: number;
+  sha256: string;
+  persistedInRegistry: boolean;
+  contentPreview: string;
+  createdAt: string;
+}
+
+export interface V400SignatureCriterion {
+  id: 'brand_ui' | 'ux' | 'business_logic' | 'performance' | 'security' | 'responsive_a11y' | 'docs_handoff';
+  labelVi: string;
+  maxPoints: number;
+  score: number | null;
+  status: 'VERIFIED' | 'NOT_EVALUATED';
+  evidenceRef: string | null;
+  rubricVi: string;
+}
+
+export interface V400SignatureGate95 {
+  schemaVersion: string;
+  targetScore: 95;
+  totalMaxPoints: 100;
+  verifiedScore: number | null;
+  evaluatedWeightPct: number;
+  status: 'PASSED_SIGNATURE' | 'PARTIAL_EVIDENCE' | 'BELOW_TARGET' | 'DISQUALIFIED' | 'NOT_EVALUATED';
+  disqualified: boolean;
+  disqualifiersVi: string[];
+  criteria: V400SignatureCriterion[];
+  evaluatedAt: string;
+}
+
+export interface V400QaSummary {
+  syntaxChecksPassed: boolean;
+  unitTestsPassed: boolean;
+  unitTestExitCode: number | null;
+  unitTestOutputSnippet: string;
+  apiTestsPassed: boolean;
+  securityScanPassed: boolean;
+  securityFindings: Array<{ file: string; rule: string; severity: 'critical' | 'high' | 'medium'; message: string }>;
+  rlsPolicyCheckPassed: boolean;
+  tenantIsolationNoteVi: string;
+  localizationCheckPassed: boolean;
+  selfRepairAttempts: Array<{ attempt: number; error: string; fixVi: string; retestPassed: boolean; at: string }>;
+  playwrightVerified: boolean;
+  desktopOverflowX: boolean | null;
+  mobileOverflowX: boolean | null;
+  consoleErrors: number | null;
+  screenshots: string[];
+}
+
+export interface V400ImprovementProposal {
+  id: string;
+  runId: string | null;
+  projectCode: string | null;
+  category: 'ux' | 'performance' | 'security' | 'feature' | 'localization';
+  severity: 'low' | 'medium' | 'high';
+  titleVi: string;
+  rationaleVi: string;
+  suggestedActionVi: string;
+  status: 'proposed' | 'approved' | 'applied_sandbox' | 'dismissed';
+  createdAt: string;
+}
+
+export interface V400RunRecord {
+  id: string;
+  schemaVersion: string;
+  idempotencyKey: string;
+  customerZeroSlot: 'A_REAL_ESTATE' | 'B_COFFEE_ECOMMERCE' | 'C_EDUCATION' | null;
+  spec: V400ProductSpecification;
+  status: 'queued' | 'running' | 'paused' | 'waiting_owner_approval' | 'completed_sandbox' | 'completed_with_blockers' | 'failed' | 'cancelled';
+  progressPct: number;
+  generationMode: 'ai_provider' | 'template_fallback';
+  demoDataLabeled: true;
+  existingProjectsTouched: false;
+  productionMutated: false;
+  autoUpgradeAllowed: false;
+  dagNodes: V400DagNode[];
+  artifacts: V400DurableArtifact[];
+  qa: V400QaSummary;
+  signatureGate: V400SignatureGate95;
+  blockersVi: string[];
+  setupChecklistVi: string[];
+  workerWorkflowYamlPath: string;
+  ownerApprovedBy: string | null;
+  ownerApprovedAt: string | null;
+  checkpoints: Array<{ id: string; at: string; completedNodes: number; reason: string }>;
+  logs: Array<{ id: string; at: string; level: 'info' | 'warn' | 'error' | 'success'; agentCode: string; messageVi: string }>;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface V400ServiceReadinessItem {
+  id: 'github' | 'vercel' | 'supabase' | 'neon' | 'gemini';
+  name: string;
+  roleVi: string;
+  liveStatus: 'LIVE' | 'STALE' | 'OFFLINE' | 'BLOCKED' | 'UNKNOWN';
+  envPresent: boolean;
+  requiredEnvNames: string[];
+  freeTierPlanVi: string;
+  noteVi: string;
+}
+
+export interface V400PortfolioReportSlot {
+  slotTimeVn: '08:30' | '13:30' | '21:00';
+  labelVi: string;
+  mode: 'read_only_snapshot';
+  lastPreparedAt: string | null;
+  summaryVi: string;
+}
+
+export interface FactoryV400State {
+  schemaVersion: string;
+  runs: V400RunRecord[];
+  improvements: V400ImprovementProposal[];
+  totalRunsCompleted: number;
+  durableRegistryCount: number;
+  globalTokenBudget: number;
+  totalTokensUsed: number;
+  autoUpgradeAllowed: false;
+  reportSlotsVn: V400PortfolioReportSlot[];
+}

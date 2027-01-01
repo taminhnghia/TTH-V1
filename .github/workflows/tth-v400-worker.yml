@@ -1,0 +1,48 @@
+# TIM TECH HUB V4.0 — Free-Tier Durable Execution Worker Blueprint
+# Runs queued V4.0 verification & artifact checks outside serverless request limits.
+# Strictly opt-in via workflow_dispatch or scheduled cron (no paid runners).
+name: TTH V4.0 Durable Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: 'Customer Zero slot or ALL (A_REAL_ESTATE | B_COFFEE_ECOMMERCE | C_EDUCATION | ALL)'
+        required: false
+        default: 'ALL'
+  schedule:
+    # 01:30 UTC (08:30 VN), 06:30 UTC (13:30 VN), 14:00 UTC (21:00 VN)
+    - cron: '30 1,6 * * *'
+    - cron: '0 14 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tth-v400-worker
+  cancel-in-progress: false
+
+jobs:
+  verify-and-snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies (clean npm ci)
+        run: npm ci
+
+      - name: TypeScript & Production Build
+        run: npm run lint && npm run build
+
+      - name: Smoke & Reliability Suites (55 tests)
+        run: npm test && npm run test:reliability
+        env:
+          APP_MODE: experience

@@ -194,6 +194,29 @@ import {
   runDesignImprovementLoop,
 } from './designEngine.ts';
 import {
+  V400_CUSTOMER_ZERO_IDEAS,
+  V400_INDUSTRY_PROFILES_20,
+  V400_VERSION,
+  analyzeIdeaToSpec,
+  enrichSpecWithGemini,
+} from './v400IdeaEngine.ts';
+import { buildPreviewSeedForSpec, buildUniversalAppFiles } from './v400UniversalGenerator.ts';
+import {
+  approveV400OwnerGate,
+  buildV400DagNodes,
+  buildV400HandoffMarkdown,
+  buildV400PortfolioReportSlots,
+  buildV400ServiceReadiness,
+  controlV400Run,
+  createDefaultFactoryV400State,
+  createV400ImprovementProposals,
+  evaluateV400SignatureGate95,
+  executeV400DagRun,
+  prepareV400PortfolioReportSlot,
+  readV400Artifact,
+  validateV400EnvNamesOnly,
+} from './v400DurableFactory.ts';
+import {
   AGENT_CAPABILITY_MAP,
   AUTONOMY_LEVELS_5,
   REPAIR_PIPELINE_STAGES,
@@ -333,7 +356,7 @@ import type {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SCHEMA_VERSION = '3.9.2';
+const SCHEMA_VERSION = '4.0.0';
 const SERVER_STARTED_AT = Date.now();
 const defaultStorageAdapter = createStorageAdapter();
 
@@ -1152,6 +1175,7 @@ export function createApp(options?: {
     reqPath.startsWith('/v39/orchestrator/') ||
     reqPath.startsWith('/v391/design/') ||
     reqPath.startsWith('/v392/factory/') ||
+    reqPath.startsWith('/v400/') ||
     reqPath.startsWith('/adapters/') && reqPath.endsWith('/probe') ||
     reqPath.startsWith('/factory/providers/') && reqPath.endsWith('/probe') ||
     (reqPath.startsWith('/projects/') && (
@@ -2165,7 +2189,7 @@ export function createApp(options?: {
         const ghToken = process.env.GITHUB_TOKEN?.trim() || '';
         const ghHeaders: Record<string, string> = {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'TIM-TECH-HUB/3.9.2',
+          'User-Agent': 'TIM-TECH-HUB/4.0.0',
           ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
         };
         try {
@@ -2578,7 +2602,7 @@ export function createApp(options?: {
             headers: {
               Authorization: `Bearer ${ghToken}`,
               Accept: 'application/vnd.github.raw+json',
-              'User-Agent': 'TIM-TECH-HUB/3.9.2',
+              'User-Agent': 'TIM-TECH-HUB/4.0.0',
             },
             redirect: 'error',
             signal: AbortSignal.timeout(8_000),
@@ -12831,7 +12855,7 @@ export function createApp(options?: {
           headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'TIM-TECH-HUB/3.9.2',
+            'User-Agent': 'TIM-TECH-HUB/4.0.0',
           },
           redirect: 'error',
           signal: AbortSignal.timeout(8_000),
@@ -15654,6 +15678,735 @@ export function createApp(options?: {
     res.json({ schemaVersion: FACTORY_V392_VERSION, run: updated });
   });
 
+  // =========================================================================
+  // V4.0: REAL AUTONOMOUS SOFTWARE FACTORY — IDEA TO PRODUCTION + SSE
+  // =========================================================================
+  const ensureFactoryV400State = () => {
+    if (!store.factoryV400State) {
+      store.factoryV400State = createDefaultFactoryV400State();
+    }
+    return store.factoryV400State;
+  };
+
+  const v400SseClients = new Set<Response>();
+  const broadcastV400Event = (event: string, data: unknown) => {
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of v400SseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        v400SseClients.delete(client);
+      }
+    }
+  };
+
+  const safeCsvCellV400 = (v: unknown) => {
+    let s = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+
+  // Isolated in-memory preview states for all 3 Customer Zero apps + generic apps
+  const v400PreviewStates = new Map<string, Record<string, unknown>>();
+  const getV400PreviewState = (run: import('./src/types.ts').V400RunRecord): Record<string, unknown> => {
+    const cached = v400PreviewStates.get(run.id);
+    if (cached) return cached;
+    const seeded = buildPreviewSeedForSpec(run.spec);
+    v400PreviewStates.set(run.id, seeded);
+    return seeded;
+  };
+
+  app.get('/api/v400/stream', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    const st = ensureFactoryV400State();
+    res.write(`event: init\ndata: ${JSON.stringify({
+      schemaVersion: V400_VERSION,
+      runsCount: st.runs.length,
+      durableRegistryCount: st.durableRegistryCount,
+      latestRunId: st.runs[0]?.id || null,
+      at: new Date().toISOString(),
+    })}\n\n`);
+    v400SseClients.add(res);
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`event: heartbeat\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`);
+      } catch {
+        clearInterval(heartbeat);
+        v400SseClients.delete(res);
+      }
+    }, 25_000);
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      v400SseClients.delete(res);
+    });
+  });
+
+  app.get('/api/v400/overview', async (_req: Request, res: Response) => {
+    await syncStoreForRead();
+    const st = ensureFactoryV400State();
+    const serviceReadiness = buildV400ServiceReadiness(process.env);
+    const reportSlotsVn = buildV400PortfolioReportSlots(store);
+    const dagBlueprint = buildV400DagNodes();
+    res.json({
+      schemaVersion: V400_VERSION,
+      industries: V400_INDUSTRY_PROFILES_20.map((p) => ({
+        id: p.id,
+        nameVi: p.nameVi,
+        nameEn: p.nameEn,
+        layoutArchetype: p.layoutArchetype,
+        defaultProductName: p.defaultProductName,
+        accentLight: p.brand.lightAccent,
+        accentDark: p.brand.darkAccent,
+        displayFont: p.brand.displayFont,
+      })),
+      customerZeroPresets: Object.entries(V400_CUSTOMER_ZERO_IDEAS).map(([slot, v]) => ({
+        ...v,
+        slot,
+      })),
+      canonicalAgents: OPS_AGENT_ROLES_18.map((a) => ({ id: a.id, code: a.code, nameVi: a.nameVi, nameEn: a.nameEn })),
+      dagBlueprint,
+      serviceReadiness,
+      reportSlotsVn,
+      summary: {
+        totalRuns: st.runs.length,
+        completedSandboxCount: st.runs.filter((r) => r.status === 'completed_sandbox' || r.status === 'completed_with_blockers').length,
+        customerZeroCount: new Set(st.runs.map((r) => r.customerZeroSlot).filter(Boolean)).size,
+        durableArtifactsCount: st.runs.reduce((acc, r) => acc + (r.artifacts?.length || 0), 0),
+        openImprovementsCount: st.improvements.filter((i) => i.status === 'proposed').length,
+        industriesCount: V400_INDUSTRY_PROFILES_20.length,
+        canonicalAgentsCount: OPS_AGENT_ROLES_18.length,
+        autoUpgradeAllowed: false,
+      },
+      state: { ...st, reportSlotsVn },
+    });
+  });
+
+  app.post('/api/v400/analyze-idea', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const idea = typeof req.body?.idea === 'string' ? req.body.idea.trim() : '';
+    if (idea.length < 4) {
+      res.status(400).json({ error: 'Vui lòng nhập ý tưởng tối thiểu 4 ký tự.' });
+      return;
+    }
+    const explicitIndustryId = typeof req.body?.industryId === 'string' && req.body.industryId.trim()
+      ? (req.body.industryId.trim() as import('./src/types.ts').V400IndustryId)
+      : null;
+    const productNameOverride = typeof req.body?.productName === 'string' && req.body.productName.trim()
+      ? req.body.productName.trim()
+      : null;
+    let spec = analyzeIdeaToSpec({ idea, explicitIndustryId, productNameOverride });
+    if (Boolean(req.body?.useAi) === true) {
+      spec = await enrichSpecWithGemini(spec, process.env);
+    }
+    res.json({ schemaVersion: V400_VERSION, spec });
+  });
+
+  const executeAndPersistV400Run = async (params: {
+    idea?: string;
+    customerZeroSlot?: import('./src/types.ts').V400RunRecord['customerZeroSlot'];
+    explicitIndustryId?: import('./src/types.ts').V400IndustryId | null;
+    productNameOverride?: string | null;
+    forceNew?: boolean;
+    useAi?: boolean;
+    actor: string;
+    role: string;
+  }) => {
+    const st = ensureFactoryV400State();
+    if (!params.forceNew && params.customerZeroSlot) {
+      const existing = st.runs.find((r) => r.customerZeroSlot === params.customerZeroSlot && r.status !== 'failed' && r.status !== 'cancelled');
+      if (existing) return { idempotent: true, run: existing };
+    }
+    const run = await executeV400DagRun({
+      idea: params.idea,
+      customerZeroSlot: params.customerZeroSlot || null,
+      explicitIndustryId: params.explicitIndustryId || null,
+      productNameOverride: params.productNameOverride || null,
+      useAi: params.useAi === true,
+      actor: params.actor,
+      env: process.env,
+      onNodeEvent: (r, node) => {
+        broadcastV400Event('node:updated', {
+          runId: r.id,
+          nodeId: node.id,
+          agentCode: node.agentCode,
+          wave: node.wave,
+          status: node.status,
+          progressPct: r.progressPct,
+        });
+      },
+    });
+    const newProposals = createV400ImprovementProposals(run);
+    await commitStorePatch(() => {
+      const target = ensureFactoryV400State();
+      target.schemaVersion = V400_VERSION;
+      target.runs = [run, ...target.runs.filter((x) => x.id !== run.id)].slice(0, 24);
+      target.totalRunsCompleted = target.runs.filter((r) => r.status === 'completed_sandbox' || r.status === 'completed_with_blockers').length;
+      target.durableRegistryCount = target.runs.reduce((acc, r) => acc + (r.artifacts?.length || 0), 0);
+      target.improvements = [...newProposals, ...target.improvements.filter((i) => i.runId !== run.id)].slice(0, 60);
+      appendAudit(store, {
+        actor: params.actor,
+        role: params.role as import('./src/types.ts').RoleId,
+        action: params.customerZeroSlot ? `factory_v400.customer_zero.${params.customerZeroSlot}` : 'factory_v400.run_dag',
+        resourceType: 'project',
+        resourceId: run.id,
+        resourceName: run.spec.productName,
+        detail: `industry=${run.spec.industryId}, status=${run.status}, artifacts=${run.artifacts.length}, syntax=${run.qa.syntaxChecksPassed}, unit=${run.qa.unitTestsPassed}, sec=${run.qa.securityScanPassed}`,
+        severity: 'info',
+      });
+    });
+    broadcastV400Event('run:updated', { runId: run.id, status: run.status, progressPct: run.progressPct, productName: run.spec.productName });
+    return { idempotent: false, run };
+  };
+
+  app.post('/api/v400/runs', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền khởi chạy Nhà máy V4.0.` });
+      return;
+    }
+    const idea = typeof req.body?.idea === 'string' ? req.body.idea.trim() : '';
+    if (idea.length < 6) {
+      res.status(400).json({ error: 'Vui lòng nhập ý tưởng sản phẩm tối thiểu 6 ký tự.' });
+      return;
+    }
+    try {
+      const result = await executeAndPersistV400Run({
+        idea,
+        explicitIndustryId: typeof req.body?.industryId === 'string' ? (req.body.industryId as import('./src/types.ts').V400IndustryId) : null,
+        productNameOverride: typeof req.body?.productName === 'string' ? req.body.productName : null,
+        forceNew: Boolean(req.body?.forceNew),
+        useAi: Boolean(req.body?.useAi),
+        actor,
+        role,
+      });
+      res.status(result.idempotent ? 200 : 201).json({ schemaVersion: V400_VERSION, ...result });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'ERROR';
+      res.status(msg === 'RUN_ALREADY_IN_PROGRESS' ? 409 : 500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/v400/customer-zero/:slot', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền chạy Customer Zero V4.0.` });
+      return;
+    }
+    const slotParam = String(req.params.slot || '').toUpperCase();
+    const forceNew = Boolean(req.body?.forceNew);
+    const validSlots = ['A_REAL_ESTATE', 'B_COFFEE_ECOMMERCE', 'C_EDUCATION'] as const;
+    if (slotParam === 'ALL') {
+      const results = [];
+      for (const s of validSlots) {
+        results.push(await executeAndPersistV400Run({ customerZeroSlot: s, forceNew, actor, role }));
+      }
+      res.status(201).json({ schemaVersion: V400_VERSION, runs: results.map((r) => r.run) });
+      return;
+    }
+    if (!validSlots.includes(slotParam as typeof validSlots[number])) {
+      res.status(400).json({ error: 'Slot Customer Zero không hợp lệ (A_REAL_ESTATE | B_COFFEE_ECOMMERCE | C_EDUCATION | ALL).' });
+      return;
+    }
+    const result = await executeAndPersistV400Run({
+      customerZeroSlot: slotParam as typeof validSlots[number],
+      forceNew,
+      actor,
+      role,
+    });
+    res.status(result.idempotent ? 200 : 201).json({ schemaVersion: V400_VERSION, ...result });
+  });
+
+  app.get('/api/v400/runs/:id/artifact', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Không tìm thấy phiên chạy V4.0.' }); return; }
+    const fileParam = String(req.query.file || 'db/schema.sql');
+    try {
+      const art = await readV400Artifact(run, fileParam);
+      res.json({ schemaVersion: V400_VERSION, runId: run.id, relativePath: fileParam, ...art });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'ERROR';
+      res.status(msg === 'NOT_FOUND' ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/v400/runs/:id/handoff-doc', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Không tìm thấy phiên chạy V4.0.' }); return; }
+    const slug = (run.spec.productName || run.id).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || run.id;
+    const md = buildV400HandoffMarkdown(run);
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="handoff-${slug}.md"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(md);
+  });
+
+  app.post('/api/v400/runs/:id/qa-evidence', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền ghi nhận bằng chứng QA V4.0.` });
+      return;
+    }
+    const target = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!target) { res.status(404).json({ error: 'Không tìm thấy phiên chạy V4.0.' }); return; }
+    if (typeof req.body?.desktopOverflowX !== 'boolean' || typeof req.body?.mobileOverflowX !== 'boolean') {
+      res.status(400).json({ error: 'Thiếu cờ boolean desktopOverflowX / mobileOverflowX thực tế.' });
+      return;
+    }
+    const consoleErrors = Math.max(0, Math.floor(Number(req.body?.consoleErrors ?? 0)));
+    if (!Number.isFinite(consoleErrors)) {
+      res.status(400).json({ error: 'consoleErrors không hợp lệ.' });
+      return;
+    }
+    const screenshots = Array.isArray(req.body?.screenshots)
+      ? req.body.screenshots.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 12)
+      : [];
+
+    await commitStorePatch(() => {
+      const live = ensureFactoryV400State().runs.find((r) => r.id === target.id);
+      if (!live) return;
+      live.qa.playwrightVerified = true;
+      live.qa.desktopOverflowX = req.body.desktopOverflowX;
+      live.qa.mobileOverflowX = req.body.mobileOverflowX;
+      live.qa.consoleErrors = consoleErrors;
+      live.qa.screenshots = screenshots;
+      const files = buildUniversalAppFiles(live.spec);
+      live.signatureGate = evaluateV400SignatureGate95({
+        spec: live.spec,
+        files,
+        qa: live.qa,
+        evaluatedAt: new Date().toISOString(),
+      });
+      live.updatedAt = new Date().toISOString();
+      live.logs.push({
+        id: `log_${Date.now().toString(36)}`,
+        at: live.updatedAt,
+        level: consoleErrors === 0 && !live.qa.desktopOverflowX && !live.qa.mobileOverflowX ? 'success' : 'warn',
+        agentCode: 'QA',
+        messageVi: `Ghi nhận bằng chứng Playwright bởi ${actor}: desktopOverflowX=${live.qa.desktopOverflowX}, mobileOverflowX=${live.qa.mobileOverflowX}, consoleErrors=${consoleErrors}, Gate=${live.signatureGate.verifiedScore ?? 0}/${live.signatureGate.evaluatedWeightPct}.`,
+      });
+      appendAudit(store, {
+        actor,
+        role: role as import('./src/types.ts').RoleId,
+        action: 'factory_v400.record_qa_evidence',
+        resourceType: 'project',
+        resourceId: live.id,
+        resourceName: live.spec.productName,
+        detail: `score=${live.signatureGate.verifiedScore ?? 0}/${live.signatureGate.evaluatedWeightPct}, status=${live.signatureGate.status}, desktopOverflowX=${live.qa.desktopOverflowX}, mobileOverflowX=${live.qa.mobileOverflowX}, consoleErrors=${consoleErrors}`,
+        severity: 'info',
+      });
+    });
+    const updated = ensureFactoryV400State().runs.find((r) => r.id === target.id)!;
+    broadcastV400Event('run:updated', { runId: updated.id, status: updated.status, progressPct: updated.progressPct });
+    res.json({ schemaVersion: V400_VERSION, run: updated });
+  });
+
+  // Preview API Proxy — Real Estate (Customer Zero A)
+  app.get('/api/v400/runs/:id/preview-app/api/summary', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const s = getV400PreviewState(run) as {
+      projects?: Array<{ totalUnits: number; soldUnits: number; avgPriceMilPerSqm: number }>;
+      units?: Array<{ status: string }>;
+      customers?: unknown[];
+      transactions?: Array<{ amountBillion: number }>;
+      monthlyTrend?: unknown[];
+    };
+    const projects = s.projects || [];
+    const totalUnits = projects.reduce((a, p) => a + p.totalUnits, 0);
+    const soldUnits = projects.reduce((a, p) => a + p.soldUnits, 0);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.json({
+      isDemo: true,
+      summary: {
+        isDemo: true,
+        projectCount: projects.length,
+        totalUnits,
+        soldUnits,
+        absorptionRatePct: totalUnits ? Math.round((soldUnits / totalUnits) * 100) : 0,
+        availableUnitCount: (s.units || []).filter((u) => u.status === 'available').length,
+        customerCount: (s.customers || []).length,
+        transactionCount: (s.transactions || []).length,
+        totalRevenueBillion: Number((s.transactions || []).reduce((a, t) => a + t.amountBillion, 0).toFixed(2)),
+        avgPriceMilPerSqm: projects.length ? Math.round(projects.reduce((a, p) => a + p.avgPriceMilPerSqm, 0) / projects.length) : 0,
+      },
+      monthlyTrend: s.monthlyTrend || [],
+    });
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/api/projects', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.json({ isDemo: true, projects: (getV400PreviewState(run).projects as unknown[]) || [] });
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/projects', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const s = getV400PreviewState(run) as { projects: Array<Record<string, unknown>> };
+    const name = String(req.body?.name || '').trim();
+    if (name.length < 2) { res.status(400).json({ error: 'PROJECT_NAME_REQUIRED' }); return; }
+    const record = {
+      id: `PRJ-${String(s.projects.length + 1).padStart(2, '0')}`,
+      name: name.includes('(Demo)') ? name : `${name} (Demo)`,
+      city: String(req.body?.city || 'TP.HCM'),
+      segment: String(req.body?.segment || 'Trung cấp'),
+      totalUnits: Math.max(1, Number(req.body?.totalUnits) || 100),
+      soldUnits: 0,
+      avgPriceMilPerSqm: Math.max(1, Number(req.body?.avgPriceMilPerSqm) || 55),
+      status: 'Đang mở bán',
+    };
+    s.projects = [record, ...s.projects];
+    res.status(201).json({ isDemo: true, item: record });
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/api/units', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.json({ isDemo: true, units: (getV400PreviewState(run).units as unknown[]) || [] });
+  });
+
+  app.patch('/api/v400/runs/:id/preview-app/api/units/:unitId', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const units = (getV400PreviewState(run).units as Array<{ id: string; status: string }>) || [];
+    const u = units.find((x) => x.id === String(req.params.unitId || ''));
+    if (!u) { res.status(404).json({ error: 'UNIT_NOT_FOUND' }); return; }
+    const next = String(req.body?.status || '');
+    if (!['available', 'reserved', 'sold'].includes(next)) { res.status(400).json({ error: 'INVALID_STATUS' }); return; }
+    u.status = next;
+    res.json({ isDemo: true, item: u });
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/api/customers', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.json({ isDemo: true, customers: (getV400PreviewState(run).customers as unknown[]) || [] });
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/api/transactions', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.json({ isDemo: true, transactions: (getV400PreviewState(run).transactions as unknown[]) || [] });
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/api/reports/export.csv', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).send('Run not found'); return; }
+    const tx = (getV400PreviewState(run).transactions as Array<Record<string, unknown>>) || [];
+    const lines = ['id,projectId,unitCode,customerName,amountBillion,stage,month', ...tx.map((t) =>
+      [t.id, t.projectId, t.unitCode, t.customerName, t.amountBillion, t.stage, t.month].map(safeCsvCellV400).join(',')
+    )];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(lines.join('\n'));
+  });
+
+  // Preview API Proxy — Coffee & Food E-Commerce (Customer Zero B)
+  app.get('/api/v400/runs/:id/preview-app/api/store', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.json(getV400PreviewState(run));
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/orders', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const st = getV400PreviewState(run) as {
+      products: Array<{ id: string; price: number; stock: number }>;
+      promotions: Array<{ code: string; discountPct: number; active: boolean }>;
+      orders: Array<Record<string, unknown>>;
+    };
+    const customer = String(req.body?.customer || '').trim();
+    const items = Array.isArray(req.body?.items) ? req.body.items as Array<{ productId: string; qty: number }> : [];
+    const promoCode = String(req.body?.promoCode || '').trim().toUpperCase();
+    if (customer.length < 2 || items.length === 0) {
+      res.status(400).json({ error: 'ORDER_INVALID' });
+      return;
+    }
+    let subtotal = 0;
+    let itemCount = 0;
+    for (const it of items) {
+      const p = st.products.find((x) => x.id === it.productId);
+      const q = Math.max(1, Number(it.qty) || 1);
+      if (!p) continue;
+      subtotal += p.price * q;
+      itemCount += q;
+      p.stock = Math.max(0, p.stock - q);
+    }
+    const promo = st.promotions.find((p) => p.active && p.code === promoCode);
+    const discount = promo ? Math.round((subtotal * promo.discountPct) / 100) : 0;
+    const total = Math.max(0, subtotal - discount);
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const order = {
+      id: `DH-${100 + st.orders.length + 1}`,
+      customer: customer.includes('(Demo)') ? customer : `${customer} (Demo)`,
+      items: itemCount,
+      itemsCount: itemCount,
+      total,
+      promo: promo ? promo.code : '',
+      status: 'confirmed',
+      date: todayStr,
+      createdAt: todayStr,
+    };
+    st.orders.unshift(order);
+    res.status(201).json({ isDemo: true, order });
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/api/reports/orders.csv', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).send('Run not found'); return; }
+    const orders = (getV400PreviewState(run).orders as Array<Record<string, unknown>>) || [];
+    const lines = ['id,customer,items,total,promo,status,date', ...orders.map((o) =>
+      [o.id, o.customer, o.items, o.total, o.promo, o.status, o.date].map(safeCsvCellV400).join(',')
+    )];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(lines.join('\n'));
+  });
+
+  // Preview API Proxy — Education & Training Hub (Customer Zero C)
+  app.get('/api/v400/runs/:id/preview-app/api/academy', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.json(getV400PreviewState(run));
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/enroll', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const st = getV400PreviewState(run) as {
+      courses: Array<{ id: string; title: string; tuition: number; seatsLeft: number }>;
+      students: Array<Record<string, unknown>>;
+      enrollments: Array<Record<string, unknown>>;
+    };
+    const studentName = String(req.body?.studentName || '').trim();
+    const courseId = String(req.body?.courseId || '').trim();
+    const email = String(req.body?.email || 'demo@example.vn').trim();
+    const course = st.courses.find((c) => c.id === courseId);
+    if (studentName.length < 2 || !course || course.seatsLeft <= 0) {
+      res.status(400).json({ error: 'ENROLLMENT_INVALID' });
+      return;
+    }
+    course.seatsLeft -= 1;
+    const displayName = studentName.includes('(Demo)') ? studentName : `${studentName} (Demo)`;
+    const enrollment = {
+      id: `EN-${200 + st.enrollments.length + 1}`,
+      student: displayName,
+      courseId: course.id,
+      courseTitle: course.title,
+      tuition: course.tuition,
+      status: 'confirmed',
+      date: new Date().toISOString().slice(0, 10),
+    };
+    st.enrollments.unshift(enrollment);
+    st.students.unshift({ id: `HV-${st.students.length + 1}`, name: displayName, email, track: course.title, progress: 0 });
+    res.status(201).json({ isDemo: true, enrollment });
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/api/reports/enrollments.csv', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).send('Run not found'); return; }
+    const rows = (getV400PreviewState(run).enrollments as Array<Record<string, unknown>>) || [];
+    const lines = ['id,student,courseId,courseTitle,tuition,status,date', ...rows.map((r) =>
+      [r.id, r.student, r.courseId, r.courseTitle, r.tuition, r.status, r.date].map(safeCsvCellV400).join(',')
+    )];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(lines.join('\n'));
+  });
+
+  // Preview API Proxy — Generic 17 Other Industries
+  app.get('/api/v400/runs/:id/preview-app/api/records', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.json(getV400PreviewState(run));
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/records', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const st = getV400PreviewState(run) as { records: Array<Record<string, unknown>> };
+    const title = String(req.body?.title || '').trim();
+    if (title.length < 2) { res.status(400).json({ error: 'TITLE_REQUIRED' }); return; }
+    const rec = { id: `REC-${st.records.length + 1}`, title: `${title} (Demo)`, owner: 'Nhóm Vận Hành', amount: 0, status: 'new' };
+    st.records.unshift(rec);
+    res.status(201).json({ item: rec });
+  });
+
+  // Serve Preview HTML directly on single route (NO trailing-slash redirect!)
+  app.get('/api/v400/runs/:id/preview-app', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).send('Run not found'); return; }
+    try {
+      const art = await readV400Artifact(run, 'public/index.html');
+      const baseHref = `/api/v400/runs/${encodeURIComponent(run.id)}/preview-app/`;
+      const html = art.content.replace('<head>', `<head><base href="${baseHref}">`);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(html);
+    } catch {
+      res.status(404).send('Preview not available');
+    }
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/:asset', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const asset = String(req.params.asset || '');
+    if (!/^[a-zA-Z0-9._-]+\.(css|js|html|svg|webmanifest|json)$/.test(asset)) {
+      res.status(400).send('Invalid preview asset');
+      return;
+    }
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).send('Run not found'); return; }
+    try {
+      const art = await readV400Artifact(run, `public/${asset}`);
+      const apiPrefix = `/api/v400/runs/${encodeURIComponent(run.id)}/preview-app/api/`;
+      const content = asset === 'app.js'
+        ? art.content
+            .replaceAll("fetch('/api/", `fetch('${apiPrefix}`)
+            .replaceAll("href = '/api/", `href = '${apiPrefix}`)
+        : art.content;
+      res.setHeader('Content-Type', art.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(content);
+    } catch {
+      res.status(404).send('Asset not found');
+    }
+  });
+
+  app.post('/api/v400/runs/:id/control', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: `Vai trò "${role}" không có quyền điều khiển phiên chạy V4.0.` });
+      return;
+    }
+    const action = String(req.body?.action || '') as 'pause' | 'resume' | 'cancel';
+    if (!['pause', 'resume', 'cancel'].includes(action)) {
+      res.status(400).json({ error: 'Hành động không hợp lệ (pause | resume | cancel).' });
+      return;
+    }
+    const target = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!target) { res.status(404).json({ error: 'Không tìm thấy phiên chạy V4.0.' }); return; }
+    await commitStorePatch(() => {
+      const live = ensureFactoryV400State().runs.find((r) => r.id === target.id);
+      if (live) controlV400Run(live, action, actor);
+    });
+    const updated = ensureFactoryV400State().runs.find((r) => r.id === target.id)!;
+    broadcastV400Event('run:updated', { runId: updated.id, status: updated.status, progressPct: updated.progressPct });
+    res.json({ schemaVersion: V400_VERSION, run: updated });
+  });
+
+  app.post('/api/v400/runs/:id/approve', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { actor, role } = getActor(req);
+    if (role !== 'owner') {
+      res.status(403).json({ error: 'Chỉ Owner (TIM) mới được phê duyệt cổng bàn giao V4.0.' });
+      return;
+    }
+    const target = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!target) { res.status(404).json({ error: 'Không tìm thấy phiên chạy V4.0.' }); return; }
+    await commitStorePatch(() => {
+      const live = ensureFactoryV400State().runs.find((r) => r.id === target.id);
+      if (live) {
+        approveV400OwnerGate(live, actor);
+        appendAudit(store, {
+          actor,
+          role,
+          action: 'factory_v400.owner_approve',
+          resourceType: 'project',
+          resourceId: live.id,
+          resourceName: live.spec.productName,
+          detail: `status=${live.status}`,
+          severity: 'info',
+        });
+      }
+    });
+    const updated = ensureFactoryV400State().runs.find((r) => r.id === target.id)!;
+    broadcastV400Event('run:updated', { runId: updated.id, status: updated.status, progressPct: updated.progressPct });
+    res.json({ schemaVersion: V400_VERSION, run: updated });
+  });
+
+  app.post('/api/v400/setup/check-env', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: 'Không có quyền kiểm tra biến môi trường.' });
+      return;
+    }
+    const names = Array.isArray(req.body?.names) ? req.body.names : undefined;
+    res.json({ schemaVersion: V400_VERSION, ...validateV400EnvNamesOnly(process.env, names) });
+  });
+
+  app.post('/api/v400/portfolio/prepare-report', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: 'Không có quyền tạo bản chụp báo cáo danh mục.' });
+      return;
+    }
+    const slot = String(req.body?.slotTimeVn || '08:30') as '08:30' | '13:30' | '21:00';
+    if (!['08:30', '13:30', '21:00'].includes(slot)) {
+      res.status(400).json({ error: 'Khung giờ không hợp lệ (08:30 | 13:30 | 21:00).' });
+      return;
+    }
+    let prepared: import('./src/types.ts').V400PortfolioReportSlot | null = null;
+    await commitStorePatch(() => {
+      prepared = prepareV400PortfolioReportSlot(ensureFactoryV400State(), store, slot);
+    });
+    res.json({ schemaVersion: V400_VERSION, slot: prepared, reportSlotsVn: ensureFactoryV400State().reportSlotsVn });
+  });
+
+  app.post('/api/v400/improvements/:id/status', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const { role } = getActor(req);
+    if (role !== 'owner' && role !== 'administrator' && role !== 'operator') {
+      res.status(403).json({ error: 'Không có quyền cập nhật đề xuất cải tiến.' });
+      return;
+    }
+    const nextStatus = String(req.body?.status || '') as 'approved' | 'applied_sandbox' | 'dismissed';
+    if (!['approved', 'applied_sandbox', 'dismissed'].includes(nextStatus)) {
+      res.status(400).json({ error: 'Trạng thái không hợp lệ.' });
+      return;
+    }
+    const imp = ensureFactoryV400State().improvements.find((i) => i.id === String(req.params.id || ''));
+    if (!imp) { res.status(404).json({ error: 'Không tìm thấy đề xuất cải tiến.' }); return; }
+    await commitStorePatch(() => {
+      const live = ensureFactoryV400State().improvements.find((i) => i.id === imp.id);
+      if (live) live.status = nextStatus;
+    });
+    res.json({ schemaVersion: V400_VERSION, improvement: ensureFactoryV400State().improvements.find((i) => i.id === imp.id) });
+  });
+
   // Unknown /api/* routes ALWAYS return JSON 404 (never index.html)
   app.use('/api', (req: Request, res: Response) => {
     res.status(404).json({
@@ -15686,12 +16439,26 @@ async function startLocalServer() {
 
   // Mount Vite dev middleware in local development or serve dist/ in standalone Node prod.
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const viteReady = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      })
+    );
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      viteReady
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
     });
-    app.use(vite.middlewares);
+    // Ensure startup failure is surfaced instead of an unhandled rejection
+    viteReady.catch((err) => {
+      console.error('Fatal Vite middleware startup error:', err);
+      process.exit(1);
+    });
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distPath));

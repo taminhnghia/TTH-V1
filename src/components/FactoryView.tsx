@@ -65,6 +65,7 @@ import { PremiumFactoryPanel } from './PremiumFactoryPanel.tsx';
 import { OneCommandWorkspace } from './OneCommandWorkspace.tsx';
 import { DesignStudioView } from './DesignStudioView.tsx';
 import { AutonomousFactoryCenter } from './AutonomousFactoryCenter.tsx';
+import { FactoryV400View } from './FactoryV400View.tsx';
 
 const ONE_CMD_MODES: Array<{
   id: OneCommandMode;
@@ -108,7 +109,7 @@ interface FactoryViewProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-type FactoryTab = 'autonomous_v392' | 'orchestrator_v39' | 'design_studio' | 'one_command' | 'agents' | 'dna_v39' | 'prompts' | 'fix_engine' | 'gateways' | 'iterations' | 'costs';
+type FactoryTab = 'factory_v400' | 'autonomous_v392' | 'orchestrator_v39' | 'design_studio' | 'one_command' | 'agents' | 'dna_v39' | 'prompts' | 'fix_engine' | 'gateways' | 'iterations' | 'costs';
 
 export const FactoryView: React.FC<FactoryViewProps> = ({
   store,
@@ -119,7 +120,7 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
   onNavigate,
   onNotify,
 }) => {
-  const [tab, setTab] = useState<FactoryTab>('one_command');
+  const [tab, setTab] = useState<FactoryTab>('factory_v400');
 
   // One Command state
   const [ideaText, setIdeaText] = useState(() => {
@@ -605,6 +606,7 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
   };
 
   const tabs: Array<{ id: FactoryTab; labelVi: string; labelEn: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'factory_v400', labelVi: 'Nhà máy V4.0', labelEn: 'Factory V4.0', icon: Sparkles },
     { id: 'autonomous_v392', labelVi: 'Nhà máy 16 bước', labelEn: '16-Stage Factory', icon: Workflow },
     { id: 'orchestrator_v39', labelVi: 'Orchestrator', labelEn: 'Orchestrator', icon: Cpu },
     { id: 'design_studio', labelVi: 'Design Studio', labelEn: 'Design Studio', icon: Palette },
@@ -623,13 +625,13 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            {tr(lang, 'AI Software Factory · V3.9.2', 'AI Software Factory · V3.9.2')}
+            {tr(lang, 'AI Software Factory · V4.0', 'AI Software Factory · V4.0')}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {tr(
               lang,
-              `Nhà máy 16 bước V3.9.2, Orchestrator V3.9, Design Studio V3.9.1 & ${store.factoryAgents.length} AI Agent · Gemini: `,
-              `16-Stage Factory V3.9.2, Orchestrator V3.9, Design Studio V3.9.1 & ${store.factoryAgents.length} AI Agents · Gemini: `
+              `Nhà máy tự hành V4.0 (20 ngành · 3 Customer Zero), V3.9.2, Orchestrator V3.9, Design Studio V3.9.1 & ${store.factoryAgents.length} AI Agent · Gemini: `,
+              `V4.0 Factory (20 industries · 3 Customer Zero), V3.9.2, Orchestrator V3.9, Design Studio V3.9.1 & ${store.factoryAgents.length} AI Agents · Gemini: `
             )}
             <span className={geminiConfigured ? 'text-emerald-700 dark:text-emerald-400 font-medium' : 'text-amber-700 dark:text-amber-400 font-medium'}>
               {geminiConfigured ? tr(lang, 'Sẵn sàng (Live)', 'Configured (Live)') : tr(lang, 'Chưa cấu hình', 'Not configured')}
@@ -1814,6 +1816,15 @@ export const FactoryView: React.FC<FactoryViewProps> = ({
             setTab('orchestrator_v39');
             onNotify(tr(lang, 'Đã chuyển bản thiết kế sang Orchestrator V3.9.', 'Sent design brief to Orchestrator V3.9.'));
           }}
+        />
+      )}
+      {tab === 'factory_v400' && (
+        <FactoryV400View
+          lang={lang}
+          role={role}
+          onRefreshHub={onRefresh}
+          onNotify={onNotify}
+          onNavigate={onNavigate}
         />
       )}
       {tab === 'autonomous_v392' && (

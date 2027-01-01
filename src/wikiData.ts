@@ -33,7 +33,7 @@ export interface WikiChapter {
   samplePrompts?: string[];
 }
 
-export const WIKI_VERSION = '3.9.0';
+export const WIKI_VERSION = '4.0.0';
 
 export const WIKI_CHAPTERS: WikiChapter[] = [
   {
@@ -218,11 +218,16 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     id: 'W07',
     slug: 'ai-software-factory',
     category: 'AI & Sản phẩm',
-    title: 'AI Software Factory V3.9.2 (16 bước), Design Studio & Orchestrator',
-    summary: 'Nhà máy phát triển phần mềm tự hành 16 giai đoạn điều phối toàn bộ 18 AI Agent hiện hữu (agent-01..agent-18), kết hợp Design Engine V3.9.1, kiểm thử thực tế, self-repair có giới hạn và bàn giao Diff/PR.',
-    versionUpdated: '3.9.2',
+    title: 'AI Software Factory V4.0, V3.9.2 (16 bước), Design Studio & Orchestrator',
+    summary: 'Nhà máy phát triển phần mềm tự hành V4.0 (20 ngành, DAG 6 wave / 18 AI Agent, 3 Customer Zero DEMO, Artifact Registry bền vững, Signature Gate 95/100) kế thừa đầy đủ V3.9.2, Design Studio V3.9.1 và Orchestrator V3.9.',
+    versionUpdated: '4.0.0',
     linkedModules: [{ id: 'factory', label: 'Mở AI Software Factory' }],
     sections: [
+      {
+        id: 'factory-v400',
+        heading: 'V4.0 — Real Autonomous Software Factory (20 ngành · 3 Customer Zero)',
+        body: 'V4.0 điều phối 18 AI Agent duy nhất (agent-01..agent-18) qua DAG 6 wave song song, sinh ứng dụng đa tệp riêng biệt theo từng ngành (BĐS VietMarket Realty, Thương mại điện tử MộcBean Roastery, Giáo dục Lumia Academy và 17 ngành khác), chạy thật node --check, node --test, quét bảo mật tĩnh, kiểm tra RLS/tenant_id, bản địa hóa tiếng Việt và tự sửa lỗi có giới hạn (tối đa 2 vòng).',
+      },
       {
         id: 'pipeline-16',
         heading: 'Nhà máy 16 giai đoạn V3.9.2 (18 AI Agent · 0 trùng lặp)',
@@ -230,8 +235,8 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
       },
       {
         id: 'rubric',
-        heading: 'Signature Quality Gate V3.9.1 (100 điểm · mục tiêu 95/100)',
-        body: 'UX (20), Visual Design (20), Mobile Experience (15), Performance (15), Brand Identity (10), Design Consistency (10), Accessibility (5), Interaction Quality (5). Mục tiêu Signature: 95/100.',
+        heading: 'Signature Quality Gate V4.0 (100 điểm · mục tiêu 95/100)',
+        body: 'Thương hiệu/UI (20), UX (20), Nghiệp vụ & Backend (20), Hiệu năng (10), Bảo mật & RLS (15), Responsive & A11y (10), Tài liệu & Bàn giao (5). Mục tiêu Signature: 95/100. Lỗi bảo mật mức CRITICAL luôn bị loại trực tiếp.',
       },
       {
         id: 'gate',
@@ -570,14 +575,23 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
     id: 'W20',
     slug: 'nhat-ky-phien-ban',
     category: 'Tham chiếu',
-    title: 'Nhật ký phiên bản & Autonomous Software Factory V3.9.2 (V3.8.0 → V3.9.2)',
-    summary: 'Lịch sử phát hành, hướng dẫn Nhà máy 16 giai đoạn V3.9.2, Design Engine V3.9.1, Orchestrator V3.9.0, Cost Control và phân biệt trung thực tính năng thực thi thật vs chờ env.',
-    versionUpdated: '3.9.2',
+    title: 'Nhật ký phiên bản & Autonomous Software Factory V4.0 (V3.8.0 → V4.0.0)',
+    summary: 'Lịch sử phát hành, hướng dẫn Nhà máy V4.0 (20 ngành, 3 Customer Zero, DAG 6 wave), V3.9.2, Design Engine V3.9.1, Orchestrator V3.9.0 và phân biệt trung thực tính năng thực thi thật vs chờ env.',
+    versionUpdated: '4.0.0',
     linkedModules: [
       { id: 'factory', label: 'AI Software Factory' },
       { id: 'release_center', label: 'Trung tâm phát hành' },
     ],
     sections: [
+      {
+        id: 'v400-guide',
+        heading: 'V4.0.0 — Real Autonomous Software Factory (Idea to Production)',
+        body: 'V4.0 nâng cấp toàn diện thành nhà máy 20 ngành nghề, 18 AI Agent chạy theo DAG 6 wave song song, Durable Artifact Registry lưu SHA-256 trong store (khôi phục được khi tmpdir bị xóa), Signature Quality Gate 95/100 (20/20/20/10/15/10/5), trung tâm One-Time Setup kiểm tra tên biến an toàn, bản chụp danh mục 08:30/13:30/21:00 VN, đề xuất cải tiến sandbox và 3 ứng dụng Customer Zero tách biệt (VietMarket Realty, MộcBean Roastery, Lumia Academy).',
+        steps: [
+          'ĐÃ THỰC THI THẬT: Phân tích ý tưởng heuristic_local, DAG 6 wave / 18 agent, sinh ứng dụng đa tệp riêng ngành, node --check, node --test, static security scan, RLS check, VI localization check, bounded self-repair 2 vòng, SSE /api/v400/stream, preview iframe cho cả 3 Customer Zero & nút in/xuất Wiki.',
+          'CHỜ ENV NGOÀI (TRUNG THỰC): GITHUB_TOKEN (push/worker tự động), VERCEL_TOKEN (triển khai preview/prod), SUPABASE_URL/KEY (migration thật), NEON_DATABASE_URL (LAB DB). Không bao giờ tự nâng cấp gói trả phí.',
+        ],
+      },
       {
         id: 'v392-guide',
         heading: 'V3.9.2 — Autonomous Software Factory (thực thi thật vs chờ env)',
@@ -601,6 +615,7 @@ export const WIKI_CHAPTERS: WikiChapter[] = [
         heading: 'Các mốc phát hành gần đây',
         body: 'Mỗi phiên bản đều kế thừa dữ liệu và bảo toàn 44 hồ sơ, 18 AI Agents, Supabase chính và Neon LAB độc lập.',
         steps: [
+          'V4.0.0: Real Autonomous Software Factory (20 ngành, DAG 6 wave / 18 agent, Durable Artifact Registry, Signature Gate 95/100 đúng trọng số, One-Time Setup an toàn, báo cáo 08:30/13:30/21:00 VN & 3 Customer Zero: VietMarket Realty, MộcBean Roastery, Lumia Academy).',
           'V3.9.2: Autonomous Software Factory 16 giai đoạn / 18 AI Agent, sinh mã đa tệp thật, kiểm thử node --test, quét bảo mật tĩnh, self-repair 2 vòng, SSE Realtime Command Center, Preview iframe sống & Customer Zero BĐS Việt Nam (DEMO cô lập).',
           'V3.9.1: Signature Premium Design Engine (12 ngành nghề, Brand Kit, Light/Dark CSS tokens, UX Intelligence, 8/18 review roles, honest Signature 95/100 Gate, bounded improvement loop) & Customer Zero UI polish.',
           'V3.9.0: Autonomous AI Orchestrator, Real Execution Engine (8 adapter), Durable Job Engine (kèm Rollback checkpoint & Global Quota), 18-Agent structured contracts, One Command Workspace với SSE realtime, Customer Zero TIM001 & Sandbox Sample App.',
