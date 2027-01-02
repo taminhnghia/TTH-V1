@@ -138,6 +138,28 @@ export const IntelligentWikiView: React.FC<IntelligentWikiViewProps> = ({
     onNotify?.(`Đã xuất ${activeChapter.id} (.md).`);
   };
 
+  const handleExportFullMd = () => {
+    const header = [
+      `# TIM TECH HUB — Intelligent Wiki (W01–W20)`,
+      ``,
+      `> Phiên bản: V${WIKI_VERSION} · Tổng số chuyên mục: ${WIKI_CHAPTERS.length}`,
+      ``,
+      `## Mục lục`,
+      ``,
+      ...WIKI_CHAPTERS.map((c) => `- **${c.id}**: ${c.title}`),
+      ``,
+      `---`,
+      ``,
+    ].join('\n');
+    const body = WIKI_CHAPTERS.map((c) => chapterToMarkdown(c)).join('\n---\n\n');
+    downloadTextBlob(
+      `tth-intelligent-wiki-full-v${WIKI_VERSION}.md`,
+      `${header}${body}`,
+      'text/markdown; charset=utf-8'
+    );
+    onNotify?.(tr(lang, `Đã xuất toàn bộ ${WIKI_CHAPTERS.length} chuyên mục (.md).`, `Exported all ${WIKI_CHAPTERS.length} chapters (.md).`));
+  };
+
   const handleExportFullJson = () => {
     downloadTextBlob(
       `tth-intelligent-wiki-v${WIKI_VERSION}.json`,
@@ -177,7 +199,7 @@ export const IntelligentWikiView: React.FC<IntelligentWikiViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            {tr(lang, 'In trang', 'Print')}
+            {tr(lang, 'In / Xuất PDF', 'Print / PDF')}
           </button>
           <button
             type="button"
@@ -186,6 +208,14 @@ export const IntelligentWikiView: React.FC<IntelligentWikiViewProps> = ({
           >
             <Download className="w-3.5 h-3.5" />
             {tr(lang, `Xuất ${activeChapter.id} (.md)`, `Export ${activeChapter.id} (.md)`)}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportFullMd}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {tr(lang, 'Xuất toàn bộ (.md)', 'Export All (.md)')}
           </button>
           <button
             type="button"

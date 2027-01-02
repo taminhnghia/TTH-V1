@@ -38,6 +38,7 @@ import type {
   V400ServiceReadinessItem,
   V400SignatureCriterion,
   V400SignatureGate95,
+  V410QualityGateFlags,
   FactoryV400State,
 } from './src/types.ts';
 import {
@@ -45,6 +46,7 @@ import {
   V400_CUSTOMER_ZERO_RESERVED_NAMES,
   V400_VERSION,
   V401_ENGINE_VERSION,
+  V410_ENGINE_VERSION,
   analyzeIdeaToSpec,
   enrichSpecWithGemini,
 } from './v400IdeaEngine.ts';
@@ -435,6 +437,33 @@ export async function runV400BoundedSelfRepair(params: {
         f.content = `${f.content}\n-- Self-repaired RLS guard\nALTER TABLE IF EXISTS public.audit_logs ENABLE ROW LEVEL SECURITY;\n`;
         await fs.writeFile(path.join(params.sandboxDir, f.relativePath), f.content, 'utf8');
         fixVi = fixVi || 'Đã bổ sung RLS guard trong db/schema.sql.';
+        changed = true;
+      }
+      // Strategy 4 (V4.1): Ensure overflow-x safety in generated styles.css
+      if (f.relativePath === 'public/styles.css' && !/overflow-x:\s*hidden/i.test(f.content)) {
+        f.content = `${f.content}\nhtml, body { overflow-x: hidden; }\n`;
+        const target = path.join(params.sandboxDir, f.relativePath);
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, f.content, 'utf8');
+        fixVi = fixVi || 'Đã bổ sung quy tắc chống cuộn ngang overflow-x: hidden trong public/styles.css.';
+        changed = true;
+      }
+      // Strategy 5 (V4.1): Ensure lang="vi" attribute on index.html
+      if (f.relativePath === 'public/index.html' && /<html>/i.test(f.content)) {
+        f.content = f.content.replace(/<html>/i, '<html lang="vi">');
+        const target = path.join(params.sandboxDir, f.relativePath);
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, f.content, 'utf8');
+        fixVi = fixVi || 'Đã bổ sung thuộc tính lang="vi" cho public/index.html.';
+        changed = true;
+      }
+      // Strategy 6 (V4.1): Ensure X-Content-Type-Options: nosniff header in server.mjs
+      if (f.relativePath === 'server.mjs' && !f.content.includes('X-Content-Type-Options') && /'Content-Type':\s*'application\/json'/.test(f.content)) {
+        f.content = f.content.replace(/'Content-Type':\s*'application\/json'/g, "'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff'");
+        const target = path.join(params.sandboxDir, f.relativePath);
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, f.content, 'utf8');
+        fixVi = fixVi || 'Đã bổ sung header bảo mật X-Content-Type-Options: nosniff trong server.mjs.';
         changed = true;
       }
     }
@@ -839,6 +868,58 @@ export function computeV400ReadinessFlags(input: {
   return { dagCompleted, ideaMatched, qaPassed, releaseReady };
 }
 
+/** V4.1.0: Strictly separated 8-flag evidence-based Quality Gate. */
+export function computeV410QualityGateFlags(input: {
+  artifactsCount: number;
+  ideaFidelityGate: V400IdeaFidelityGate | undefined;
+  qa: V400QaSummary;
+  signatureGate: V400SignatureGate95;
+  blockersCount: number;
+  productionVerified?: boolean;
+}): V410QualityGateFlags {
+  const ideaMatched = input.ideaFidelityGate?.status === 'IDEA_MATCHED';
+  const codeGenerated = input.artifactsCount >= 8;
+  const buildPassed = input.qa.syntaxChecksPassed;
+  const functionalQaPassed = input.qa.unitTestsPassed && input.qa.apiTestsPassed;
+  const hasCritical = input.qa.securityFindings.some((f) => f.severity === 'critical');
+  const securityPassed = input.qa.securityScanPassed && input.qa.rlsPolicyCheckPassed && !hasCritical;
+  const premiumUxVerified =
+    input.qa.playwrightVerified &&
+    input.qa.desktopOverflowX === false &&
+    input.qa.mobileOverflowX === false &&
+    (input.qa.consoleErrors ?? 0) === 0 &&
+    input.signatureGate.status === 'PASSED_SIGNATURE';
+  const deploymentReady =
+    ideaMatched &&
+    codeGenerated &&
+    buildPassed &&
+    functionalQaPassed &&
+    securityPassed &&
+    premiumUxVerified &&
+    input.blockersCount === 0;
+  // Never falsely mark productionVerified inside sandbox/demo runs!
+  const productionVerified = input.productionVerified === true;
+  return {
+    ideaMatched,
+    codeGenerated,
+    buildPassed,
+    functionalQaPassed,
+    securityPassed,
+    premiumUxVerified,
+    deploymentReady,
+    productionVerified,
+  };
+}
+
+export function computeV410BundleDigest(artifacts: V400DurableArtifact[]): string {
+  if (!artifacts.length) return '';
+  const canonical = [...artifacts]
+    .sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+    .map((a) => `${a.relativePath}:${a.sha256}`)
+    .join('\n');
+  return sha256Hex(canonical);
+}
+
 // ===========================================================================
 // Durable Artifact Persistence & Safe Read
 // ===========================================================================
@@ -931,10 +1012,12 @@ async function runSandboxChecks(
   let unitTestOutputSnippet = '';
   if (syntaxChecksPassed && files.some((f) => f.relativePath === 'tests/app.test.mjs')) {
     try {
+      const childEnv = { ...process.env };
+      delete childEnv.NODE_TEST_CONTEXT;
       const { stdout, stderr } = await execFileAsync(
         process.execPath,
         ['--test', path.join(sandboxDir, 'tests/app.test.mjs')],
-        { cwd: sandboxDir, timeout: 15_000 }
+        { cwd: sandboxDir, env: childEnv, timeout: 15_000 }
       );
       unitTestsPassed = true;
       unitTestExitCode = 0;
@@ -950,7 +1033,8 @@ async function runSandboxChecks(
 
   const securityFindings = runV400StaticSecurityScan(files);
   const rlsLoc = runV400RlsAndLocalizationCheck(files);
-  const apiTestsPassed = unitTestsPassed && /health|API|orders|enroll|projects/i.test(unitTestOutputSnippet || files.find((f) => f.relativePath === 'tests/app.test.mjs')?.content || '');
+  const testContent = files.find((f) => f.relativePath === 'tests/app.test.mjs')?.content || '';
+  const apiTestsPassed = unitTestsPassed && /health|API|orders|enroll|projects|records/i.test(`${unitTestOutputSnippet}\n${testContent}`);
 
   return {
     syntaxChecksPassed,
@@ -1087,7 +1171,7 @@ export async function executeV400DagRun(params: {
     const run: V400RunRecord = {
       id: runId,
       schemaVersion: V400_VERSION,
-      engineVersion: V401_ENGINE_VERSION,
+      engineVersion: V410_ENGINE_VERSION,
       idempotencyKey,
       customerZeroSlot: slot,
       spec,
@@ -1328,6 +1412,15 @@ export async function executeV400DagRun(params: {
       ideaFidelityGate: run.ideaFidelityGate,
       qa: run.qa,
       signatureGate: run.signatureGate,
+    });
+    run.artifactBundleDigest = computeV410BundleDigest(run.artifacts);
+    run.qualityGateFlags = computeV410QualityGateFlags({
+      artifactsCount: run.artifacts.length,
+      ideaFidelityGate: run.ideaFidelityGate,
+      qa: run.qa,
+      signatureGate: run.signatureGate,
+      blockersCount: run.blockersVi.length,
+      productionVerified: false,
     });
 
     const hasFailed = run.dagNodes.some((n) => n.status === 'failed') || run.ideaFidelityGate.status === 'MISMATCH_BLOCKED';

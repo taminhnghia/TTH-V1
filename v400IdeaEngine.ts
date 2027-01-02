@@ -25,6 +25,7 @@ import {
 
 export const V400_VERSION = '4.0.0';
 export const V401_ENGINE_VERSION = '4.0.1';
+export const V410_ENGINE_VERSION = '4.1.0';
 
 /** Names reserved strictly for Customer Zero presets — NEVER leaked onto custom user ideas. */
 export const V400_CUSTOMER_ZERO_RESERVED_NAMES = new Set([
@@ -431,21 +432,24 @@ export const V400_INDUSTRY_PROFILES_20: V400IndustryProfileDef[] = [
     id: 'professional_services',
     nameVi: 'Dịch vụ chuyên nghiệp',
     nameEn: 'Professional Services',
-    keywords: /(tư vấn|luật|kế toán|kiến trúc|agency|dịch vụ chuyên nghiệp|đặt lịch tư vấn|nha khoa|phòng khám)/i,
-    layoutArchetype: 'edtech_discovery',
+    keywords: /(tư vấn|luật|kế toán|kiến trúc|agency|dịch vụ chuyên nghiệp|đặt lịch tư vấn|nha khoa|phòng khám|thú y)/i,
+    layoutArchetype: 'operations_command',
     defaultProductName: 'ConsultDesk VN',
-    marketVi: 'Đặt lịch, quản lý hồ sơ khách & hợp đồng tư vấn.',
-    targetAudienceVi: 'Chuyên gia tư vấn, phòng khám/văn phòng và khách hàng.',
-    businessModelVi: 'Phí dịch vụ theo gói hoặc theo giờ tư vấn.',
-    userNeedsVi: ['Đặt lịch không trùng giờ', 'Lưu lịch sử hồ sơ khách', 'Theo dõi hóa đơn dịch vụ'],
-    userBehaviorsVi: ['Chọn chuyên gia & khung giờ', 'Cập nhật ghi chú ca tư vấn', 'Nhắc lịch hẹn'],
-    workflowsVi: ['Đặt hẹn → Xác nhận → Thực hiện → Ghi chú kết quả → Thu phí'],
-    featuresVi: ['Lịch hẹn chuyên gia', 'Hồ sơ khách hàng', 'Gói dịch vụ & báo giá', 'Báo cáo công suất'],
+    marketVi: 'Đặt lịch, quản lý hồ sơ khách, dịch vụ, hóa đơn & nhân sự.',
+    targetAudienceVi: 'Phòng khám, thú y, chuyên gia tư vấn và khách hàng.',
+    businessModelVi: 'Phí dịch vụ theo lượt, gói định kỳ hoặc theo chi nhánh.',
+    userNeedsVi: ['Đặt lịch không trùng giờ', 'Lưu lịch sử hồ sơ khách', 'Theo dõi hóa đơn & nhân sự'],
+    userBehaviorsVi: ['Chọn chuyên gia & khung giờ', 'Cập nhật ghi chú ca khám/tư vấn', 'Thu phí & báo cáo doanh thu'],
+    workflowsVi: ['Tiếp nhận hồ sơ → Đặt hẹn → Thực hiện & Kê đơn/Dịch vụ → Thu phí → Báo cáo'],
+    featuresVi: ['Lịch hẹn & Hồ sơ', 'Khách hàng / Chủ nuôi', 'Hóa đơn & Dịch vụ', 'Nhân sự & Phân quyền RBAC'],
     integrationsRecommended: ['Supabase Postgres', 'Nhắc lịch email'],
     entities: [
-      { id: 'appointments', tableName: 'appointments', labelVi: 'Lịch hẹn', labelEn: 'Appointments', fields: [{ name: 'client', type: 'text', labelVi: 'Khách hàng', labelEn: 'Client' }, { name: 'service', type: 'text', labelVi: 'Dịch vụ', labelEn: 'Service' }, { name: 'date', type: 'date', labelVi: 'Ngày hẹn', labelEn: 'Date' }] },
+      { id: 'appointments', tableName: 'appointments', labelVi: 'Lịch hẹn & Ca xử lý', labelEn: 'Appointments & Cases', fields: [{ name: 'name', type: 'text', labelVi: 'Nội dung', labelEn: 'Title' }, { name: 'service', type: 'text', labelVi: 'Dịch vụ', labelEn: 'Service' }, { name: 'date', type: 'date', labelVi: 'Ngày hẹn', labelEn: 'Date' }] },
+      { id: 'clients', tableName: 'clients', labelVi: 'Khách hàng & Hồ sơ', labelEn: 'Clients & Records', fields: [{ name: 'name', type: 'text', labelVi: 'Họ tên / Hồ sơ', labelEn: 'Name' }, { name: 'phone', type: 'text', labelVi: 'Liên hệ', labelEn: 'Phone' }] },
+      { id: 'invoices', tableName: 'invoices', labelVi: 'Hóa đơn & Thu phí', labelEn: 'Invoices & Billing', fields: [{ name: 'name', type: 'text', labelVi: 'Hạng mục', labelEn: 'Item' }, { name: 'amount', type: 'currency', labelVi: 'Số tiền', labelEn: 'Amount' }] },
+      { id: 'staff', tableName: 'staff', labelVi: 'Nhân sự & Chuyên viên', labelEn: 'Staff & Specialists', fields: [{ name: 'name', type: 'text', labelVi: 'Nhân sự', labelEn: 'Staff' }, { name: 'role', type: 'text', labelVi: 'Vai trò', labelEn: 'Role' }] },
     ],
-    brand: BASE_OPS_BRAND('#1E293B', '#94A3B8', 'Cormorant Garamond', 'Plus Jakarta Sans', 'Lịch hẹn chuẩn xác, hồ sơ bảo mật.', 'Client engagements, bookings, and billing.'),
+    brand: BASE_OPS_BRAND('#0F766E', '#2DD4BF', 'Outfit', 'Plus Jakarta Sans', 'Lịch hẹn chuẩn xác, hồ sơ bảo mật.', 'Client engagements, bookings, and billing.'),
   },
   {
     id: 'media',
@@ -681,7 +685,9 @@ const WEIGHTED_INDUSTRY_SIGNALS: Array<{ id: V400IndustryId; rules: Array<{ re: 
   {
     id: 'professional_services',
     rules: [
-      { re: /phòng\s+khám|nha\s+khoa|luật|tư\s+vấn|đặt\s+lịch\s+tư\s+vấn|agency/i, weight: 7, label: 'dịch vụ chuyên nghiệp' },
+      { re: /phòng\s+khám|thú\s+y|nha\s+khoa|bệnh\s+viện|\bclinic\b|\bveterinary\b|\bvetcare\b/i, weight: 10, label: 'phòng khám/thú y' },
+      { re: /tiêm\s+chủng|khám\s+bệnh|đơn\s+thuốc|bác\s+sĩ|thú\s+cưng|chủ\s+nuôi/i, weight: 8, label: 'nghiệp vụ y tế/thú y' },
+      { re: /luật|tư\s+vấn|đặt\s+lịch\s+tư\s+vấn|agency/i, weight: 7, label: 'dịch vụ chuyên nghiệp' },
     ],
   },
   {
@@ -770,7 +776,7 @@ export function extractBrandNameFromIdea(idea: string): { name: string | null; s
   if (!text) return { name: null, source: null };
 
   const patterns: RegExp[] = [
-    /(?:thương hiệu|tên thương hiệu|tên sản phẩm|tên ứng dụng|tên app|brand(?:\s+name)?|gọi là)\s*[:\-–—]?\s*["“”']?([A-Za-z0-9À-ỹ][A-Za-z0-9À-ỹ\s._-]{1,42}?)(?=["“”']?(?:[.,;\n]|$|\s+(?:quản lý|ứng dụng|web|app|cho|tại|giúp|với|và|là|hỗ trợ|gồm)))/i,
+    /(?:thương hiệu|tên thương hiệu|tên sản phẩm|tên ứng dụng|tên app|brand(?:\s+name)?|gọi là)\s*[:\-–—]?\s*["“”']?([A-Za-z0-9À-ỹ][A-Za-z0-9À-ỹ\s._-]{1,42}?)(?=["“”']?(?:[.,;:\n]|$|\s+(?:quản lý|ứng dụng|web|app|cho|tại|giúp|với|và|là|hỗ trợ|gồm)))/i,
     /["“”]([A-ZÀ-Ỹ][A-Za-z0-9À-ỹ\s._-]{2,40})["“”]/,
     /^\s*([A-Z][A-Za-z0-9À-ỹ]{1,24}(?:\s+[A-Z0-9][A-Za-z0-9À-ỹ.-]*){0,3})\s*[:\-–—]\s+/,
     /\b([A-Z]{2,}(?:\s+[A-Z][A-Za-z0-9]+){1,2}(?:\s+\d{2,4})?)\b/,
@@ -870,14 +876,19 @@ export function buildRequirementTraceabilityMatrix(
   const eduImplemented = new Set(['courses_enroll', 'bilingual_vi_en', 'dark_mode']);
   const reImplemented = new Set(['property_units', 'customers', 'bilingual_vi_en', 'dark_mode']);
 
+  const genericImplemented = new Set([
+    'core_crud', 'customers', 'staff', 'rbac', 'branch_reports',
+    'bilingual_vi_en', 'dark_mode', 'products', 'inventory', 'orders',
+  ]);
+
   return capabilities.map((cap, idx) => {
     const def = CAPABILITY_TRACE_SPECS[cap] || CAPABILITY_TRACE_SPECS.core_crud;
     let status: 'implemented' | 'partial' | 'missing' = 'missing';
     if (industryId === 'retail_chain') status = retailImplemented.has(cap) ? 'implemented' : 'partial';
     else if (industryId === 'ecommerce' || industryId === 'fnb' || industryId === 'marketplace') status = ecomImplemented.has(cap) ? 'implemented' : 'partial';
-    else if (industryId === 'education' || industryId === 'professional_services') status = eduImplemented.has(cap) ? 'implemented' : 'partial';
+    else if (industryId === 'education') status = eduImplemented.has(cap) ? 'implemented' : 'partial';
     else if (industryId === 'realestate') status = reImplemented.has(cap) ? 'implemented' : 'partial';
-    else status = cap === 'core_crud' ? 'implemented' : 'partial';
+    else status = genericImplemented.has(cap) ? 'implemented' : 'partial';
 
     return {
       id: `REQ-${String(idx + 1).padStart(2, '0')}`,

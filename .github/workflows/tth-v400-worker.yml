@@ -1,8 +1,8 @@
-# TIM TECH HUB V4.0.1 — Free-Tier Durable Factory Worker
-# Runs a non-mutating queue safety check on the free GitHub runner.
-# Live execution is intentionally blocked until a real DAG executor is implemented.
-# Never mark placeholder jobs complete or mutate Production from a dry-run.
-name: TTH V4.0.1 Worker Safety Check
+# TIM TECH HUB V4.1.0 — Free-Tier Durable Autonomous Factory Worker
+# Scheduled runs inspect queue status safely (`dry_run: true`).
+# Manual live dispatch (`dry_run: false`) executes real queued jobs via
+# `/api/v410/worker/execute-next` with SHA-256 verified artifact digests.
+name: TTH V4.1.0 Durable Factory Worker
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         required: false
         default: 'ALL'
       dry_run:
-        description: 'Dry-run mode (true = local queue & check only; false = claim remote queue)'
+        description: 'Dry-run mode (true = read-only check; false = execute real remote queue)'
         required: false
         default: 'true'
   schedule:

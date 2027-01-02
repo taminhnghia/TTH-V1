@@ -4273,6 +4273,93 @@ export interface V400ReadinessFlags {
   releaseReady: boolean;
 }
 
+/** V4.1.0: 8 strictly separated evidence-based Quality Gate flags. */
+export interface V410QualityGateFlags {
+  ideaMatched: boolean;
+  codeGenerated: boolean;
+  buildPassed: boolean;
+  functionalQaPassed: boolean;
+  securityPassed: boolean;
+  premiumUxVerified: boolean;
+  deploymentReady: boolean;
+  productionVerified: boolean;
+}
+
+export type V410QueueJobStatus =
+  | 'queued'
+  | 'claimed'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'dead_letter'
+  | 'cancelled';
+
+export interface V410WorkerExecutionEvidence {
+  bundleSha256: string;
+  fileCount: number;
+  totalBytes: number;
+  syntaxChecksPassed: boolean;
+  unitTestsPassed: boolean;
+  unitTestExitCode: number | null;
+  securityScanPassed: boolean;
+  criticalFindings: number;
+  rlsPolicyCheckPassed: boolean;
+  ideaFidelityStatus: V400IdeaFidelityGate['status'];
+  executedBy: string;
+  verifiedAt: string;
+}
+
+export interface V410WorkerQueueJob {
+  id: string;
+  runId: string | null;
+  idempotencyKey: string;
+  idea: string;
+  productNameOverride: string | null;
+  industryId: V400IndustryId | null;
+  customerZeroSlot: V400CustomerZeroSlot | null;
+  useAi: boolean;
+  confirmFallback: boolean;
+  status: V410QueueJobStatus;
+  attempts: number;
+  maxAttempts: number;
+  maxRuntimeMs: number;
+  maxTokenBudget: number;
+  maxCostUsd: number;
+  tokensUsed: number;
+  workerId: string | null;
+  leaseExpiresAt: string | null;
+  heartbeatAt: string | null;
+  lastCheckpointId: string | null;
+  artifactDigest: string | null;
+  executionEvidence: V410WorkerExecutionEvidence | null;
+  lastError: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface V410DeadLetterEntry {
+  id: string;
+  jobId: string;
+  runId: string | null;
+  attempts: number;
+  lastError: string;
+  remediationVi: string;
+  movedAt: string;
+}
+
+export interface V410WorkerQueueState {
+  engineVersion: string;
+  jobs: V410WorkerQueueJob[];
+  deadLetters: V410DeadLetterEntry[];
+  lastRecoveredAt: string | null;
+  totalClaims: number;
+  totalCompletedVerified: number;
+  totalRejectedSynthetic: number;
+}
+
 export interface V400ProductSpecification {
   id: string;
   idea: string;
@@ -4448,6 +4535,8 @@ export interface V400RunRecord {
   aiExecution?: V400AiExecutionMeta;
   ideaFidelityGate?: V400IdeaFidelityGate;
   readinessFlags?: V400ReadinessFlags;
+  qualityGateFlags?: V410QualityGateFlags;
+  artifactBundleDigest?: string | null;
   workerLease?: V400WorkerLease | null;
   demoDataLabeled: true;
   existingProjectsTouched: false;
@@ -4499,4 +4588,5 @@ export interface FactoryV400State {
   totalTokensUsed: number;
   autoUpgradeAllowed: false;
   reportSlotsVn: V400PortfolioReportSlot[];
+  workerQueue?: V410WorkerQueueState;
 }

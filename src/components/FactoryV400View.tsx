@@ -37,17 +37,24 @@ import {
   approveV400Run,
   checkV400EnvNames,
   controlV400Run,
+  controlV410WorkerJob,
+  enqueueV410WorkerJob,
+  executeNextV410WorkerJob,
   fetchFactoryV400Overview,
   fetchV400Artifact,
   launchFactoryV400Run,
   launchV400CustomerZero,
   prepareV400ReportSlot,
+  recoverV410WorkerLeases,
   updateV400ImprovementStatus,
   type FactoryV400OverviewResponse,
 } from '../api.ts';
 
 const NOVA_RETAIL_IDEA =
   'Tạo Web App quản lý chuỗi cửa hàng và phân phối hàng tiêu dùng tại Việt Nam, thương hiệu NOVA Retail 360. Quản lý nhiều cửa hàng, nhà cung cấp, sản phẩm, tồn kho, nhập xuất hàng, đơn hàng, công nợ, khách hàng, nhân viên, phân quyền và báo cáo doanh thu theo từng chi nhánh. Hỗ trợ tiếng Việt và tiếng Anh, chế độ sáng tối.';
+
+const VETCARE_CLINIC_IDEA =
+  'Tạo Web App quản lý phòng khám thú y thông minh thương hiệu VetCare Clinic 360: hồ sơ thú cưng, chủ nuôi, lịch tiêm chủng & khám bệnh, đơn thuốc & vật tư, hóa đơn thanh toán, nhân viên bác sĩ, phân quyền RBAC và báo cáo doanh thu theo chi nhánh. Hỗ trợ song ngữ Việt/Anh và chế độ sáng/tối.';
 
 type V400SubTab = 'dag' | 'customer_zero' | 'quality' | 'artifacts' | 'deploy' | 'portfolio';
 
@@ -291,6 +298,93 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
     }
   };
 
+  const handleQueueEnqueueCurrent = async () => {
+    if (!canOperate || ideaInput.trim().length < 4) return;
+    setBusyAction('q-enqueue');
+    try {
+      const res = await enqueueV410WorkerJob({
+        idea: ideaInput,
+        industryId: selectedIndustry === 'auto' ? null : selectedIndustry,
+        useAi: useAiEnrich,
+      });
+      await loadOverview();
+      onNotify(
+        res.deduplicated
+          ? tr(lang, `Job đã tồn tại (chống trùng): ${res.job.id}`, `Deduplicated existing job: ${res.job.id}`)
+          : tr(lang, `Đã xếp hàng job V4.1: ${res.job.id}`, `Enqueued V4.1 job: ${res.job.id}`)
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Enqueue failed', 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleQueueExecuteNext = async () => {
+    if (!canOperate) return;
+    setBusyAction('q-exec');
+    try {
+      const res = await executeNextV410WorkerJob('tth-ui-real-worker');
+      await loadOverview();
+      await onRefreshHub();
+      if (!res.executed) {
+        onNotify(
+          res.budgetBlocked
+            ? tr(lang, 'Hàng đợi tạm dừng do vượt ngân sách token.', 'Queue paused by token budget.')
+            : tr(lang, 'Không còn job queued nào để thực thi.', 'No queued job available.')
+        );
+      } else if (res.run) {
+        setSelectedRunId(res.run.id);
+        onNotify(
+          tr(
+            lang,
+            `Worker đã chạy thật ${res.run.spec.productName} · SHA-256 ${res.artifactDigest?.slice(0, 12) || ''}`,
+            `Worker executed ${res.run.spec.productName} · SHA-256 ${res.artifactDigest?.slice(0, 12) || ''}`
+          )
+        );
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Execute failed', 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleQueueRecover = async () => {
+    if (!canOperate) return;
+    setBusyAction('q-recover');
+    try {
+      const res = await recoverV410WorkerLeases();
+      await loadOverview();
+      onNotify(
+        tr(
+          lang,
+          `Phục hồi lease: ${res.requeuedIds.length} requeued, ${res.deadLetterIds.length} dead-letter.`,
+          `Recovered leases: ${res.requeuedIds.length} requeued, ${res.deadLetterIds.length} dead-letter.`
+        )
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Recover failed', 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleQueueControl = async (jobId: string, action: 'pause' | 'resume' | 'cancel') => {
+    if (!canOperate) return;
+    try {
+      const res = await controlV410WorkerJob(jobId, action);
+      if (!res.ok) {
+        onNotify(res.error || 'Action rejected', 'error');
+        return;
+      }
+      await loadOverview();
+      onNotify(tr(lang, `Đã áp dụng "${action}" cho ${jobId}.`, `Applied "${action}" to ${jobId}.`));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Control failed', 'error');
+    }
+  };
+
   if (loading || !overview) {
     return (
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 flex items-center justify-center gap-2 text-xs text-slate-500">
@@ -320,7 +414,7 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-white">
-                {tr(lang, 'TIM TECH HUB V4.0.1 — Real Idea-to-App Engine', 'TIM TECH HUB V4.0.1 — Real Idea-to-App Engine')}
+                {tr(lang, 'TIM TECH HUB V4.1.0 — Autonomous Software Factory', 'TIM TECH HUB V4.1.0 — Autonomous Software Factory')}
               </h2>
               <span className={`text-[11px] font-mono ${sseConnected ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}`}>
                 {sseConnected ? 'SSE live' : 'SSE offline'}
@@ -329,8 +423,8 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {tr(
                 lang,
-                '20 ngành nghề (có retail_chain) • 18 AI Agent DAG 6 wave • 4 Customer Zero cô lập • Idea Fidelity Gate & Signature 95 trung thực.',
-                '20 industries (incl. retail_chain) • 18-agent 6-wave DAG • 4 isolated Customer Zero apps • Idea Fidelity Gate & Signature 95.'
+                '20 ngành + Universal Custom App Engine • 18 AI Agent DAG 6 wave • Worker Queue thật + SHA-256 Digest • Quality Gate 8 cờ.',
+                '20 industries + Universal Custom App Engine • 18-agent 6-wave DAG • Real Worker Queue + SHA-256 Digest • 8-flag Quality Gate.'
               )}
             </p>
           </div>
@@ -504,6 +598,17 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
                 >
                   {tr(lang, 'Dùng ý tưởng mẫu: NOVA Retail 360', 'Use sample: NOVA Retail 360')}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIdeaInput(VETCARE_CLINIC_IDEA);
+                    setSelectedIndustry('auto');
+                    setPendingFallback(null);
+                  }}
+                  className="text-left text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  {tr(lang, 'Dùng ý tưởng tùy chỉnh: VetCare Clinic 360', 'Use custom idea: VetCare Clinic 360')}
+                </button>
               </div>
             </div>
 
@@ -585,22 +690,30 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-semibold text-slate-900 dark:text-white">
-                  {tr(lang, 'Quan sát V4.0.1 & Trạng thái sẵn sàng tách biệt', 'V4.0.1 Observability & Separated Readiness')}
+                  {tr(lang, 'Quan sát V4.1.0 & Quality Gate 8 Cờ (Tách biệt bằng chứng)', 'V4.1.0 Observability & 8-Flag Quality Gate')}
                 </div>
-                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
-                  <span className={activeRun.readinessFlags?.dagCompleted ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500'}>
-                    DAG_COMPLETED: {activeRun.readinessFlags?.dagCompleted ? 'YES' : 'NO'}
+                {activeRun.artifactBundleDigest && (
+                  <span className="font-mono text-[10.5px] text-slate-500">
+                    sha256:{activeRun.artifactBundleDigest.slice(0, 14)}
                   </span>
-                  <span className={activeRun.readinessFlags?.ideaMatched ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-rose-600 dark:text-rose-400 font-semibold'}>
-                    IDEA_MATCHED: {activeRun.readinessFlags?.ideaMatched ? 'YES' : 'NO'}
-                  </span>
-                  <span className={activeRun.readinessFlags?.qaPassed ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-400'}>
-                    QA_PASSED: {activeRun.readinessFlags?.qaPassed ? 'YES' : 'NO'}
-                  </span>
-                  <span className={activeRun.readinessFlags?.releaseReady ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-400'}>
-                    RELEASE_READY: {activeRun.readinessFlags?.releaseReady ? 'YES' : 'NO'}
-                  </span>
-                </div>
+                )}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 font-mono text-[10.5px]">
+                {([
+                  ['IDEA_MATCHED', activeRun.qualityGateFlags?.ideaMatched ?? activeRun.readinessFlags?.ideaMatched ?? false],
+                  ['CODE_GENERATED', activeRun.qualityGateFlags?.codeGenerated ?? activeRun.artifacts.length > 0],
+                  ['BUILD_PASSED', activeRun.qualityGateFlags?.buildPassed ?? activeRun.qa.syntaxChecksPassed],
+                  ['FUNCTIONAL_QA_PASSED', activeRun.qualityGateFlags?.functionalQaPassed ?? activeRun.qa.unitTestsPassed],
+                  ['SECURITY_PASSED', activeRun.qualityGateFlags?.securityPassed ?? activeRun.qa.securityScanPassed],
+                  ['PREMIUM_UX_VERIFIED', activeRun.qualityGateFlags?.premiumUxVerified ?? false],
+                  ['DEPLOYMENT_READY', activeRun.qualityGateFlags?.deploymentReady ?? false],
+                  ['PRODUCTION_VERIFIED', activeRun.qualityGateFlags?.productionVerified ?? false],
+                ] as Array<[string, boolean]>).map(([label, ok]) => (
+                  <div key={label} className={`rounded border px-2 py-1 ${ok ? 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-400' : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'}`}>
+                    <div className="truncate font-medium text-[9.5px]">{label}</div>
+                    <div className="font-semibold">{ok ? 'PASS' : 'PENDING'}</div>
+                  </div>
+                ))}
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <div>
@@ -1027,6 +1140,13 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
                       ? tr(lang, `Khóa duyệt (${activeRun.ideaFidelityGate.status})`, `Blocked (${activeRun.ideaFidelityGate.status})`)
                       : tr(lang, 'Owner Phê duyệt bàn giao Sandbox', 'Owner Approve Sandbox Handoff')}
                 </button>
+                <a
+                  href={`/api/v400/runs/${encodeURIComponent(activeRun.id)}/env-bundle`}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {tr(lang, 'Tải .env.example hợp nhất (0 secret)', 'Download unified .env.example')}
+                </a>
               </div>
               <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs">
@@ -1039,6 +1159,111 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
               </div>
             </div>
           )}
+
+          {/* V4.1.0 Persistent Autonomous Worker Queue */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {tr(lang, 'Hàng đợi Worker bền vững V4.1.0 (Atomic Claim · Lease · SHA-256 Verify)', 'V4.1.0 Persistent Worker Queue (Atomic Claim · Lease · SHA-256 Verify)')}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {tr(
+                    lang,
+                    'Từ chối digest giả/rỗng • tự động thu hồi lease hết hạn • chống chạy trùng theo idempotencyKey.',
+                    'Rejects synthetic/empty digests • auto-reclaims expired leases • idempotent deduplication.'
+                  )}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleQueueEnqueueCurrent}
+                  disabled={!canOperate || Boolean(busyAction)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  {tr(lang, 'Xếp hàng ý tưởng hiện tại', 'Enqueue current idea')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleQueueExecuteNext}
+                  disabled={!canOperate || Boolean(busyAction)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white px-2.5 py-1.5 text-xs font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                >
+                  {busyAction === 'q-exec' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                  {tr(lang, 'Chạy job thật tiếp theo', 'Execute next job')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleQueueRecover}
+                  disabled={!canOperate || Boolean(busyAction)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  {tr(lang, 'Phục hồi lease hết hạn', 'Recover expired leases')}
+                </button>
+              </div>
+            </div>
+
+            {(() => {
+              const q = overview.state.workerQueue;
+              const jobs = q?.jobs || [];
+              const count = (st: string) => jobs.filter((j) => j.status === st).length;
+              return (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs border-t border-slate-100 dark:border-slate-800 pt-2.5">
+                    <div><span className="text-slate-500">Queued:</span> <span className="font-mono font-semibold">{count('queued')}</span></div>
+                    <div><span className="text-slate-500">Running/Claimed:</span> <span className="font-mono font-semibold">{count('running') + count('claimed')}</span></div>
+                    <div><span className="text-slate-500">Completed:</span> <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">{count('completed')}</span></div>
+                    <div><span className="text-slate-500">Dead-letter:</span> <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">{q?.deadLetters.length || 0}</span></div>
+                    <div><span className="text-slate-500">Synthetic rejected:</span> <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">{q?.totalRejectedSynthetic || 0}</span></div>
+                  </div>
+                  {jobs.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-2">
+                      {tr(lang, 'Chưa có job trong hàng đợi. Nhấn "Xếp hàng ý tưởng hiện tại" để kiểm thử worker thật.', 'No queued jobs yet.')}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs border-collapse min-w-[680px]">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500">
+                            <th className="py-1.5 pr-2 font-medium">Job</th>
+                            <th className="py-1.5 px-2 font-medium">{tr(lang, 'Trạng thái', 'Status')}</th>
+                            <th className="py-1.5 px-2 font-medium">{tr(lang, 'Lượt thử', 'Attempts')}</th>
+                            <th className="py-1.5 px-2 font-medium">SHA-256 Digest</th>
+                            <th className="py-1.5 pl-2 font-medium text-right">{tr(lang, 'Điều khiển', 'Control')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {jobs.slice(0, 12).map((j) => (
+                            <tr key={j.id} className="border-b border-slate-100 dark:border-slate-800/70">
+                              <td className="py-1.5 pr-2">
+                                <div className="font-mono text-[11px] text-slate-900 dark:text-white">{j.id}</div>
+                                <div className="text-[10.5px] text-slate-500 truncate max-w-[260px]">{j.idea}</div>
+                              </td>
+                              <td className={`py-1.5 px-2 font-mono text-[11px] font-semibold ${STATUS_STYLE[j.status] || 'text-slate-600'}`}>{j.status}</td>
+                              <td className="py-1.5 px-2 font-mono text-[11px]">{j.attempts}/{j.maxAttempts}</td>
+                              <td className="py-1.5 px-2 font-mono text-[10.5px] text-slate-500">{j.artifactDigest ? j.artifactDigest.slice(0, 16) : '—'}</td>
+                              <td className="py-1.5 pl-2 text-right whitespace-nowrap space-x-1">
+                                {(j.status === 'queued' || j.status === 'running' || j.status === 'claimed') && (
+                                  <button type="button" onClick={() => handleQueueControl(j.id, 'pause')} disabled={!canOperate} className="rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[10.5px] cursor-pointer disabled:opacity-40">Pause</button>
+                                )}
+                                {j.status === 'paused' && (
+                                  <button type="button" onClick={() => handleQueueControl(j.id, 'resume')} disabled={!canOperate} className="rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[10.5px] cursor-pointer disabled:opacity-40">Resume</button>
+                                )}
+                                {j.status !== 'completed' && j.status !== 'cancelled' && (
+                                  <button type="button" onClick={() => handleQueueControl(j.id, 'cancel')} disabled={!canOperate} className="rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[10.5px] text-rose-600 cursor-pointer disabled:opacity-40">Cancel</button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
         </div>
       )}
 

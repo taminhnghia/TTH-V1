@@ -2129,3 +2129,78 @@ export function recordV400QaEvidence(
     body: JSON.stringify(evidence),
   });
 }
+
+// --- V4.1.0: Persistent Autonomous Worker Queue & Real Execution Contract ---
+
+export interface V410WorkerStatusResponse {
+  schemaVersion: string;
+  engineVersion: string;
+  globalTokenBudget: number;
+  totalTokensUsed: number;
+  queue: import('./types.ts').V410WorkerQueueState;
+}
+
+export function fetchV410WorkerStatus(): Promise<V410WorkerStatusResponse> {
+  return apiRequest('/api/v410/worker/status');
+}
+
+export function enqueueV410WorkerJob(payload: {
+  idea: string;
+  productNameOverride?: string | null;
+  industryId?: import('./types.ts').V400IndustryId | null;
+  customerZeroSlot?: import('./types.ts').V400CustomerZeroSlot | null;
+  useAi?: boolean;
+  confirmFallback?: boolean;
+  forceNew?: boolean;
+}): Promise<{
+  engineVersion: string;
+  job: import('./types.ts').V410WorkerQueueJob;
+  deduplicated: boolean;
+}> {
+  return apiRequest('/api/v410/worker/enqueue', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function executeNextV410WorkerJob(workerId?: string): Promise<{
+  executed: boolean;
+  ok?: boolean;
+  budgetBlocked?: boolean;
+  recoveredIds?: string[];
+  error?: string;
+  job: import('./types.ts').V410WorkerQueueJob | null;
+  run: import('./types.ts').V400RunRecord | null;
+  artifactDigest?: string;
+}> {
+  return apiRequest('/api/v410/worker/execute-next', {
+    method: 'POST',
+    body: JSON.stringify({ workerId: workerId || 'tth-ui-executor' }),
+  });
+}
+
+export function recoverV410WorkerLeases(): Promise<{
+  ok: boolean;
+  requeuedIds: string[];
+  deadLetterIds: string[];
+}> {
+  return apiRequest('/api/v410/worker/recover', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export function controlV410WorkerJob(
+  jobId: string,
+  action: 'pause' | 'resume' | 'cancel'
+): Promise<{
+  ok: boolean;
+  error?: string;
+  job?: import('./types.ts').V410WorkerQueueJob;
+}> {
+  return apiRequest('/api/v410/worker/control', {
+    method: 'POST',
+    body: JSON.stringify({ jobId, action }),
+  });
+}
+

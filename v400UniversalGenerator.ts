@@ -969,81 +969,527 @@ test('Education HTTP API health & enroll endpoint', async () => {
 }
 
 // ===========================================================================
-// 3. GENERIC SPEC-DRIVEN MULTI-INDUSTRY APP (17+ remaining industries)
+// 3. V4.1 UNIVERSAL CUSTOM FULL-STACK APP ENGINE (any industry beyond 20 templates)
 // ===========================================================================
 function buildGenericSpecFiles(spec: V400ProductSpecification): V400GeneratedFile[] {
-  const ent = spec.entities[0] || { id: 'records', tableName: 'records', labelVi: 'Bản ghi', labelEn: 'Records', fields: [{ name: 'title', type: 'text', labelVi: 'Tiêu đề', labelEn: 'Title' }, { name: 'status', type: 'status', labelVi: 'Trạng thái', labelEn: 'Status' }] };
+  const entities = spec.entities.length > 0
+    ? spec.entities
+    : [{
+        id: 'records',
+        tableName: 'records',
+        labelVi: 'Bản ghi nghiệp vụ',
+        labelEn: 'Operational Records',
+        fields: [
+          { name: 'title', type: 'text' as const, labelVi: 'Tiêu đề', labelEn: 'Title' },
+          { name: 'owner', type: 'text' as const, labelVi: 'Phụ trách', labelEn: 'Owner' },
+          { name: 'amount', type: 'currency' as const, labelVi: 'Giá trị', labelEn: 'Amount' },
+          { name: 'status', type: 'status' as const, labelVi: 'Trạng thái', labelEn: 'Status' },
+        ],
+      }];
+
+  const prefix = spec.productName.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'APP';
+  const seedCollections: Record<string, Array<Record<string, unknown>>> = {};
+  entities.forEach((ent, eIdx) => {
+    const labelBase = ent.labelVi;
+    seedCollections[ent.tableName] = [
+      { id: `${prefix}-${eIdx + 1}01`, title: `${labelBase} mẫu A (Demo)`, owner: 'Điều phối chính', amount: 1250000 + eIdx * 450000, status: 'active', updatedAt: '2027-01-02' },
+      { id: `${prefix}-${eIdx + 1}02`, title: `${labelBase} mẫu B (Demo)`, owner: 'Chuyên viên', amount: 890000 + eIdx * 320000, status: 'pending', updatedAt: '2027-01-02' },
+      { id: `${prefix}-${eIdx + 1}03`, title: `${labelBase} mẫu C (Demo)`, owner: 'Kiểm soát', amount: 2150000 + eIdx * 600000, status: 'completed', updatedAt: '2027-01-01' },
+    ];
+  });
+
   const seed = {
     isDemo: true,
-    records: [
-      { id: `${spec.industryId.slice(0, 3).toUpperCase()}-01`, title: `${spec.industryNameVi} Mẫu 01 (Demo)`, owner: 'Nhóm Vận Hành', amount: 18500000, status: 'active' },
-      { id: `${spec.industryId.slice(0, 3).toUpperCase()}-02`, title: `${spec.industryNameVi} Mẫu 02 (Demo)`, owner: 'Nhóm Điều Phối', amount: 9200000, status: 'pending' },
-      { id: `${spec.industryId.slice(0, 3).toUpperCase()}-03`, title: `${spec.industryNameVi} Mẫu 03 (Demo)`, owner: 'Nhóm Kiểm Soát', amount: 24800000, status: 'completed' },
-    ],
+    productName: spec.productName,
+    industryNameVi: spec.industryNameVi,
+    industryNameEn: spec.industryNameEn,
+    entities: entities.map((e) => ({ id: e.id, tableName: e.tableName, labelVi: e.labelVi, labelEn: e.labelEn })),
+    roles: spec.roles,
+    workflowsVi: spec.workflowsVi,
+    collections: seedCollections,
   };
+
   const baseCss = buildCssTokens(spec);
   const styles = `${baseCss}
-.ops-wrap { max-width: 1180px; margin: 0 auto; padding: 20px 24px; display: grid; gap: 16px; }
-.ops-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; background: var(--surface); border-bottom: 1px solid var(--border); }
-.ops-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.form-row { display: grid; grid-template-columns: 2fr 1fr auto; gap: 10px; }
-@media (max-width: 720px) { .ops-kpis, .form-row { grid-template-columns: minmax(0, 1fr); } .ops-wrap { padding: 14px; } }
+.univ-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+.brand-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand-mark { width: 34px; height: 34px; border-radius: var(--radius-inner); background: var(--accent); color: var(--accent-text); display: grid; place-items: center; font-family: var(--font-display); font-weight: 700; font-size: 16px; flex-shrink: 0; }
+.controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nav-tabs { display: flex; gap: 4px; overflow-x: auto; padding: 0 24px; background: var(--surface); border-bottom: 1px solid var(--border); scrollbar-width: none; }
+.nav-tabs::-webkit-scrollbar { display: none; }
+.tab-btn { border: none; background: transparent; color: var(--muted); padding: 11px 12px; font-size: 13px; font-weight: 600; cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; }
+.tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+.univ-wrap { max-width: 1280px; margin: 0 auto; padding: 20px 24px; display: grid; gap: 16px; }
+.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.kpi-val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+.split-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 14px; }
+.form-grid { display: grid; grid-template-columns: 2fr 1.2fr 1fr auto; gap: 8px; align-items: center; }
+.input, select { border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: var(--radius-inner); padding: 8px 10px; font-size: 13px; min-width: 0; }
+.pill-stat { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border); display: inline-block; }
+.stat-active { color: #047857; border-color: #6ee7b7; }
+.stat-pending { color: #b45309; border-color: #fcd34d; }
+.stat-completed { color: #1d4ed8; border-color: #93c5fd; }
+.wf-item { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-inner); background: var(--bg); font-size: 13px; }
+@media (max-width: 900px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .split-grid { grid-template-columns: minmax(0, 1fr); } .form-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .univ-header { padding: 12px 14px; } .nav-tabs { padding: 0 10px; } .univ-wrap { padding: 14px; } }
 `;
+
   const indexHtml = `<!DOCTYPE html>
 <html lang="vi">
-<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>${escHtml(spec.productName)} — Demo</title><link rel="manifest" href="./manifest.webmanifest" /><link rel="stylesheet" href="./styles.css" /></head>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escHtml(spec.productName)} — ${escHtml(spec.industryNameVi)} (DEMO)</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
 <body>
-  <header class="ops-head"><strong style="font-family:var(--font-display);font-size:20px">${escHtml(spec.productName)}</strong><div style="display:flex;gap:8px"><button type="button" id="theme-btn" class="btn">Tối</button></div></header>
-  <main class="ops-wrap"><section id="root"></section></main>
-  <footer class="footer-note">${escHtml(spec.industryNameVi)} · ${escHtml(spec.brand.taglineVi)} · Dữ liệu DEMO cô lập.</footer>
+  <header class="univ-header">
+    <div class="brand-row">
+      <div class="brand-mark">${escHtml(prefix.slice(0, 1))}</div>
+      <div style="min-width:0">
+        <div style="font-family:var(--font-display);font-size:18px;font-weight:700;line-height:1.2">${escHtml(spec.productName)}</div>
+        <div id="brand-sub" class="muted" style="font-size:11.5px">${escHtml(spec.industryNameVi)} • Dữ liệu DEMO cô lập</div>
+      </div>
+    </div>
+    <div class="controls-row">
+      <select id="role-select" aria-label="Role">
+        ${spec.roles.map((r) => `<option value="${escHtml(r.roleKey)}">${escHtml(r.labelVi)}</option>`).join('')}
+      </select>
+      <button type="button" id="lang-btn" class="btn">EN</button>
+      <button type="button" id="theme-btn" class="btn">Tối</button>
+    </div>
+  </header>
+  <nav id="nav-tabs" class="nav-tabs" aria-label="Navigation"></nav>
+  <main class="univ-wrap"><section id="root"></section></main>
+  <footer class="footer-note">${escHtml(spec.productName)} · ${escHtml(spec.brand.taglineVi)} · Dữ liệu DEMO cô lập, không kết nối dự án hiện hữu.</footer>
   <script type="module" src="./app.js"></script>
-</body></html>`;
-  const domainJs = `export function createInitialState() { return ${JSON.stringify(seed, null, 2)}; }
-export function addRecord(state, title) {
-  const clean = String(title || '').trim(); if (clean.length < 2) throw new Error('TITLE_REQUIRED');
-  const rec = { id: 'REC-' + (state.records.length + 1), title: clean + ' (Demo)', owner: 'Vận hành', amount: 1200000, status: 'active' };
-  state.records = [rec, ...state.records]; return rec;
+</body>
+</html>`;
+
+  const domainJs = `export function createInitialState() {
+  return ${JSON.stringify(seed, null, 2)};
+}
+
+export function safeCsvCell(value) {
+  let s = String(value ?? '');
+  if (/^[=+\\-@\\t\\r]/.test(s)) s = "'" + s;
+  return '"' + s.replaceAll('"', '""') + '"';
+}
+
+export function addEntityRecord(state, tableName, payload) {
+  const list = state.collections[tableName];
+  if (!Array.isArray(list)) throw new Error('UNKNOWN_ENTITY');
+  const title = String(payload?.title || '').trim();
+  if (title.length < 2) throw new Error('TITLE_REQUIRED');
+  const owner = String(payload?.owner || 'Vận hành').trim().slice(0, 60);
+  const amount = Math.max(0, Number(payload?.amount) || 0);
+  const rec = {
+    id: tableName.slice(0, 3).toUpperCase() + '-' + (list.length + 101),
+    title: title.slice(0, 120),
+    owner,
+    amount,
+    status: 'active',
+    updatedAt: new Date().toISOString().slice(0, 10),
+  };
+  state.collections[tableName] = [rec, ...list];
+  return rec;
+}
+
+export function advanceEntityStatus(state, tableName, recordId) {
+  const list = state.collections[tableName];
+  if (!Array.isArray(list)) throw new Error('UNKNOWN_ENTITY');
+  const item = list.find((r) => r.id === recordId);
+  if (!item) throw new Error('RECORD_NOT_FOUND');
+  const nextMap = { pending: 'active', active: 'completed', completed: 'active' };
+  item.status = nextMap[item.status] || 'active';
+  item.updatedAt = new Date().toISOString().slice(0, 10);
+  return item;
+}
+
+export function buildSummaryCsv(state) {
+  const rows = [['entity', 'id', 'title', 'owner', 'amount', 'status', 'updatedAt']];
+  for (const [table, items] of Object.entries(state.collections)) {
+    for (const r of items) {
+      rows.push([table, r.id, r.title, r.owner, r.amount, r.status, r.updatedAt]);
+    }
+  }
+  return rows.map((row) => row.map(safeCsvCell).join(',')).join('\\n');
 }
 `;
-  const serverJs = `import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
-import { createInitialState, addRecord } from './domain/appEngine.mjs';
+
+  const serverJs = `import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInitialState, addEntityRecord, advanceEntityStatus, buildSummaryCsv } from './domain/appEngine.mjs';
+
 const PUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'public');
+const SEC_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' };
+
 export function createSandboxServer() {
   const state = createInitialState();
   return http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
-    if (u.pathname === '/api/health') { res.writeHead(200,{'Content-Type':'application/json','X-Content-Type-Options':'nosniff'}); return res.end(JSON.stringify({ok:true,isDemo:true})); }
-    if (u.pathname === '/api/records' && req.method === 'GET') { res.writeHead(200,{'Content-Type':'application/json','X-Content-Type-Options':'nosniff'}); return res.end(JSON.stringify(state)); }
-    if (u.pathname === '/api/records' && req.method === 'POST') { let b=''; for await (const c of req) b+=c; try { const r=addRecord(state, JSON.parse(b||'{}').title); res.writeHead(201,{'Content-Type':'application/json'}); return res.end(JSON.stringify({item:r})); } catch { res.writeHead(400); return res.end('{}'); } }
+    if (u.pathname === '/api/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json', ...SEC_HEADERS });
+      return res.end(JSON.stringify({ ok: true, isDemo: true, product: state.productName }));
+    }
+    if (u.pathname === '/api/records' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json', ...SEC_HEADERS });
+      return res.end(JSON.stringify(state));
+    }
+    if (u.pathname === '/api/records' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      try {
+        const parsed = JSON.parse(body || '{}');
+        const table = parsed.tableName || state.entities[0].tableName;
+        const item = addEntityRecord(state, table, parsed);
+        res.writeHead(201, { 'Content-Type': 'application/json', ...SEC_HEADERS });
+        return res.end(JSON.stringify({ item, state }));
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json', ...SEC_HEADERS });
+        return res.end(JSON.stringify({ error: e instanceof Error ? e.message : 'BAD_REQUEST' }));
+      }
+    }
+    if (u.pathname === '/api/records/advance' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      try {
+        const parsed = JSON.parse(body || '{}');
+        const item = advanceEntityStatus(state, parsed.tableName, parsed.id);
+        res.writeHead(200, { 'Content-Type': 'application/json', ...SEC_HEADERS });
+        return res.end(JSON.stringify({ item, state }));
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json', ...SEC_HEADERS });
+        return res.end(JSON.stringify({ error: e instanceof Error ? e.message : 'BAD_REQUEST' }));
+      }
+    }
+    if (u.pathname === '/api/reports/export.csv' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="export.csv"', ...SEC_HEADERS });
+      return res.end(buildSummaryCsv(state));
+    }
     const rel = u.pathname === '/' ? 'index.html' : u.pathname.replace(/^\\/+/, '');
     const t = path.resolve(PUB, rel);
-    if (!t.startsWith(PUB + path.sep) || !fs.existsSync(t)) { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}); return res.end(fs.readFileSync(path.join(PUB,'index.html'),'utf8')); }
-    res.writeHead(200,{'Content-Type': rel.endsWith('.css') ? 'text/css' : rel.endsWith('.js') ? 'application/javascript' : 'text/html; charset=utf-8','X-Content-Type-Options':'nosniff'});
+    if (!t.startsWith(PUB + path.sep) || !fs.existsSync(t)) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...SEC_HEADERS });
+      return res.end(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'));
+    }
+    const mime = rel.endsWith('.css') ? 'text/css' : rel.endsWith('.js') ? 'application/javascript' : rel.endsWith('.webmanifest') ? 'application/json' : 'text/html; charset=utf-8';
+    res.writeHead(200, { 'Content-Type': mime, ...SEC_HEADERS });
     res.end(fs.readFileSync(t));
   });
-}`;
-  const appJs = `const root = document.getElementById('root'); let dark = false; let data = null;
-const el = (t,c,x) => { const e = document.createElement(t); if(c) e.className=c; if(x!==undefined) e.textContent=String(x); return e; };
-function render() {
-  root.replaceChildren(); if(!data) return;
-  const k = el('div','ops-kpis');
-  [['Tổng '+${JSON.stringify(ent.labelVi)}, data.records.length],['Đang xử lý', data.records.filter(r=>r.status==='active').length],['Hoàn tất', data.records.filter(r=>r.status==='completed').length]].forEach(([l,v]) => { const c=el('div','card'); c.append(el('div','muted',l),el('div','num',v)); k.appendChild(c); });
-  root.appendChild(k);
-  const f = el('form','card form-row'); const inp = el('input','input'); inp.placeholder = 'Thêm mục mới...'; const btn = el('button','btn btn-primary','Thêm'); btn.type='submit';
-  f.append(inp, el('span','muted',${JSON.stringify(spec.industryNameVi)}), btn);
-  f.onsubmit = async (e) => { e.preventDefault(); await fetch('/api/records',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:inp.value})}); data = await fetch('/api/records').then(r=>r.json()); render(); };
-  root.appendChild(f);
-  const w = el('div','table-wrap'); const tbl = el('table'); const tb = el('tbody');
-  data.records.forEach(r => { const tr = el('tr'); tr.append(el('td','num',r.id),el('td','',r.title),el('td','',r.owner),el('td','',r.status)); tb.appendChild(tr); });
-  tbl.appendChild(tb); w.appendChild(tbl); root.appendChild(w);
 }
-document.getElementById('theme-btn').onclick = (e) => { dark=!dark; document.documentElement.classList.toggle('dark',dark); e.target.textContent=dark?'Sáng':'Tối'; };
-fetch('/api/records').then(r=>r.json()).then(d=>{ data=d; render(); });`;
-  const testJs = `import test from 'node:test'; import assert from 'node:assert/strict'; import { createInitialState, addRecord } from '../domain/appEngine.mjs';
-test('Spec app domain addRecord works', () => { const s = createInitialState(); const r = addRecord(s, 'Ban ghi moi'); assert.ok(r.title.includes('(Demo)')); });`;
+`;
+
+  const appJs = `const root = document.getElementById('root');
+const navTabs = document.getElementById('nav-tabs');
+const roleSelect = document.getElementById('role-select');
+const langBtn = document.getElementById('lang-btn');
+const themeBtn = document.getElementById('theme-btn');
+const brandSub = document.getElementById('brand-sub');
+
+let state = null;
+let dark = false;
+let lang = 'vi';
+let activeTab = 'overview';
+let role = roleSelect?.value || 'owner';
+let search = '';
+let notice = '';
+
+const I18N = {
+  vi: {
+    overview: 'Tổng quan',
+    workflows: 'Quy trình',
+    rbac: 'Phân quyền',
+    reports: 'Báo cáo',
+    totalRecs: 'Tổng bản ghi',
+    active: 'Đang xử lý',
+    pending: 'Chờ duyệt',
+    completed: 'Hoàn tất',
+    chartTitle: 'Phân bổ bản ghi theo phân hệ',
+    addPlaceholder: 'Nhập tên bản ghi mới...',
+    ownerPlaceholder: 'Người phụ trách',
+    amountPlaceholder: 'Giá trị (VND)',
+    addBtn: 'Thêm mới',
+    searchPlaceholder: 'Tìm theo tên hoặc mã...',
+    advance: 'Chuyển trạng thái',
+    exportCsv: 'Xuất CSV an toàn',
+    readOnlyHint: 'Vai trò hiện tại chỉ có quyền xem dữ liệu.',
+    empty: 'Chưa có dữ liệu khớp bộ lọc.',
+    sub: (n) => n + ' • Dữ liệu DEMO cô lập',
+  },
+  en: {
+    overview: 'Overview',
+    workflows: 'Workflows',
+    rbac: 'RBAC Roles',
+    reports: 'Reports',
+    totalRecs: 'Total Records',
+    active: 'Active',
+    pending: 'Pending',
+    completed: 'Completed',
+    chartTitle: 'Record Distribution by Module',
+    addPlaceholder: 'Enter new record title...',
+    ownerPlaceholder: 'Owner',
+    amountPlaceholder: 'Amount (VND)',
+    addBtn: 'Add Record',
+    searchPlaceholder: 'Search by title or code...',
+    advance: 'Advance Status',
+    exportCsv: 'Export Safe CSV',
+    readOnlyHint: 'Current role has read-only access.',
+    empty: 'No matching records found.',
+    sub: (n) => n + ' • Isolated DEMO Workspace',
+  },
+};
+
+const t = () => I18N[lang];
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = String(text);
+  return node;
+};
+const fmtMoney = (v) => Number(v || 0).toLocaleString(lang === 'vi' ? 'vi-VN' : 'en-US') + ' đ';
+const canWrite = () => role !== 'viewer' && role !== 'cashier';
+
+function renderChart() {
+  const box = el('div', 'card');
+  box.appendChild(el('div', '', t().chartTitle));
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const entries = state.entities.map((e) => ({
+    label: lang === 'vi' ? e.labelVi : e.labelEn,
+    count: (state.collections[e.tableName] || []).length,
+  }));
+  const maxVal = Math.max(1, ...entries.map((x) => x.count));
+  const svg = document.createElementNS(svgNS, 'svg');
+  const w = Math.max(320, entries.length * 110);
+  svg.setAttribute('viewBox', '0 0 ' + w + ' 170');
+  svg.style.width = '100%';
+  svg.style.marginTop = '12px';
+  entries.forEach((item, i) => {
+    const bw = Math.min(64, Math.floor((w - 40) / entries.length) - 18);
+    const x = 24 + i * ((w - 40) / entries.length);
+    const bh = Math.round((item.count / maxVal) * 96);
+    const y = 120 - bh;
+    const rect = document.createElementNS(svgNS, 'rect');
+    rect.setAttribute('x', String(x));
+    rect.setAttribute('y', String(y));
+    rect.setAttribute('width', String(bw));
+    rect.setAttribute('height', String(bh));
+    rect.setAttribute('rx', '6');
+    rect.setAttribute('fill', i === 0 ? 'var(--accent)' : '#64748b');
+    svg.appendChild(rect);
+    const valTxt = document.createElementNS(svgNS, 'text');
+    valTxt.setAttribute('x', String(x + bw / 2));
+    valTxt.setAttribute('y', String(y - 6));
+    valTxt.setAttribute('text-anchor', 'middle');
+    valTxt.setAttribute('font-size', '11');
+    valTxt.setAttribute('fill', 'var(--text)');
+    valTxt.textContent = String(item.count);
+    svg.appendChild(valTxt);
+    const lblTxt = document.createElementNS(svgNS, 'text');
+    lblTxt.setAttribute('x', String(x + bw / 2));
+    lblTxt.setAttribute('y', '142');
+    lblTxt.setAttribute('text-anchor', 'middle');
+    lblTxt.setAttribute('font-size', '11');
+    lblTxt.setAttribute('fill', 'var(--muted)');
+    lblTxt.textContent = item.label.slice(0, 14);
+    svg.appendChild(lblTxt);
+  });
+  box.appendChild(svg);
+  return box;
+}
+
+function renderTabs() {
+  navTabs.replaceChildren();
+  const defs = [
+    { id: 'overview', label: t().overview },
+    ...state.entities.map((e) => ({ id: e.tableName, label: lang === 'vi' ? e.labelVi : e.labelEn })),
+    { id: 'workflows', label: t().workflows },
+    { id: 'rbac', label: t().rbac },
+    { id: 'reports', label: t().reports },
+  ];
+  defs.forEach((d) => {
+    const btn = el('button', 'tab-btn' + (activeTab === d.id ? ' active' : ''), d.label);
+    btn.type = 'button';
+    btn.onclick = () => { activeTab = d.id; render(); };
+    navTabs.appendChild(btn);
+  });
+}
+
+function renderOverview() {
+  const all = Object.values(state.collections).flat();
+  const kpis = el('div', 'kpi-grid');
+  [
+    [t().totalRecs, all.length],
+    [t().active, all.filter((r) => r.status === 'active').length],
+    [t().pending, all.filter((r) => r.status === 'pending').length],
+    [t().completed, all.filter((r) => r.status === 'completed').length],
+  ].forEach(([label, val]) => {
+    const c = el('div', 'card');
+    c.append(el('div', 'muted', label), el('div', 'kpi-val num', val));
+    kpis.appendChild(c);
+  });
+  root.appendChild(kpis);
+  const split = el('div', 'split-grid');
+  split.appendChild(renderChart());
+  const wfCard = el('div', 'card');
+  wfCard.appendChild(el('div', '', t().workflows));
+  const wfList = el('div', '');
+  wfList.style.display = 'grid';
+  wfList.style.gap = '8px';
+  wfList.style.marginTop = '12px';
+  state.workflowsVi.forEach((w) => wfList.appendChild(el('div', 'wf-item', w)));
+  wfCard.appendChild(wfList);
+  split.appendChild(wfCard);
+  root.appendChild(split);
+}
+
+function renderEntityTab(tableName) {
+  const rows = state.collections[tableName] || [];
+  const form = el('form', 'card form-grid');
+  const titleInp = el('input', 'input'); titleInp.placeholder = t().addPlaceholder;
+  const ownerInp = el('input', 'input'); ownerInp.placeholder = t().ownerPlaceholder;
+  const amtInp = el('input', 'input'); amtInp.type = 'number'; amtInp.min = '0'; amtInp.placeholder = t().amountPlaceholder;
+  const submitBtn = el('button', 'btn btn-primary', t().addBtn); submitBtn.type = 'submit';
+  submitBtn.disabled = !canWrite();
+  form.append(titleInp, ownerInp, amtInp, submitBtn);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (!canWrite()) return;
+    const res = await fetch('/api/records', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tableName, title: titleInp.value, owner: ownerInp.value, amount: Number(amtInp.value || 0) }),
+    });
+    if (res.ok) {
+      const payload = await res.json();
+      state = payload.state;
+      notice = lang === 'vi' ? 'Đã thêm bản ghi mới (DEMO).' : 'Record created (DEMO).';
+      render();
+    }
+  };
+  root.appendChild(form);
+  if (!canWrite()) {
+    root.appendChild(el('div', 'state-msg', t().readOnlyHint));
+  }
+  const searchInp = el('input', 'input');
+  searchInp.placeholder = t().searchPlaceholder;
+  searchInp.value = search;
+  searchInp.oninput = (e) => { search = e.target.value; render(); };
+  root.appendChild(searchInp);
+
+  const filtered = rows.filter((r) => !search.trim() || (r.id + ' ' + r.title + ' ' + r.owner).toLowerCase().includes(search.toLowerCase()));
+  const wrap = el('div', 'table-wrap');
+  const tbl = el('table');
+  const thead = el('thead');
+  const hr = el('tr');
+  ['ID', lang === 'vi' ? 'Nội dung' : 'Title', lang === 'vi' ? 'Phụ trách' : 'Owner', lang === 'vi' ? 'Giá trị' : 'Amount', lang === 'vi' ? 'Trạng thái' : 'Status', ''].forEach((h) => hr.appendChild(el('th', '', h)));
+  thead.appendChild(hr); tbl.appendChild(thead);
+  const tb = el('tbody');
+  if (filtered.length === 0) {
+    const tr = el('tr'); const td = el('td', 'muted', t().empty); td.colSpan = 6; tr.appendChild(td); tb.appendChild(tr);
+  } else {
+    filtered.forEach((r) => {
+      const tr = el('tr');
+      const stBadge = el('span', 'pill-stat stat-' + r.status, r.status);
+      const stTd = el('td'); stTd.appendChild(stBadge);
+      const actBtn = el('button', 'btn', t().advance);
+      actBtn.type = 'button';
+      actBtn.disabled = !canWrite();
+      actBtn.onclick = async () => {
+        const res = await fetch('/api/records/advance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tableName, id: r.id }),
+        });
+        if (res.ok) { state = (await res.json()).state; render(); }
+      };
+      const actTd = el('td', 'right'); actTd.appendChild(actBtn);
+      tr.append(el('td', 'num', r.id), el('td', '', r.title), el('td', '', r.owner), el('td', 'num', fmtMoney(r.amount)), stTd, actTd);
+      tb.appendChild(tr);
+    });
+  }
+  tbl.appendChild(tb); wrap.appendChild(tbl); root.appendChild(wrap);
+}
+
+function render() {
+  if (!state) return;
+  brandSub.textContent = t().sub(lang === 'vi' ? state.industryNameVi : state.industryNameEn);
+  renderTabs();
+  root.replaceChildren();
+  if (notice) root.appendChild(el('div', 'state-msg', notice));
+  if (activeTab === 'overview') {
+    renderOverview();
+  } else if (activeTab === 'workflows') {
+    const c = el('div', 'card'); c.appendChild(el('div', '', t().workflows));
+    state.workflowsVi.forEach((w) => { const item = el('div', 'wf-item', w); item.style.marginTop = '8px'; c.appendChild(item); });
+    root.appendChild(c);
+  } else if (activeTab === 'rbac') {
+    const w = el('div', 'table-wrap'); const tbl = el('table'); const tb = el('tbody');
+    state.roles.forEach((r) => { const tr = el('tr'); tr.append(el('td', 'num', r.roleKey), el('td', '', r.labelVi), el('td', '', r.permissionsVi.join(', '))); tb.appendChild(tr); });
+    tbl.appendChild(tb); w.appendChild(tbl); root.appendChild(w);
+  } else if (activeTab === 'reports') {
+    const c = el('div', 'card');
+    const a = el('a', 'btn btn-primary', t().exportCsv);
+    a.href = './api/reports/export.csv';
+    a.setAttribute('download', 'export.csv');
+    c.appendChild(a);
+    root.appendChild(c);
+  } else {
+    renderEntityTab(activeTab);
+  }
+}
+
+langBtn.onclick = () => { lang = lang === 'vi' ? 'en' : 'vi'; langBtn.textContent = lang === 'vi' ? 'EN' : 'VI'; render(); };
+themeBtn.onclick = () => { dark = !dark; document.documentElement.classList.toggle('dark', dark); themeBtn.textContent = dark ? (lang === 'vi' ? 'Sáng' : 'Light') : (lang === 'vi' ? 'Tối' : 'Dark'); };
+roleSelect.onchange = (e) => { role = e.target.value; notice = (lang === 'vi' ? 'Chuyển vai trò RBAC: ' : 'RBAC role: ') + role; render(); };
+
+fetch('./api/records').then((r) => r.json()).then((d) => { state = d; render(); });
+`;
+
+  const testJs = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createInitialState, addEntityRecord, advanceEntityStatus, buildSummaryCsv, safeCsvCell } from '../domain/appEngine.mjs';
+import { createSandboxServer } from '../server.mjs';
+
+test('Universal custom app domain CRUD, status transition & safe CSV', () => {
+  const s = createInitialState();
+  const table = s.entities[0].tableName;
+  const before = s.collections[table].length;
+  const created = addEntityRecord(s, table, { title: 'Test item', owner: 'Lead', amount: 500000 });
+  assert.equal(s.collections[table].length, before + 1);
+  assert.equal(created.status, 'active');
+  const advanced = advanceEntityStatus(s, table, created.id);
+  assert.equal(advanced.status, 'completed');
+  assert.ok(safeCsvCell('=CMD()').includes("'=CMD()"));
+  const csv = buildSummaryCsv(s);
+  assert.ok(csv.includes('Test item'));
+});
+
+test('Universal custom app HTTP API health, records & CSV safety', async () => {
+  const srv = createSandboxServer();
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const h = await fetch('http://127.0.0.1:' + port + '/api/health');
+    assert.equal(h.status, 200);
+    assert.equal(h.headers.get('x-content-type-options'), 'nosniff');
+    const list = await fetch('http://127.0.0.1:' + port + '/api/records');
+    assert.equal(list.status, 200);
+    const data = await list.json();
+    assert.ok(data.collections && Object.keys(data.collections).length >= 2);
+  } finally {
+    srv.close();
+  }
+});
+`;
+
   const { schemaSql, authMd } = buildSqlAndRls(spec);
   return [
-    { relativePath: 'package.json', category: 'config', content: JSON.stringify({ name: `tth-v400-${spec.industryId}-demo`, version: V400_VERSION, private: true, type: 'module', scripts: { test: 'node --test tests/app.test.mjs' } }, null, 2) },
+    { relativePath: 'package.json', category: 'config', content: JSON.stringify({ name: `tth-v410-${spec.industryId}-app`, version: '4.1.0', private: true, type: 'module', scripts: { test: 'node --test tests/app.test.mjs' } }, null, 2) },
     { relativePath: 'public/manifest.webmanifest', category: 'config', content: buildManifestJson(spec) },
     { relativePath: 'domain/appEngine.mjs', category: 'backend', content: domainJs },
     { relativePath: 'server.mjs', category: 'backend', content: serverJs },
@@ -1071,7 +1517,7 @@ export function buildUniversalAppFiles(spec: V400ProductSpecification): V400Gene
   if (spec.industryId === 'ecommerce' || spec.industryId === 'fnb' || spec.industryId === 'marketplace') {
     return buildEcommerceFiles(spec);
   }
-  if (spec.industryId === 'education' || spec.industryId === 'professional_services') {
+  if (spec.industryId === 'education') {
     return buildEducationFiles(spec);
   }
   if (spec.industryId === 'realestate') {
@@ -1109,7 +1555,7 @@ export function buildPreviewSeedForSpec(spec: V400ProductSpecification): Record<
   if (spec.industryId === 'ecommerce' || spec.industryId === 'fnb' || spec.industryId === 'marketplace') {
     return buildCoffeeEcommerceSeed();
   }
-  if (spec.industryId === 'education' || spec.industryId === 'professional_services') {
+  if (spec.industryId === 'education') {
     return buildEducationSeed();
   }
   if (spec.industryId === 'realestate') {
@@ -1144,12 +1590,33 @@ export function buildPreviewSeedForSpec(spec: V400ProductSpecification): Record<
       ],
     };
   }
+  const entities = spec.entities.length > 0
+    ? spec.entities
+    : [{
+        id: 'records',
+        tableName: 'records',
+        labelVi: 'Bản ghi nghiệp vụ',
+        labelEn: 'Operational Records',
+        fields: [],
+      }];
+  const prefix = spec.productName.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'APP';
+  const collections: Record<string, Array<Record<string, unknown>>> = {};
+  entities.forEach((ent, eIdx) => {
+    collections[ent.tableName] = [
+      { id: `${prefix}-${eIdx + 1}01`, title: `${ent.labelVi} mẫu A (Demo)`, owner: 'Điều phối chính', amount: 1250000 + eIdx * 450000, status: 'active', updatedAt: '2027-01-02' },
+      { id: `${prefix}-${eIdx + 1}02`, title: `${ent.labelVi} mẫu B (Demo)`, owner: 'Chuyên viên', amount: 890000 + eIdx * 320000, status: 'pending', updatedAt: '2027-01-02' },
+      { id: `${prefix}-${eIdx + 1}03`, title: `${ent.labelVi} mẫu C (Demo)`, owner: 'Kiểm soát', amount: 2150000 + eIdx * 600000, status: 'completed', updatedAt: '2027-01-01' },
+    ];
+  });
   return {
     isDemo: true,
-    records: [
-      { id: `${spec.industryId.slice(0, 3).toUpperCase()}-01`, title: `${spec.industryNameVi} Mẫu 01 (Demo)`, owner: 'Nhóm Vận Hành', amount: 18500000, status: 'active' },
-      { id: `${spec.industryId.slice(0, 3).toUpperCase()}-02`, title: `${spec.industryNameVi} Mẫu 02 (Demo)`, owner: 'Nhóm Điều Phối', amount: 9200000, status: 'pending' },
-      { id: `${spec.industryId.slice(0, 3).toUpperCase()}-03`, title: `${spec.industryNameVi} Mẫu 03 (Demo)`, owner: 'Nhóm Kiểm Soát', amount: 24800000, status: 'completed' },
-    ],
+    productName: spec.productName,
+    industryNameVi: spec.industryNameVi,
+    industryNameEn: spec.industryNameEn,
+    entities: entities.map((e) => ({ id: e.id, tableName: e.tableName, labelVi: e.labelVi, labelEn: e.labelEn })),
+    roles: spec.roles,
+    workflowsVi: spec.workflowsVi,
+    collections,
+    records: collections[entities[0].tableName],
   };
 }

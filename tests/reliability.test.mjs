@@ -7482,13 +7482,13 @@ test('V4.0.1 Real Idea-to-App Engine: NOVA Retail 360, Gemini adapter errors/con
           ...process.env,
           TTH_QUEUE_FILE: qPath,
           TTH_WORKER_DRY_RUN: 'false',
-          TTH_API_BASE_URL: 'https://worker.invalid',
-          TTH_WORKER_TOKEN: 'test-token',
+          TTH_API_BASE_URL: '',
+          TTH_WORKER_TOKEN: '',
           TTH_WORKER_ID: 'worker-live-guard',
         },
         timeout: 10_000,
       }),
-      (err) => err.code === 2 && String(err.stdout || '').includes('REMOTE_EXECUTOR_NOT_IMPLEMENTED')
+      (err) => err.code === 2 && String(err.stdout || '').includes('LOCAL_PLACEHOLDER_EXECUTOR_BLOCKED')
     );
     const afterLiveGuard = JSON.parse(fs.readFileSync(qPath, 'utf8'));
     assert.equal(afterLiveGuard.jobs.find((j) => j.id === 'job-queued').status, 'queued');
@@ -7496,6 +7496,291 @@ test('V4.0.1 Real Idea-to-App Engine: NOVA Retail 360, Gemini adapter errors/con
     fs.rmSync(wDir, { recursive: true, force: true });
   }
 });
+
+// --- V4.1.0: AUTONOMOUS SOFTWARE FACTORY, PERSISTENT WORKER QUEUE & UNIVERSAL CUSTOM APP ENGINE ---
+
+test('V4.1.0 Integration: VetCare Clinic 360 custom app, persistent worker queue lifecycle, synthetic digest rejection, real remote worker, 8-flag Quality Gate & self-repair', async () => {
+  const {
+    V400_EXEC_ROOT,
+    computeV410QualityGateFlags,
+    runV400BoundedSelfRepair,
+  } = await import('../v400DurableFactory.ts');
+  const {
+    V410_ENGINE_VERSION,
+    isValidRealDigest,
+    buildV410UnifiedEnvBundle,
+  } = await import('../v410QueueAndWorker.ts');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
+
+  assert.equal(V410_ENGINE_VERSION, '4.1.0');
+  assert.equal(isValidRealDigest(''), false);
+  assert.equal(isValidRealDigest('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'), false);
+  assert.equal(isValidRealDigest('0'.repeat(64)), false);
+  assert.equal(isValidRealDigest('a'.repeat(64)), false);
+  assert.equal(isValidRealDigest('b'.repeat(64)), false);
+
+  // V4.1 bounded self-repair adds overflow-x, lang="vi", and nosniff without weakening security
+  const repairDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-repair-'));
+  try {
+    const repairRes = await runV400BoundedSelfRepair({
+      sandboxDir: repairDir,
+      files: [
+        { relativePath: 'public/styles.css', content: 'body { margin: 0; }', contentType: 'text/css' },
+        { relativePath: 'public/index.html', content: '<html><head></head><body>Hi</body></html>', contentType: 'text/html' },
+        { relativePath: 'server.mjs', content: "res.writeHead(200, { 'Content-Type': 'application/json' });", contentType: 'application/javascript' },
+      ],
+      initialError: 'overflow-x missing lang nosniff security header',
+      verifyFn: async (_dir, curr) => {
+        const css = curr.find((f) => f.relativePath === 'public/styles.css')?.content || '';
+        const html = curr.find((f) => f.relativePath === 'public/index.html')?.content || '';
+        const srv = curr.find((f) => f.relativePath === 'server.mjs')?.content || '';
+        const ok = css.includes('overflow-x: hidden') && html.includes('lang="vi"') && srv.includes('nosniff');
+        return { ok, error: ok ? '' : 'missing repair' };
+      },
+    });
+    assert.equal(repairRes.repaired, true);
+    assert.ok(repairRes.files[0].content.includes('overflow-x: hidden'));
+    assert.ok(repairRes.files[1].content.includes('lang="vi"'));
+    assert.ok(repairRes.files[2].content.includes('nosniff'));
+  } finally {
+    fs.rmSync(repairDir, { recursive: true, force: true });
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v410-'));
+  const prevAppMode = process.env.APP_MODE;
+  const prevWorkerToken = process.env.TTH_WORKER_TOKEN;
+  const createdRunIds = [];
+  const VETCARE_IDEA =
+    'Tạo Web App quản lý phòng khám thú y thông minh thương hiệu VetCare Clinic 360: hồ sơ thú cưng, chủ nuôi, lịch tiêm chủng & khám bệnh, đơn thuốc & vật tư, hóa đơn thanh toán, nhân viên bác sĩ, phân quyền RBAC và báo cáo doanh thu theo chi nhánh. Hỗ trợ song ngữ Việt/Anh và chế độ sáng/tối.';
+
+  try {
+    process.env.APP_MODE = 'experience';
+    process.env.TTH_WORKER_TOKEN = 'test-v410-worker-secret-token';
+    const dataPath = path.join(tmpDir, 'store.json');
+    const seed = createSeedStore();
+    ensureProjectResourceDefaults(seed);
+    fs.writeFileSync(dataPath, JSON.stringify(seed, null, 2));
+
+    const app = createApp({ storageAdapter: new LocalJsonStorageAdapter(dataPath) });
+    await withApp(app, async (baseUrl) => {
+      const ownerHeaders = {
+        'Content-Type': 'application/json',
+        'x-tim-session': '1',
+        'x-tim-role': 'owner',
+        'x-tim-actor': 'owner@tim.demo',
+      };
+      const workerHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer test-v410-worker-secret-token',
+      };
+
+      // 1. Auth guard: unauthenticated worker calls must return 401
+      const unauth = await fetch(`${baseUrl}/api/v410/worker/status`);
+      assert.equal(unauth.status, 401);
+
+      // 2. Enqueue VetCare Clinic 360 + verify idempotency deduplication
+      const enq1 = await fetch(`${baseUrl}/api/v410/worker/enqueue`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ idea: VETCARE_IDEA }),
+      });
+      assert.equal(enq1.status, 201);
+      const enq1Json = await enq1.json();
+      assert.equal(enq1Json.deduplicated, false);
+      const jobId = enq1Json.job.id;
+
+      const enq2 = await fetch(`${baseUrl}/api/v410/worker/enqueue`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ idea: VETCARE_IDEA }),
+      });
+      assert.equal(enq2.status, 200);
+      const enq2Json = await enq2.json();
+      assert.equal(enq2Json.deduplicated, true);
+      assert.equal(enq2Json.job.id, jobId);
+
+      // 3. Claim -> pause -> heartbeat rejected -> resume -> reject synthetic digest (422)
+      const claimRes = await fetch(`${baseUrl}/api/v410/worker/claim`, {
+        method: 'POST',
+        headers: workerHeaders,
+        body: JSON.stringify({ workerId: 'w-alpha', leaseMs: 60_000 }),
+      });
+      assert.equal(claimRes.status, 200);
+      const claimJson = await claimRes.json();
+      assert.equal(claimJson.job.id, jobId);
+
+      const pauseRes = await fetch(`${baseUrl}/api/v410/worker/control`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ jobId, action: 'pause' }),
+      });
+      assert.equal(pauseRes.status, 200);
+
+      const hbPaused = await fetch(`${baseUrl}/api/v410/worker/heartbeat`, {
+        method: 'POST',
+        headers: workerHeaders,
+        body: JSON.stringify({ jobId, workerId: 'w-alpha' }),
+      });
+      assert.equal(hbPaused.status, 200);
+      assert.equal((await hbPaused.json()).paused, true);
+
+      const resumeRes = await fetch(`${baseUrl}/api/v410/worker/control`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ jobId, action: 'resume' }),
+      });
+      assert.equal(resumeRes.status, 200);
+
+      // Re-claim with short lease to test expired lease recovery + synthetic digest rejection
+      const claimShort = await fetch(`${baseUrl}/api/v410/worker/claim`, {
+        method: 'POST',
+        headers: workerHeaders,
+        body: JSON.stringify({ workerId: 'w-beta', leaseMs: 60_000 }),
+      });
+      assert.equal((await claimShort.json()).job.id, jobId);
+
+      const synthComplete = await fetch(`${baseUrl}/api/v410/worker/complete`, {
+        method: 'POST',
+        headers: workerHeaders,
+        body: JSON.stringify({
+          jobId,
+          workerId: 'w-beta',
+          artifactDigest: '0'.repeat(64),
+          evidence: {
+            bundleSha256: '0'.repeat(64),
+            fileCount: 5,
+            totalBytes: 5000,
+            syntaxChecksPassed: true,
+            unitTestsPassed: true,
+            securityScanPassed: true,
+            criticalFindings: 0,
+            rlsPolicyCheckPassed: true,
+            ideaFidelityStatus: 'IDEA_MATCHED',
+          },
+        }),
+      });
+      assert.equal(synthComplete.status, 422);
+
+      // Also verify legacy /api/v400/worker/complete rejects synthetic digests
+      const legacySynth = await fetch(`${baseUrl}/api/v400/worker/complete`, {
+        method: 'POST',
+        headers: workerHeaders,
+        body: JSON.stringify({ jobId, workerId: 'w-beta', artifactDigest: 'a'.repeat(64) }),
+      });
+      assert.equal(legacySynth.status, 422);
+
+      // Cancel synthetic-tested job, enqueue fresh VetCare job, and execute via real scripts/v400-worker.mjs!
+      await fetch(`${baseUrl}/api/v410/worker/control`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ jobId, action: 'cancel' }),
+      });
+
+      const freshEnq = await fetch(`${baseUrl}/api/v410/worker/enqueue`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ idea: VETCARE_IDEA, forceNew: true }),
+      });
+      assert.equal(freshEnq.status, 201);
+      const freshJobId = (await freshEnq.json()).job.id;
+
+      // Real remote worker script executes the queued VetCare job end-to-end
+      const realWorkerRun = await execFileAsync(process.execPath, ['scripts/v400-worker.mjs'], {
+        env: {
+          ...process.env,
+          TTH_WORKER_DRY_RUN: 'false',
+          TTH_API_BASE_URL: baseUrl,
+          TTH_WORKER_TOKEN: 'test-v410-worker-secret-token',
+          TTH_WORKER_MAX_JOBS: '1',
+          TTH_WORKER_ID: 'tth-test-remote-executor',
+        },
+        timeout: 45_000,
+      });
+      assert.match(realWorkerRun.stdout, /REAL_JOB_COMPLETED_VERIFIED/);
+
+      const statusAfter = await (await fetch(`${baseUrl}/api/v410/worker/status`, { headers: workerHeaders })).json();
+      assert.ok(statusAfter.queue.totalRejectedSynthetic >= 1, 'Rejected synthetic counter must increment');
+      const doneJob = statusAfter.queue.jobs.find((j) => j.id === freshJobId);
+      assert.equal(doneJob.status, 'completed');
+      assert.equal(isValidRealDigest(doneJob.artifactDigest), true);
+      assert.ok(doneJob.runId);
+      createdRunIds.push(doneJob.runId);
+
+      // Verify generated VetCare Clinic 360 run + zero MộcBean leakage + 8-flag Quality Gate
+      const ov = await (await fetch(`${baseUrl}/api/v400/overview`, { headers: ownerHeaders })).json();
+      assert.equal(ov.engineVersion, '4.1.0');
+      const run = ov.state.runs.find((r) => r.id === doneJob.runId);
+      assert.ok(run);
+      assert.match(run.spec.productName, /VetCare/i);
+      assert.equal(/mộcbean|mocbean/i.test(JSON.stringify(run.spec)), false, 'Zero MộcBean leakage');
+      assert.equal(run.qa.syntaxChecksPassed, true);
+      assert.equal(run.qa.unitTestsPassed, true);
+      assert.equal(run.qa.securityScanPassed, true);
+      assert.equal(run.qualityGateFlags.codeGenerated, true);
+      assert.equal(run.qualityGateFlags.buildPassed, true);
+      assert.equal(run.qualityGateFlags.functionalQaPassed, true);
+      assert.equal(run.qualityGateFlags.securityPassed, true);
+      assert.equal(run.qualityGateFlags.productionVerified, false, 'Sandbox must never claim productionVerified');
+
+      const recheckFlags = computeV410QualityGateFlags({
+        artifactsCount: run.artifacts.length,
+        ideaFidelityGate: run.ideaFidelityGate,
+        qa: run.qa,
+        signatureGate: run.signatureGate,
+        blockersCount: run.blockersVi.length,
+      });
+      assert.equal(recheckFlags.productionVerified, false);
+
+      // Verify unified zero-secret .env.example endpoint & builder
+      const envRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/env-bundle`, { headers: ownerHeaders });
+      assert.equal(envRes.status, 200);
+      const envText = await envRes.text();
+      assert.match(envText, /VetCare/i);
+      assert.match(envText, /SUPABASE_URL=/);
+      assert.equal(envText.includes('test-v410-worker-secret-token'), false, 'Zero secret leak in .env.example');
+      assert.ok(buildV410UnifiedEnvBundle(run.spec).includes('TTH_WORKER_TOKEN='));
+
+      // Verify custom multi-entity preview API (create, advance, formula-safe CSV export)
+      const listRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/records`);
+      assert.equal(listRes.status, 200);
+      const listData = await listRes.json();
+      assert.ok(listData.collections && Object.keys(listData.collections).length >= 2);
+      const firstTable = Object.keys(listData.collections)[0];
+
+      const addRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/records`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tableName: firstTable, title: '=HYPERLINK("evil") Bé Milo', owner: 'BS Lan', amount: 350000 }),
+      });
+      assert.equal(addRes.status, 201);
+      const added = await addRes.json();
+
+      const advRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/records/advance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tableName: firstTable, id: added.item.id }),
+      });
+      assert.equal(advRes.status, 200);
+      assert.equal((await advRes.json()).item.status, 'completed');
+
+      const csvRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/reports/export.csv`);
+      assert.equal(csvRes.status, 200);
+      assert.equal(csvRes.headers.get('x-content-type-options'), 'nosniff');
+      const csvText = await csvRes.text();
+      assert.ok(csvText.includes("'=HYPERLINK"), 'Formula injection must be neutralized in CSV export');
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE; else process.env.APP_MODE = prevAppMode;
+    if (prevWorkerToken === undefined) delete process.env.TTH_WORKER_TOKEN; else process.env.TTH_WORKER_TOKEN = prevWorkerToken;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    for (const rid of createdRunIds) {
+      fs.rmSync(path.resolve(V400_EXEC_ROOT, rid), { recursive: true, force: true });
+    }
+  }
+});
+
 
 
 

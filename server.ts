@@ -198,6 +198,7 @@ import {
   V400_INDUSTRY_PROFILES_20,
   V400_VERSION,
   V401_ENGINE_VERSION,
+  V410_ENGINE_VERSION,
   analyzeIdeaToSpec,
   enrichSpecWithGemini,
 } from './v400IdeaEngine.ts';
@@ -209,6 +210,8 @@ import {
   buildV400PortfolioReportSlots,
   buildV400ServiceReadiness,
   computeV400ReadinessFlags,
+  computeV410BundleDigest,
+  computeV410QualityGateFlags,
   controlV400Run,
   createDefaultFactoryV400State,
   createV400ImprovementProposals,
@@ -219,6 +222,19 @@ import {
   readV400Artifact,
   validateV400EnvNamesOnly,
 } from './v400DurableFactory.ts';
+import {
+  buildEvidenceFromRun,
+  buildV410UnifiedEnvBundle,
+  claimV410Job,
+  completeV410Job,
+  controlV410Job,
+  enqueueV410Job,
+  ensureV410WorkerQueue,
+  failV410Job,
+  heartbeatV410Job,
+  isValidRealDigest,
+  reclaimExpiredV410Leases,
+} from './v410QueueAndWorker.ts';
 import {
   AGENT_CAPABILITY_MAP,
   AUTONOMY_LEVELS_5,
@@ -1179,6 +1195,7 @@ export function createApp(options?: {
     reqPath.startsWith('/v391/design/') ||
     reqPath.startsWith('/v392/factory/') ||
     reqPath.startsWith('/v400/') ||
+    reqPath.startsWith('/v410/') ||
     reqPath.startsWith('/adapters/') && reqPath.endsWith('/probe') ||
     reqPath.startsWith('/factory/providers/') && reqPath.endsWith('/probe') ||
     (reqPath.startsWith('/projects/') && (
@@ -15752,12 +15769,13 @@ export function createApp(options?: {
   app.get('/api/v400/overview', async (_req: Request, res: Response) => {
     await syncStoreForRead();
     const st = ensureFactoryV400State();
+    ensureV410WorkerQueue(st);
     const serviceReadiness = buildV400ServiceReadiness(process.env);
     const reportSlotsVn = buildV400PortfolioReportSlots(store);
     const dagBlueprint = buildV400DagNodes();
     res.json({
       schemaVersion: V400_VERSION,
-      engineVersion: V401_ENGINE_VERSION,
+      engineVersion: V410_ENGINE_VERSION,
       industries: V400_INDUSTRY_PROFILES_20.map((p) => ({
         id: p.id,
         nameVi: p.nameVi,
@@ -16029,6 +16047,15 @@ export function createApp(options?: {
         qa: live.qa,
         signatureGate: live.signatureGate,
       });
+      live.artifactBundleDigest = live.artifactBundleDigest || computeV410BundleDigest(live.artifacts);
+      live.qualityGateFlags = computeV410QualityGateFlags({
+        artifactsCount: live.artifacts.length,
+        ideaFidelityGate: live.ideaFidelityGate,
+        qa: live.qa,
+        signatureGate: live.signatureGate,
+        blockersCount: live.blockersVi.length,
+        productionVerified: false,
+      });
       live.updatedAt = new Date().toISOString();
       live.logs.push({
         id: `log_${Date.now().toString(36)}`,
@@ -16153,13 +16180,30 @@ export function createApp(options?: {
     await syncStoreForRead();
     const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
     if (!run) { res.status(404).send('Run not found'); return; }
-    const tx = (getV400PreviewState(run).transactions as Array<Record<string, unknown>>) || [];
-    const lines = ['id,projectId,unitCode,customerName,amountBillion,stage,month', ...tx.map((t) =>
-      [t.id, t.projectId, t.unitCode, t.customerName, t.amountBillion, t.stage, t.month].map(safeCsvCellV400).join(',')
-    )];
+    const st = getV400PreviewState(run) as {
+      transactions?: Array<Record<string, unknown>>;
+      collections?: Record<string, Array<Record<string, unknown>>>;
+      records?: Array<Record<string, unknown>>;
+    };
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="export.csv"');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(lines.join('\n'));
+    if (Array.isArray(st.transactions)) {
+      const lines = ['id,projectId,unitCode,customerName,amountBillion,stage,month', ...st.transactions.map((t) =>
+        [t.id, t.projectId, t.unitCode, t.customerName, t.amountBillion, t.stage, t.month].map(safeCsvCellV400).join(',')
+      )];
+      res.send(lines.join('\n'));
+      return;
+    }
+    const rows: unknown[][] = [['entity', 'id', 'title', 'owner', 'amount', 'status', 'updatedAt']];
+    if (st.collections) {
+      for (const [tbl, items] of Object.entries(st.collections)) {
+        for (const r of items) rows.push([tbl, r.id, r.title, r.owner, r.amount, r.status, r.updatedAt]);
+      }
+    } else if (Array.isArray(st.records)) {
+      for (const r of st.records) rows.push(['records', r.id, r.title, r.owner, r.amount, r.status, r.updatedAt || '']);
+    }
+    res.send(rows.map((row) => row.map(safeCsvCellV400).join(',')).join('\n'));
   });
 
   // Preview API Proxy — Coffee & Food E-Commerce (Customer Zero B)
@@ -16447,7 +16491,7 @@ export function createApp(options?: {
     res.send(lines.join('\n'));
   });
 
-  // Preview API Proxy — Generic 17 Other Industries
+  // Preview API Proxy — V4.1 Universal Custom & 17+ Other Industries
   app.get('/api/v400/runs/:id/preview-app/api/records', async (req: Request, res: Response) => {
     await syncStoreForRead();
     const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
@@ -16459,12 +16503,59 @@ export function createApp(options?: {
     await syncStoreForRead();
     const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
     if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
-    const st = getV400PreviewState(run) as { records: Array<Record<string, unknown>> };
+    const st = getV400PreviewState(run) as {
+      entities?: Array<{ tableName: string }>;
+      collections?: Record<string, Array<Record<string, unknown>>>;
+      records?: Array<Record<string, unknown>>;
+    };
     const title = String(req.body?.title || '').trim();
     if (title.length < 2) { res.status(400).json({ error: 'TITLE_REQUIRED' }); return; }
-    const rec = { id: `REC-${st.records.length + 1}`, title: `${title} (Demo)`, owner: 'Nhóm Vận Hành', amount: 0, status: 'new' };
-    st.records.unshift(rec);
-    res.status(201).json({ item: rec });
+    const tableName = String(req.body?.tableName || st.entities?.[0]?.tableName || 'records');
+    const owner = String(req.body?.owner || 'Nhóm Vận Hành').trim().slice(0, 60);
+    const amount = Math.max(0, Number(req.body?.amount) || 0);
+    const list = st.collections?.[tableName] || st.records;
+    if (!Array.isArray(list)) { res.status(400).json({ error: 'UNKNOWN_ENTITY' }); return; }
+    const rec = {
+      id: `${tableName.slice(0, 3).toUpperCase()}-${list.length + 101}`,
+      title: `${title.slice(0, 120)} (Demo)`,
+      owner,
+      amount,
+      status: 'active',
+      updatedAt: new Date().toISOString().slice(0, 10),
+    };
+    list.unshift(rec);
+    res.status(201).json({ item: rec, state: st });
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/records/advance', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const st = getV400PreviewState(run) as {
+      entities?: Array<{ tableName: string }>;
+      collections?: Record<string, Array<Record<string, unknown>>>;
+      records?: Array<Record<string, unknown>>;
+    };
+    const tableName = String(req.body?.tableName || st.entities?.[0]?.tableName || 'records');
+    const recId = String(req.body?.id || '');
+    const list = st.collections?.[tableName] || st.records;
+    const item = Array.isArray(list) ? list.find((r) => String(r.id) === recId) : undefined;
+    if (!item) { res.status(404).json({ error: 'RECORD_NOT_FOUND' }); return; }
+    const nextMap: Record<string, string> = { pending: 'active', active: 'completed', completed: 'active' };
+    item.status = nextMap[String(item.status)] || 'active';
+    item.updatedAt = new Date().toISOString().slice(0, 10);
+    res.json({ item, state: st });
+  });
+
+  // Single unified zero-secret .env.example per generated project
+  app.get('/api/v400/runs/:id/env-bundle', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename=".env.example"');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buildV410UnifiedEnvBundle(run.spec));
   });
 
   // Serve Preview HTML directly on single route (NO trailing-slash redirect!)
@@ -16655,12 +16746,19 @@ export function createApp(options?: {
     if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
     const runId = String(req.body?.runId || '');
     const outcome = String(req.body?.status || 'completed');
+    const artifactDigest = req.body?.artifactDigest;
+    // PR #7 / V4.1 safeguard: refuse completion claims carrying synthetic or missing SHA-256 digest
+    if (outcome !== 'failed' && !isValidRealDigest(artifactDigest)) {
+      res.status(422).json({ error: 'INVALID_OR_SYNTHETIC_ARTIFACT_DIGEST' });
+      return;
+    }
     let updated: import('./src/types.ts').V400RunRecord | null = null;
     await commitStorePatch(() => {
       const run = ensureFactoryV400State().runs.find((r) => r.id === runId);
       if (!run || run.status === 'cancelled') return;
       const nowIso = new Date().toISOString();
       run.workerLease = null;
+      run.artifactBundleDigest = outcome === 'failed' ? run.artifactBundleDigest : String(artifactDigest).toLowerCase();
       run.status = outcome === 'failed' ? 'failed' : (run.blockersVi.length > 0 ? 'completed_with_blockers' : 'waiting_owner_approval');
       run.updatedAt = nowIso;
       run.checkpoints.push({ id: `cp-worker-${Date.now().toString(36)}`, at: nowIso, completedNodes: run.dagNodes.length, reason: `Worker hoàn tất (${outcome})` });
@@ -16668,6 +16766,209 @@ export function createApp(options?: {
     });
     if (!updated) { res.status(404).json({ error: 'RUN_NOT_FOUND_OR_CANCELLED' }); return; }
     res.json({ ok: true, run: updated });
+  });
+
+  // =========================================================================
+  // V4.1.0: PERSISTENT AUTONOMOUS WORKER QUEUE & REAL EXECUTION CONTRACT
+  // =========================================================================
+  app.get('/api/v410/worker/status', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    const st = ensureFactoryV400State();
+    const queue = ensureV410WorkerQueue(st);
+    res.json({
+      schemaVersion: V400_VERSION,
+      engineVersion: V410_ENGINE_VERSION,
+      globalTokenBudget: st.globalTokenBudget,
+      totalTokensUsed: st.totalTokensUsed,
+      queue,
+    });
+  });
+
+  app.post('/api/v410/worker/enqueue', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    const slot = req.body?.customerZeroSlot ? String(req.body.customerZeroSlot) as import('./src/types.ts').V400CustomerZeroSlot : null;
+    const presetIdea = slot && slot in V400_CUSTOMER_ZERO_IDEAS ? V400_CUSTOMER_ZERO_IDEAS[slot].idea : '';
+    const idea = String(req.body?.idea || presetIdea || '').trim();
+    if (idea.length < 4) { res.status(400).json({ error: 'IDEA_TOO_SHORT' }); return; }
+    let result: ReturnType<typeof enqueueV410Job> | null = null;
+    await commitStorePatch(() => {
+      result = enqueueV410Job(ensureFactoryV400State(), {
+        idea,
+        productNameOverride: req.body?.productNameOverride || null,
+        industryId: req.body?.industryId || null,
+        customerZeroSlot: slot,
+        useAi: req.body?.useAi === true,
+        confirmFallback: req.body?.confirmFallback === true,
+        maxAttempts: req.body?.maxAttempts,
+        maxTokenBudget: req.body?.maxTokenBudget,
+        maxCostUsd: req.body?.maxCostUsd,
+        forceNew: req.body?.forceNew === true,
+        createdBy: auth.actor,
+      });
+    });
+    res.status(result!.deduplicated ? 200 : 201).json({ engineVersion: V410_ENGINE_VERSION, ...result! });
+  });
+
+  app.post('/api/v410/worker/claim', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    const workerId = String(req.body?.workerId || 'v410-worker').slice(0, 80);
+    const leaseMs = Number(req.body?.leaseMs) || 120_000;
+    let claimed: ReturnType<typeof claimV410Job> | null = null;
+    await commitStorePatch(() => {
+      claimed = claimV410Job(ensureFactoryV400State(), { workerId, leaseMs });
+    });
+    res.json({ engineVersion: V410_ENGINE_VERSION, ...claimed! });
+  });
+
+  app.post('/api/v410/worker/heartbeat', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    let hb: ReturnType<typeof heartbeatV410Job> | null = null;
+    await commitStorePatch(() => {
+      hb = heartbeatV410Job(ensureFactoryV400State(), {
+        jobId: String(req.body?.jobId || ''),
+        workerId: String(req.body?.workerId || ''),
+        leaseMs: Number(req.body?.leaseMs) || 120_000,
+        checkpointId: req.body?.checkpointId || null,
+        tokensUsedDelta: Number(req.body?.tokensUsedDelta) || 0,
+      });
+    });
+    if (!hb!.ok) { res.status(hb!.error === 'JOB_NOT_FOUND' ? 404 : 409).json(hb!); return; }
+    res.json(hb!);
+  });
+
+  app.post('/api/v410/worker/complete', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    let done: ReturnType<typeof completeV410Job> | null = null;
+    await commitStorePatch(() => {
+      done = completeV410Job(ensureFactoryV400State(), {
+        jobId: String(req.body?.jobId || ''),
+        workerId: String(req.body?.workerId || ''),
+        runId: req.body?.runId || null,
+        artifactDigest: String(req.body?.artifactDigest || ''),
+        evidence: req.body?.evidence,
+      });
+    });
+    if (!done!.ok) {
+      const code = done!.error === 'JOB_NOT_FOUND' ? 404 : 422;
+      res.status(code).json(done!);
+      return;
+    }
+    res.json(done!);
+  });
+
+  app.post('/api/v410/worker/fail', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    let failed: ReturnType<typeof failV410Job> | null = null;
+    await commitStorePatch(() => {
+      failed = failV410Job(ensureFactoryV400State(), {
+        jobId: String(req.body?.jobId || ''),
+        workerId: String(req.body?.workerId || ''),
+        error: String(req.body?.error || 'WORKER_ERROR'),
+        retryable: req.body?.retryable !== false,
+      });
+    });
+    if (!failed!.ok) { res.status(404).json(failed!); return; }
+    res.json(failed!);
+  });
+
+  app.post('/api/v410/worker/recover', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    let rec: ReturnType<typeof reclaimExpiredV410Leases> | null = null;
+    await commitStorePatch(() => {
+      rec = reclaimExpiredV410Leases(ensureFactoryV400State());
+    });
+    res.json({ ok: true, ...rec! });
+  });
+
+  app.post('/api/v410/worker/control', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    const action = String(req.body?.action || '') as 'pause' | 'resume' | 'cancel';
+    if (!['pause', 'resume', 'cancel'].includes(action)) { res.status(400).json({ error: 'INVALID_ACTION' }); return; }
+    let ctrl: ReturnType<typeof controlV410Job> | null = null;
+    await commitStorePatch(() => {
+      ctrl = controlV410Job(ensureFactoryV400State(), String(req.body?.jobId || ''), action);
+    });
+    if (!ctrl!.ok) { res.status(409).json(ctrl!); return; }
+    res.json(ctrl!);
+  });
+
+  // Real trusted worker execution endpoint: claims next queued job, runs real
+  // 18-agent DAG + node --check + node --test + security scan + SHA-256 digest!
+  app.post('/api/v410/worker/execute-next', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    const workerId = String(req.body?.workerId || 'tth-v410-real-executor').slice(0, 80);
+    let claimed: ReturnType<typeof claimV410Job> | null = null;
+    await commitStorePatch(() => {
+      claimed = claimV410Job(ensureFactoryV400State(), { workerId, leaseMs: 180_000 });
+    });
+    if (!claimed!.job) {
+      res.json({ executed: false, budgetBlocked: claimed!.budgetBlocked, recoveredIds: claimed!.recoveredIds, job: null, run: null });
+      return;
+    }
+    const job = claimed!.job;
+    try {
+      const run = await executeV400DagRun({
+        idea: job.idea,
+        customerZeroSlot: job.customerZeroSlot,
+        explicitIndustryId: job.industryId,
+        productNameOverride: job.productNameOverride,
+        useAi: job.useAi,
+        confirmFallback: job.confirmFallback,
+        actor: workerId,
+        env: process.env,
+      });
+      const { digest, evidence } = buildEvidenceFromRun(run, workerId);
+      let completed: ReturnType<typeof completeV410Job> | null = null;
+      await commitStorePatch(() => {
+        const st = ensureFactoryV400State();
+        st.runs.unshift(run);
+        if (st.runs.length > 40) st.runs = st.runs.slice(0, 40);
+        st.totalRunsCompleted += 1;
+        st.durableRegistryCount = st.runs.reduce((acc, r) => acc + r.artifacts.length, 0);
+        st.improvements.unshift(...createV400ImprovementProposals(run));
+        if (st.improvements.length > 100) st.improvements = st.improvements.slice(0, 100);
+        completed = completeV410Job(st, {
+          jobId: job.id,
+          workerId,
+          runId: run.id,
+          artifactDigest: digest,
+          evidence,
+        });
+      });
+      if (!completed!.ok) {
+        await commitStorePatch(() => {
+          failV410Job(ensureFactoryV400State(), { jobId: job.id, workerId, error: completed!.error || 'EVIDENCE_REJECTED', retryable: false });
+        });
+        res.status(422).json({ executed: true, ok: false, error: completed!.error, run });
+        return;
+      }
+      broadcastV400Event('run:updated', { runId: run.id, status: run.status, progressPct: run.progressPct });
+      res.json({ executed: true, ok: true, job: completed!.job, run, artifactDigest: digest });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'EXECUTION_FAILED';
+      await commitStorePatch(() => {
+        failV410Job(ensureFactoryV400State(), { jobId: job.id, workerId, error: msg, retryable: msg !== 'AI_FALLBACK_CONFIRMATION_REQUIRED' });
+      });
+      res.status(msg === 'AI_FALLBACK_CONFIRMATION_REQUIRED' ? 422 : 500).json({ executed: true, ok: false, error: msg });
+    }
   });
 
   app.post('/api/v400/setup/check-env', async (req: Request, res: Response) => {
