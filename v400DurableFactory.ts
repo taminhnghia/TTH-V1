@@ -737,12 +737,36 @@ export function evaluateV400IdeaFidelityGate(input: {
   const workflowStatus: V400IdeaFidelityCriterion['status'] =
     hasWorkflows ? 'PASS' : (spec.workflowsVi.length >= 1 ? 'PARTIAL' : 'FAIL');
 
-  // 7. UI archetype check (no coffee leakage on retail_chain)
+  // 7. Static route/artifact evidence: a declared archetype is not proof
+  // that the emitted files actually implement it. Does not certify visual UX.
+  const appText = files.find(f => f.relativePath === 'public/app.js')?.content || '';
+  const htmlText = files.find(f => f.relativePath === 'public/index.html')?.content || '';
+  const generatedRuntime = files
+    .filter(f => f.category === 'frontend' || f.category === 'backend')
+    .map(f => f.content).join('\n');
   const coffeeLeak = spec.industryId === 'retail_chain' && /(mộcbean|mocbean|espresso|arabica|robusta|rang xay)/i.test(combinedUi);
-  const uiStatus: V400IdeaFidelityCriterion['status'] = coffeeLeak ? 'FAIL' : 'PASS';
+  const intentIncludesCoffee = /cà\s*phê|coffee|roast(?:ery|ing)?|espresso|arabica|robusta|quán\s*cafe|café/i.test(spec.idea);
+  const foreignCoffeeSeed = spec.industryId === 'fnb' && !intentIncludesCoffee &&
+    /MOC10|Cầu Đất Arabica Honey|Xưởng Rang Mộc/i.test(generatedRuntime);
+  const missingSpecializedRoute = files.length > 0 && (
+    (spec.industryId === 'retail_chain' && (!files.some(f => f.relativePath === 'domain/retailEngine.mjs') ||
+      !/function renderBranches\(/.test(appText) || !/function renderInventory\(/.test(appText))) ||
+    (staticPortfolio && (!/id="cv"/.test(htmlText) || !/window\.print\(/.test(appText) ||
+      files.some(f => f.relativePath === 'domain/appEngine.mjs')))
+  );
+  const uiMismatch = coffeeLeak || foreignCoffeeSeed || missingSpecializedRoute;
+  const uiStatus: V400IdeaFidelityCriterion['status'] = uiMismatch ? 'FAIL' : files.length === 0 ? 'PARTIAL' : 'PASS';
   if (coffeeLeak) {
     mismatchReasonsVi.push('Phát hiện nội dung cà phê/MộcBean lọt vào ứng dụng retail_chain.');
     repairActionsVi.push('Đảm bảo v400UniversalGenerator.ts định tuyến retail_chain sang buildRetailChainFiles.');
+  }
+  if (foreignCoffeeSeed) {
+    mismatchReasonsVi.push('Ý tưởng dịch vụ ăn uống không yêu cầu cà phê, nhưng bundle chứa dữ liệu mẫu hoặc mã ưu đãi của template cà phê.');
+    repairActionsVi.push('Sinh bộ dữ liệu thực đơn, nội dung giao diện và nghiệp vụ phù hợp ý tưởng F&B; không tái dùng mẫu MộcBean.');
+  }
+  if (missingSpecializedRoute) {
+    mismatchReasonsVi.push('Bundle thiếu dấu hiệu triển khai UI chuyên ngành đã chọn; không xem tên archetype là bằng chứng chất lượng.');
+    repairActionsVi.push('Kiểm tra định tuyến và tệp đầu ra chuyên ngành trước khi chạy nghiệm thu trình duyệt.');
   }
 
   // 8. Language & bilingual check
@@ -815,16 +839,16 @@ export function evaluateV400IdeaFidelityGate(input: {
       labelVi: 'Kiến trúc UI đúng ngành',
       status: uiStatus,
       expectedVi: spec.layoutArchetype,
-      actualVi: coffeeLeak ? 'Bị lẫn template cà phê' : spec.layoutArchetype,
-      evidenceVi: coffeeLeak ? 'coffeeLeak=true' : 'coffeeLeak=false',
+      actualVi: uiMismatch ? 'Không khớp bundle chuyên ngành' : files.length === 0 ? 'Chưa có artifact' : spec.layoutArchetype,
+      evidenceVi: `staticArtifactCheck=true, coffeeLeak=${coffeeLeak}, foreignCoffeeSeed=${foreignCoffeeSeed}, missingSpecializedRoute=${missingSpecializedRoute}, browserVerified=${qa.playwrightVerified}`,
     },
     {
       id: 'language',
       labelVi: 'Ngôn ngữ & song ngữ',
       status: langStatus,
       expectedVi: wantsBilingual ? 'Song ngữ VI/EN' : 'Tiếng Việt chuẩn',
-      actualVi: wantsBilingual ? (hasLangToggle ? 'Có nút chuyển VI/EN' : 'Thiếu chuyển EN') : 'VI OK',
-      evidenceVi: `loc=${qa.localizationCheckPassed}`,
+      actualVi: wantsBilingual ? (hasLangToggle ? 'Có dấu hiệu chuyển VI/EN trong mã; cần kiểm tra nội dung hiển thị' : 'Thiếu chuyển EN') : 'Kiểm tra tĩnh chuỗi VI; cần kiểm tra nội dung hiển thị',
+      evidenceVi: `staticLocalization=${qa.localizationCheckPassed}, browserVerified=${qa.playwrightVerified}`,
     },
     {
       id: 'deploy_constraints',

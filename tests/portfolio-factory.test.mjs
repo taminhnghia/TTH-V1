@@ -49,3 +49,22 @@ test('Synthetic project label is retained and hostile markup is rendered as text
     assert.equal(context.injected, undefined);
   }
 });
+
+test('Static artifact check blocks wrong industry templates, not merely wrong route names', async () => {
+  const { evaluateV400IdeaFidelityGate } = await import('../v400DurableFactory.ts');
+  // Mock prior QA results to isolate this static regression; never claim browser verification.
+  const qa = {syntaxChecksPassed:true,unitTestsPassed:true,apiTestsPassed:true,securityScanPassed:true,securityFindings:[],rlsPolicyCheckPassed:true,localizationCheckPassed:true,playwrightVerified:false};
+  const retail = analyzeIdeaToSpec({idea:'Quản lý chuỗi cửa hàng đa chi nhánh và tồn kho, đơn hàng',explicitIndustryId:'retail_chain',productNameOverride:'Retail Example 360'});
+  const food = analyzeIdeaToSpec({idea:'Ứng dụng nhà hàng, thực đơn món Việt, chọn món và đặt món',explicitIndustryId:'fnb',productNameOverride:'Food Example'});
+  const coffee = analyzeIdeaToSpec({idea:'Ứng dụng quán cà phê, thực đơn cà phê và giỏ hàng',explicitIndustryId:'fnb',productNameOverride:'Coffee Example'});
+  const portfolio = analyzeIdeaToSpec({idea:'CV Example personal portfolio print PDF'});
+  const check = (spec, files) => evaluateV400IdeaFidelityGate({spec,files,qa}).criteria.find(x=>x.id==='ui_archetype');
+  assert.equal(check(retail,buildUniversalAppFiles(retail)).status,'PASS');
+  assert.equal(check(food,buildUniversalAppFiles(food)).status,'FAIL');
+  assert.match(check(food,buildUniversalAppFiles(food)).evidenceVi,/foreignCoffeeSeed=true/);
+  assert.equal(check(coffee,buildUniversalAppFiles(coffee)).status,'PASS');
+  assert.equal(check(portfolio,buildUniversalAppFiles(portfolio)).status,'PASS');
+  assert.equal(check(portfolio,buildUniversalAppFiles(retail)).status,'FAIL');
+  assert.equal(check(retail,buildUniversalAppFiles(portfolio)).status,'FAIL');
+  assert.equal(check(retail,[]).status,'PARTIAL');
+});
