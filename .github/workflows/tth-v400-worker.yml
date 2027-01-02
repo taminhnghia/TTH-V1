@@ -1,8 +1,8 @@
 # TIM TECH HUB V4.0.1 — Free-Tier Durable Factory Worker
-# Claims queued V4.0/V4.0.1 jobs safely outside serverless timeouts using
-# atomic lease, heartbeat, checkpoint, retry, cancellation, and quota checks.
-# Strictly free-tier (no paid runners, no auto-upgrades, isolated from secrets).
-name: TTH V4.0.1 Durable Worker
+# Runs a non-mutating queue safety check on the free GitHub runner.
+# Live execution is intentionally blocked until a real DAG executor is implemented.
+# Never mark placeholder jobs complete or mutate Production from a dry-run.
+name: TTH V4.0.1 Worker Safety Check
 
 on:
   workflow_dispatch:
