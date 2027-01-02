@@ -26,11 +26,14 @@ import type {
   HubStore,
   V400DagNode,
   V400DurableArtifact,
+  V400IdeaFidelityCriterion,
+  V400IdeaFidelityGate,
   V400ImprovementProposal,
   V400IndustryId,
   V400PortfolioReportSlot,
   V400ProductSpecification,
   V400QaSummary,
+  V400ReadinessFlags,
   V400RunRecord,
   V400ServiceReadinessItem,
   V400SignatureCriterion,
@@ -39,10 +42,13 @@ import type {
 } from './src/types.ts';
 import {
   V400_CUSTOMER_ZERO_IDEAS,
+  V400_CUSTOMER_ZERO_RESERVED_NAMES,
   V400_VERSION,
+  V401_ENGINE_VERSION,
   analyzeIdeaToSpec,
   enrichSpecWithGemini,
 } from './v400IdeaEngine.ts';
+import type { runGeminiGenerateContent } from './aiGateway.ts';
 import {
   type V400GeneratedFile,
   buildUniversalAppFiles,
@@ -167,10 +173,10 @@ export function buildV400ServiceReadiness(env: NodeJS.ProcessEnv): V400ServiceRe
       liveStatus: has('GEMINI_API_KEY') ? 'LIVE' : 'OFFLINE',
       envPresent: has('GEMINI_API_KEY'),
       requiredEnvNames: ['GEMINI_API_KEY'],
-      freeTierPlanVi: 'Theo hạn mức API key hiện có (pipeline hiện chạy chế độ deterministic template_fallback an toàn)',
+      freeTierPlanVi: 'Dùng chung adapter aiGateway.ts (ưu tiên model Flash miễn phí, không tự nâng cấp gói trả phí)',
       noteVi: has('GEMINI_API_KEY')
-        ? 'Phát hiện GEMINI_API_KEY trong môi trường. Pipeline V4.0 mặc định gắn nhãn trung thực template_fallback khi chưa gọi API LLM trực tiếp.'
-        : 'Chưa có GEMINI_API_KEY — hệ thống chạy đầy đủ ở chế độ template_fallback minh bạch.',
+        ? 'Phát hiện GEMINI_API_KEY. V4.0.1 gọi thật qua aiGateway.ts; nếu lỗi sẽ báo fallback_blocked chờ xác nhận.'
+        : 'Chưa có GEMINI_API_KEY — cần xác nhận nếu muốn chạy template_fallback.',
     },
   ];
 }
@@ -620,6 +626,220 @@ export function evaluateV400SignatureGate95(input: {
 }
 
 // ===========================================================================
+// V4.0.1: IDEA FIDELITY GATE & HONEST RELEASE READINESS FLAGS
+// ===========================================================================
+export function evaluateV400IdeaFidelityGate(input: {
+  spec: V400ProductSpecification;
+  files: V400GeneratedFile[];
+  qa: V400QaSummary;
+  customerZeroSlot?: V400RunRecord['customerZeroSlot'];
+  evaluatedAt?: string;
+}): V400IdeaFidelityGate {
+  const { spec, files, qa, customerZeroSlot } = input;
+  const mismatchReasonsVi: string[] = [];
+  const repairActionsVi: string[] = [];
+
+  const combinedUi = files
+    .filter((f) => f.relativePath.startsWith('public/') || f.relativePath === 'domain/retailEngine.mjs')
+    .map((f) => f.content)
+    .join('\n');
+  const combinedLower = combinedUi.toLowerCase();
+  const productLower = String(spec.productName || '').trim().toLowerCase();
+  const isPreset = Boolean(customerZeroSlot);
+
+  // 1. Brand name check (block Customer Zero leakage on non-preset runs)
+  const leakedReserved = !isPreset
+    ? Array.from(V400_CUSTOMER_ZERO_RESERVED_NAMES).filter((reserved) => {
+        const ideaHasReserved = spec.idea.toLowerCase().includes(reserved);
+        if (ideaHasReserved) return false;
+        return productLower === reserved || (reserved.length >= 8 && combinedLower.includes(reserved));
+      })
+    : [];
+  const brandInFiles = files.length === 0 || combinedLower.includes(productLower) || files.some((f) => f.content.toLowerCase().includes(productLower));
+  const brandStatus: V400IdeaFidelityCriterion['status'] =
+    leakedReserved.length > 0 ? 'FAIL' : (brandInFiles ? 'PASS' : 'PARTIAL');
+  if (leakedReserved.length > 0) {
+    mismatchReasonsVi.push(`Rò rỉ tên Customer Zero (${leakedReserved.join(', ')}) vào ý tưởng "${spec.productName}".`);
+    repairActionsVi.push('Cập nhật bộ trích xuất thương hiệu trong v400IdeaEngine.ts và chạy lại từ spec sạch.');
+  }
+
+  // 2. Industry classification check
+  const ideaLower = spec.idea.toLowerCase();
+  const looksRetailChain = /(chuỗi cửa hàng|đa chi nhánh|phân phối hàng tiêu dùng|hàng tiêu dùng|fmcg|retail chain|nhiều cửa hàng|công nợ|nhập xuất)/i.test(ideaLower);
+  const industryMismatch = looksRetailChain && spec.industryId !== 'retail_chain';
+  const confidence = typeof spec.industryConfidence === 'number' ? spec.industryConfidence : 0.75;
+  const industryStatus: V400IdeaFidelityCriterion['status'] = industryMismatch
+    ? 'FAIL'
+    : (confidence >= 0.5 ? 'PASS' : 'PARTIAL');
+  if (industryMismatch) {
+    mismatchReasonsVi.push(`Ý tưởng mang đặc trưng chuỗi cửa hàng/phân phối FMCG nhưng bị phân loại thành "${spec.industryId}".`);
+    repairActionsVi.push('Chọn ngành retail_chain hoặc điều chỉnh trọng số từ khóa trong classifyV400Industry.');
+  }
+
+  // 3. Target audience check
+  const hasAudience = Boolean(spec.targetAudienceVi && spec.targetAudienceVi.trim().length >= 8);
+  const audienceStatus: V400IdeaFidelityCriterion['status'] = hasAudience ? 'PASS' : 'FAIL';
+
+  // 4. Features / Requirement traceability coverage check
+  const matrix = spec.traceabilityMatrix || [];
+  const implementedCount = matrix.filter((m) => m.status === 'implemented').length;
+  const partialCount = matrix.filter((m) => m.status === 'partial').length;
+  const requirementCoveragePct = matrix.length > 0
+    ? Math.round(((implementedCount + partialCount * 0.5) / matrix.length) * 100)
+    : 100;
+  const featureStatus: V400IdeaFidelityCriterion['status'] =
+    matrix.length === 0 || requirementCoveragePct >= 80
+      ? 'PASS'
+      : (requirementCoveragePct >= 50 ? 'PARTIAL' : 'FAIL');
+  if (featureStatus === 'FAIL') {
+    mismatchReasonsVi.push(`Độ phủ yêu cầu nghiệp vụ quá thấp (${requirementCoveragePct}%).`);
+    repairActionsVi.push('Bổ sung màn hình/API chuyên ngành tương ứng với từng capability trong traceabilityMatrix.');
+  }
+
+  // 5. Data model check
+  const hasSql = files.length === 0 || files.some((f) => f.relativePath === 'db/schema.sql');
+  const entityCount = spec.entities.length;
+  const dataModelStatus: V400IdeaFidelityCriterion['status'] =
+    hasSql && entityCount >= 3 ? 'PASS' : (entityCount >= 2 ? 'PARTIAL' : 'FAIL');
+
+  // 6. Workflows check (each industry profile defines >= 1 end-to-end workflow chain)
+  const hasWorkflows = spec.workflowsVi.length >= 1 && (files.length === 0 || qa.unitTestsPassed);
+  const workflowStatus: V400IdeaFidelityCriterion['status'] =
+    hasWorkflows ? 'PASS' : (spec.workflowsVi.length >= 1 ? 'PARTIAL' : 'FAIL');
+
+  // 7. UI archetype check (no coffee leakage on retail_chain)
+  const coffeeLeak = spec.industryId === 'retail_chain' && /(mộcbean|mocbean|espresso|arabica|robusta|rang xay)/i.test(combinedUi);
+  const uiStatus: V400IdeaFidelityCriterion['status'] = coffeeLeak ? 'FAIL' : 'PASS';
+  if (coffeeLeak) {
+    mismatchReasonsVi.push('Phát hiện nội dung cà phê/MộcBean lọt vào ứng dụng retail_chain.');
+    repairActionsVi.push('Đảm bảo v400UniversalGenerator.ts định tuyến retail_chain sang buildRetailChainFiles.');
+  }
+
+  // 8. Language & bilingual check
+  const wantsBilingual = /(tiếng anh|english|song ngữ|bilingual)/i.test(ideaLower);
+  const hasLangToggle = !wantsBilingual || files.length === 0 || /langToggle|LANG_KEY|data-lang|\bEN\b/.test(combinedUi);
+  const langStatus: V400IdeaFidelityCriterion['status'] =
+    qa.localizationCheckPassed || files.length === 0
+      ? (hasLangToggle ? 'PASS' : 'PARTIAL')
+      : 'PARTIAL';
+
+  // 9. Deploy constraints check (free-tier, RLS, zero secrets)
+  const hasCriticalSec = qa.securityFindings.some((f) => f.severity === 'critical');
+  const deployOk = !hasCriticalSec && (files.length === 0 || qa.rlsPolicyCheckPassed);
+  const deployStatus: V400IdeaFidelityCriterion['status'] = deployOk ? 'PASS' : 'FAIL';
+  if (!deployOk) {
+    mismatchReasonsVi.push('Vi phạm ràng buộc bảo mật hoặc thiếu chính sách RLS.');
+  }
+
+  const criteria: V400IdeaFidelityCriterion[] = [
+    {
+      id: 'brand_name',
+      labelVi: 'Tên thương hiệu',
+      status: brandStatus,
+      expectedVi: spec.productName,
+      actualVi: leakedReserved.length > 0 ? `Rò rỉ: ${leakedReserved.join(', ')}` : (brandInFiles ? spec.productName : 'Chưa thấy trong bundle'),
+      evidenceVi: `brandSource=${spec.brandSource || 'unknown'}`,
+    },
+    {
+      id: 'industry',
+      labelVi: 'Ngành nghề',
+      status: industryStatus,
+      expectedVi: looksRetailChain ? 'retail_chain' : spec.industryId,
+      actualVi: `${spec.industryId} (${Math.round(confidence * 100)}%)`,
+      evidenceVi: `confidence=${Math.round(confidence * 100)}%`,
+    },
+    {
+      id: 'target_audience',
+      labelVi: 'Đối tượng người dùng',
+      status: audienceStatus,
+      expectedVi: 'Mô tả đối tượng cụ thể',
+      actualVi: spec.targetAudienceVi.slice(0, 80),
+      evidenceVi: `len=${spec.targetAudienceVi.length}`,
+    },
+    {
+      id: 'features',
+      labelVi: 'Độ phủ tính năng',
+      status: featureStatus,
+      expectedVi: '>= 80% yêu cầu từ ý tưởng gốc',
+      actualVi: `${requirementCoveragePct}% (${implementedCount}/${matrix.length || 1} implemented)`,
+      evidenceVi: `traceabilityItems=${matrix.length}`,
+    },
+    {
+      id: 'data_model',
+      labelVi: 'Mô hình dữ liệu',
+      status: dataModelStatus,
+      expectedVi: '>= 3 bảng + db/schema.sql',
+      actualVi: `${entityCount} bảng (${hasSql ? 'có SQL' : 'thiếu SQL'})`,
+      evidenceVi: spec.entities.slice(0, 5).map((e) => e.tableName).join(', '),
+    },
+    {
+      id: 'workflows',
+      labelVi: 'Quy trình nghiệp vụ',
+      status: workflowStatus,
+      expectedVi: 'Đủ luồng + unit test xanh',
+      actualVi: `${spec.workflowsVi.length} luồng • unitTest=${qa.unitTestsPassed}`,
+      evidenceVi: `unitTestExitCode=${qa.unitTestExitCode ?? 'n/a'}`,
+    },
+    {
+      id: 'ui_archetype',
+      labelVi: 'Kiến trúc UI đúng ngành',
+      status: uiStatus,
+      expectedVi: spec.layoutArchetype,
+      actualVi: coffeeLeak ? 'Bị lẫn template cà phê' : spec.layoutArchetype,
+      evidenceVi: coffeeLeak ? 'coffeeLeak=true' : 'coffeeLeak=false',
+    },
+    {
+      id: 'language',
+      labelVi: 'Ngôn ngữ & song ngữ',
+      status: langStatus,
+      expectedVi: wantsBilingual ? 'Song ngữ VI/EN' : 'Tiếng Việt chuẩn',
+      actualVi: wantsBilingual ? (hasLangToggle ? 'Có nút chuyển VI/EN' : 'Thiếu chuyển EN') : 'VI OK',
+      evidenceVi: `loc=${qa.localizationCheckPassed}`,
+    },
+    {
+      id: 'deploy_constraints',
+      labelVi: 'Ràng buộc triển khai & RLS',
+      status: deployStatus,
+      expectedVi: 'Free-tier, RLS bật, 0 lỗi critical',
+      actualVi: deployOk ? 'Đạt chuẩn an toàn' : 'Chưa đạt RLS/Security',
+      evidenceVi: `rls=${qa.rlsPolicyCheckPassed}, critical=${hasCriticalSec ? 1 : 0}`,
+    },
+  ];
+
+  const hasFail = criteria.some((c) => c.status === 'FAIL');
+  const hasPartial = criteria.some((c) => c.status === 'PARTIAL');
+  const matchedCount = criteria.filter((c) => c.status === 'PASS').length;
+  const status: V400IdeaFidelityGate['status'] = hasFail
+    ? 'MISMATCH_BLOCKED'
+    : (hasPartial ? 'PARTIAL_MATCH' : 'IDEA_MATCHED');
+
+  return {
+    engineVersion: V401_ENGINE_VERSION,
+    status,
+    matchedCount,
+    totalCount: criteria.length,
+    requirementCoveragePct,
+    mismatchReasonsVi,
+    repairActionsVi,
+    criteria,
+    evaluatedAt: input.evaluatedAt || new Date().toISOString(),
+  };
+}
+
+export function computeV400ReadinessFlags(input: {
+  dagNodes: V400DagNode[];
+  ideaFidelityGate: V400IdeaFidelityGate | undefined;
+  qa: V400QaSummary;
+  signatureGate: V400SignatureGate95;
+}): V400ReadinessFlags {
+  const dagCompleted = input.dagNodes.length > 0 && input.dagNodes.every((n) => n.status !== 'pending' && n.status !== 'running' && n.status !== 'failed');
+  const ideaMatched = input.ideaFidelityGate?.status === 'IDEA_MATCHED';
+  const qaPassed = input.qa.syntaxChecksPassed && input.qa.unitTestsPassed && input.qa.securityScanPassed && input.qa.rlsPolicyCheckPassed;
+  const releaseReady = dagCompleted && ideaMatched && qaPassed && input.signatureGate.status === 'PASSED_SIGNATURE';
+  return { dagCompleted, ideaMatched, qaPassed, releaseReady };
+}
+
+// ===========================================================================
 // Durable Artifact Persistence & Safe Read
 // ===========================================================================
 function toDurableArtifacts(runId: string, files: V400GeneratedFile[], now: string): V400DurableArtifact[] {
@@ -808,6 +1028,8 @@ export async function executeV400DagRun(params: {
   explicitIndustryId?: V400IndustryId | null;
   productNameOverride?: string | null;
   useAi?: boolean;
+  confirmFallback?: boolean;
+  geminiRunner?: typeof runGeminiGenerateContent;
   actor: string;
   env: NodeJS.ProcessEnv;
   now?: string;
@@ -831,10 +1053,25 @@ export async function executeV400DagRun(params: {
       idea: finalIdea,
       explicitIndustryId: resolvedIndustry,
       productNameOverride: preset?.productName || params.productNameOverride || null,
+      isCustomerZeroPreset: Boolean(preset),
       now: new Date(now),
     });
     if (params.useAi === true) {
-      spec = await enrichSpecWithGemini(spec, params.env);
+      spec = await enrichSpecWithGemini(spec, params.env, {
+        confirmFallback: params.confirmFallback === true,
+        geminiRunner: params.geminiRunner,
+      });
+      if (!params.confirmFallback && spec.aiExecution?.status === 'fallback_blocked') {
+        const err = new Error('AI_FALLBACK_CONFIRMATION_REQUIRED') as Error & {
+          code?: string;
+          aiExecution?: V400ProductSpecification['aiExecution'];
+          spec?: V400ProductSpecification;
+        };
+        err.code = 'AI_FALLBACK_CONFIRMATION_REQUIRED';
+        err.aiExecution = spec.aiExecution;
+        err.spec = spec;
+        throw err;
+      }
     }
 
     const runId = params.existingRunId || makeId('v400');
@@ -850,12 +1087,14 @@ export async function executeV400DagRun(params: {
     const run: V400RunRecord = {
       id: runId,
       schemaVersion: V400_VERSION,
+      engineVersion: V401_ENGINE_VERSION,
       idempotencyKey,
       customerZeroSlot: slot,
       spec,
       status: 'running',
       progressPct: 0,
       generationMode: spec.generationMode,
+      aiExecution: spec.aiExecution,
       demoDataLabeled: true,
       existingProjectsTouched: false,
       productionMutated: false,
@@ -1077,7 +1316,21 @@ export async function executeV400DagRun(params: {
       await runWave(w);
     }
 
-    const hasFailed = run.dagNodes.some((n) => n.status === 'failed');
+    run.ideaFidelityGate = evaluateV400IdeaFidelityGate({
+      spec,
+      files: generatedFiles,
+      qa: run.qa,
+      customerZeroSlot: slot,
+      evaluatedAt: new Date().toISOString(),
+    });
+    run.readinessFlags = computeV400ReadinessFlags({
+      dagNodes: run.dagNodes,
+      ideaFidelityGate: run.ideaFidelityGate,
+      qa: run.qa,
+      signatureGate: run.signatureGate,
+    });
+
+    const hasFailed = run.dagNodes.some((n) => n.status === 'failed') || run.ideaFidelityGate.status === 'MISMATCH_BLOCKED';
     if (hasFailed) {
       run.status = 'failed';
     } else if (run.blockersVi.length > 0) {
@@ -1093,7 +1346,7 @@ export async function executeV400DagRun(params: {
       at: run.completedAt,
       level: hasFailed ? 'error' : 'success',
       agentCode: 'QA',
-      messageVi: `Hoàn tất ${run.dagNodes.length} agent • ${run.artifacts.length} tệp • syntax=${run.qa.syntaxChecksPassed} • unit=${run.qa.unitTestsPassed} • security=${run.qa.securityScanPassed} • Gate=${run.signatureGate.status}.`,
+      messageVi: `Hoàn tất ${run.dagNodes.length} agent • ${run.artifacts.length} tệp • AI=${run.generationMode} • Fidelity=${run.ideaFidelityGate.status} • Gate=${run.signatureGate.status}.`,
     });
 
     return run;
@@ -1130,6 +1383,9 @@ export function controlV400Run(
 }
 
 export function approveV400OwnerGate(run: V400RunRecord, actor: string): V400RunRecord {
+  if (run.ideaFidelityGate && run.ideaFidelityGate.status !== 'IDEA_MATCHED') {
+    throw new Error(`IDEA_FIDELITY_NOT_MATCHED:${run.ideaFidelityGate.status}`);
+  }
   const now = new Date().toISOString();
   run.ownerApprovedBy = actor;
   run.ownerApprovedAt = now;
@@ -1140,7 +1396,7 @@ export function approveV400OwnerGate(run: V400RunRecord, actor: string): V400Run
     at: now,
     level: 'success',
     agentCode: 'PD',
-    messageVi: `Owner ${actor} đã phê duyệt cổng bàn giao sandbox V4.0 (chưa triển khai production thật).`,
+    messageVi: `Owner ${actor} đã phê duyệt cổng bàn giao sandbox V4.0.1 (chưa triển khai production thật).`,
   });
   return run;
 }
@@ -1164,10 +1420,37 @@ export function buildV400HandoffMarkdown(run: V400RunRecord): string {
     '## 1. Đặc tả sản phẩm',
     '',
     `- **Ý tưởng gốc:** ${run.spec.idea}`,
+    `- **Engine Version:** \`${run.engineVersion || run.schemaVersion}\``,
+    `- **Nguồn thương hiệu:** \`${run.spec.brandSource || 'industry_generic'}\` • **Độ tin cậy ngành:** ${Math.round((run.spec.industryConfidence ?? 1) * 100)}%`,
+    `- **AI Execution:** status=\`${run.aiExecution?.status || 'not_requested'}\` • model=\`${run.aiExecution?.model || '—'}\` • latency=\`${run.aiExecution?.latencyMs ?? '—'}ms\` • error=\`${run.aiExecution?.errorCode || '—'}\``,
+    ...(run.aiExecution?.fallbackReasonVi ? [`- **Lý do fallback:** ${safeVal(run.aiExecution.fallbackReasonVi)}`] : []),
+    `- **Readiness Flags:** DAG_COMPLETED=\`${run.readinessFlags?.dagCompleted ?? true}\` • IDEA_MATCHED=\`${run.readinessFlags?.ideaMatched ?? false}\` • QA_PASSED=\`${run.readinessFlags?.qaPassed ?? false}\` • RELEASE_READY=\`${run.readinessFlags?.releaseReady ?? false}\``,
     `- **Đối tượng khách hàng:** ${run.spec.targetAudienceVi}`,
     `- **Mô hình kinh doanh:** ${run.spec.businessModelVi}`,
     `- **Thực thể dữ liệu:** ${run.spec.entities.map((e) => `\`${e.tableName}\``).join(', ')}`,
     `- **Hệ màu / Font:** Light \`${run.spec.brand.lightAccent}\` / Dark \`${run.spec.brand.darkAccent}\` / \`${run.spec.brand.displayFont}\``,
+    '',
+    '## 1b. Idea Fidelity Gate (V4.0.1)',
+    '',
+    ...(run.ideaFidelityGate
+      ? [
+          `- **Trạng thái:** \`${run.ideaFidelityGate.status}\` (${run.ideaFidelityGate.matchedCount}/${run.ideaFidelityGate.totalCount}) • **Độ phủ yêu cầu:** ${run.ideaFidelityGate.requirementCoveragePct}%`,
+          '',
+          '| Tiêu chí | Trạng thái | Kỳ vọng | Thực tế |',
+          '| :--- | :--- | :--- | :--- |',
+          ...run.ideaFidelityGate.criteria.map((c) => `| ${safeVal(c.labelVi)} | \`${c.status}\` | ${safeVal(c.expectedVi)} | ${safeVal(c.actualVi)} |`),
+          '',
+        ]
+      : ['- Chưa đánh giá Idea Fidelity Gate.', '']),
+    '## 1c. Ma trận truy vết yêu cầu (Requirement Traceability Matrix)',
+    '',
+    ...(run.spec.traceabilityMatrix && run.spec.traceabilityMatrix.length > 0
+      ? [
+          '| ID | Yêu cầu | Màn hình | Bảng DB | API | RBAC | Trạng thái |',
+          '| :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
+          ...run.spec.traceabilityMatrix.map((m) => `| \`${m.id}\` | ${safeVal(m.requirementVi)} | ${safeVal(m.screenVi)} | \`${m.entityTable}\` | \`${m.apiEndpoint}\` | ${safeVal(m.roleAccess)} | \`${m.status}\` |`),
+        ]
+      : ['- Không có dữ liệu ma trận truy vết.']),
     '',
     '## 2. Kết quả 18 AI Agent (DAG 6 Wave)',
     '',

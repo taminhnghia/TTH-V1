@@ -1,15 +1,20 @@
-# TIM TECH HUB V4.0 — Free-Tier Durable Execution Worker Blueprint
-# Runs queued V4.0 verification & artifact checks outside serverless request limits.
-# Strictly opt-in via workflow_dispatch or scheduled cron (no paid runners).
-name: TTH V4.0 Durable Worker
+# TIM TECH HUB V4.0.1 — Free-Tier Durable Factory Worker
+# Claims queued V4.0/V4.0.1 jobs safely outside serverless timeouts using
+# atomic lease, heartbeat, checkpoint, retry, cancellation, and quota checks.
+# Strictly free-tier (no paid runners, no auto-upgrades, isolated from secrets).
+name: TTH V4.0.1 Durable Worker
 
 on:
   workflow_dispatch:
     inputs:
       slot:
-        description: 'Customer Zero slot or ALL (A_REAL_ESTATE | B_COFFEE_ECOMMERCE | C_EDUCATION | ALL)'
+        description: 'Customer Zero slot or ALL (A_REAL_ESTATE | B_COFFEE_ECOMMERCE | C_EDUCATION | D_RETAIL_CHAIN | ALL)'
         required: false
         default: 'ALL'
+      dry_run:
+        description: 'Dry-run mode (true = local queue & check only; false = claim remote queue)'
+        required: false
+        default: 'true'
   schedule:
     # 01:30 UTC (08:30 VN), 06:30 UTC (13:30 VN), 14:00 UTC (21:00 VN)
     - cron: '30 1,6 * * *'
@@ -19,11 +24,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: tth-v400-worker
+  group: tth-v401-durable-worker
   cancel-in-progress: false
 
 jobs:
-  verify-and-snapshot:
+  durable-worker-cycle:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -42,7 +47,17 @@ jobs:
       - name: TypeScript & Production Build
         run: npm run lint && npm run build
 
-      - name: Smoke & Reliability Suites (55 tests)
+      - name: Smoke & Reliability Suites
         run: npm test && npm run test:reliability
         env:
           APP_MODE: experience
+
+      - name: Execute Durable Queue Worker (Lease / Heartbeat / Checkpoint / Quota)
+        run: node scripts/v400-worker.mjs
+        env:
+          TTH_WORKER_DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
+          TTH_WORKER_MAX_JOBS: '3'
+          TTH_LEASE_MS: '120000'
+          TTH_GLOBAL_TOKEN_BUDGET: '500000'
+          TTH_API_BASE_URL: ${{ vars.TTH_API_BASE_URL }}
+          TTH_WORKER_TOKEN: ${{ secrets.TTH_WORKER_TOKEN }}

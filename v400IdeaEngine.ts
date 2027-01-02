@@ -10,13 +10,52 @@
 
 import crypto from 'node:crypto';
 import type {
+  V400AiExecutionMeta,
   V400EntitySpec,
   V400IndustryId,
   V400LayoutArchetype,
   V400ProductSpecification,
+  V400RequirementTraceItem,
 } from './src/types.ts';
+import {
+  GatewayError,
+  getConfiguredGeminiModel,
+  runGeminiGenerateContent,
+} from './aiGateway.ts';
 
 export const V400_VERSION = '4.0.0';
+export const V401_ENGINE_VERSION = '4.0.1';
+
+/** Names reserved strictly for Customer Zero presets — NEVER leaked onto custom user ideas. */
+export const V400_CUSTOMER_ZERO_RESERVED_NAMES = new Set([
+  'vietmarket realty',
+  'mộcbean roastery',
+  'mocbean roastery',
+  'lumia academy',
+]);
+
+const GENERIC_INDUSTRY_NAMES: Record<V400IndustryId, string> = {
+  realestate: 'PropertyDesk Studio',
+  ecommerce: 'ShopFlow Studio',
+  education: 'EduCore Workspace',
+  travel: 'JourneyDesk VN',
+  fnb: 'TableOps POS',
+  recruitment: 'HireFlow ATS',
+  logistics: 'RouteOps Hub',
+  manufacturing: 'PlantCore MES',
+  enterprise_admin: 'CoreDesk Admin',
+  crm: 'ClientFlow CRM',
+  erp: 'LedgerCore ERP',
+  marketplace: 'MultiVendor Hub',
+  affiliate: 'PartnerTrack Hub',
+  professional_services: 'ServiceDesk VN',
+  media: 'EditorialCore CMS',
+  finance: 'FinLedger Core',
+  project_management: 'SprintBoard VN',
+  saas: 'CloudSuite Core',
+  retail_chain: 'RetailChain OS',
+  custom: 'CustomApp Studio',
+};
 
 export interface V400IndustryProfileDef {
   id: V400IndustryId;
@@ -530,33 +569,373 @@ export const V400_INDUSTRY_PROFILES_20: V400IndustryProfileDef[] = [
   },
 ];
 
-export function detectV400Industry(idea: string, explicitId?: V400IndustryId | null): V400IndustryProfileDef {
+/**
+ * Weighted contextual phrase rules so specific multi-branch retail / FMCG ideas
+ * (e.g. "NOVA Retail 360: chuỗi cửa hàng và phân phối hàng tiêu dùng") NEVER get
+ * hijacked by a generic keyword like "cửa hàng" matching `ecommerce`.
+ */
+const WEIGHTED_INDUSTRY_SIGNALS: Array<{ id: V400IndustryId; rules: Array<{ re: RegExp; weight: number; label: string }> }> = [
+  {
+    id: 'retail_chain',
+    rules: [
+      { re: /chuỗi\s+(cửa hàng|bán lẻ|siêu thị|điểm bán|phân phối)/i, weight: 9, label: 'chuỗi cửa hàng/bán lẻ' },
+      { re: /retail\s*chain|multi[- ]?branch|chain\s*management/i, weight: 9, label: 'retail chain' },
+      { re: /phân phối\s+hàng\s+tiêu\s+dùng|hàng\s+tiêu\s+dùng|fmcg/i, weight: 8, label: 'phân phối hàng tiêu dùng/FMCG' },
+      { re: /nhiều\s+cửa\s+hàng|đa\s+chi\s+nhánh|theo\s+từng\s+chi\s+nhánh|chi\s+nhánh/i, weight: 6, label: 'đa chi nhánh' },
+      { re: /điều\s+chuyển\s+(tồn\s+)?kho|nhập\s+xuất\s+hàng|nhà\s+cung\s+cấp/i, weight: 5, label: 'nhập xuất/điều chuyển/NCC' },
+      { re: /công\s+nợ/i, weight: 4, label: 'công nợ' },
+      { re: /\bretail\b|điểm\s+bán|\bpos\b/i, weight: 3, label: 'retail/POS' },
+      { re: /tồn\s+kho|nhân\s+viên|phân\s+quyền/i, weight: 2, label: 'tồn kho/nhân sự/phân quyền' },
+    ],
+  },
+  {
+    id: 'ecommerce',
+    rules: [
+      { re: /thương\s+mại\s+điện\s+tử|e-?commerce/i, weight: 8, label: 'thương mại điện tử' },
+      { re: /cà\s+phê|rang\s+xay|roastery|coffee|mộc\s*bean/i, weight: 8, label: 'cà phê/rang xay' },
+      { re: /giỏ\s+hàng|cart|checkout|thanh\s+toán\s+online|cod/i, weight: 6, label: 'giỏ hàng/checkout' },
+      { re: /mã\s+khuyến\s+mãi|khuyến\s+mãi|voucher|coupon/i, weight: 4, label: 'khuyến mãi' },
+      { re: /bán\s+(hàng\s+)?trực\s+tuyến|gian\s+hàng\s+online|shop\s+online/i, weight: 6, label: 'bán hàng trực tuyến' },
+      { re: /thực\s+phẩm|đơn\s+hàng/i, weight: 1, label: 'thực phẩm/đơn hàng' },
+      { re: /cửa\s+hàng/i, weight: 1, label: 'cửa hàng (trọng số thấp)' },
+    ],
+  },
+  {
+    id: 'realestate',
+    rules: [
+      { re: /bất\s+động\s+sản|real\s*estate|property/i, weight: 9, label: 'bất động sản' },
+      { re: /căn\s+hộ|chung\s+cư|nhà\s+phố|rổ\s+căn/i, weight: 7, label: 'căn hộ/dự án nhà ở' },
+      { re: /tỷ\s+lệ\s+hấp\s+thụ|dự\s+án\s+nhà\s+ở|môi\s+giới/i, weight: 6, label: 'môi giới/hấp thụ' },
+    ],
+  },
+  {
+    id: 'education',
+    rules: [
+      { re: /khóa\s+học|giáo\s+dục|đào\s+tạo|academy|lms|edtech/i, weight: 9, label: 'giáo dục/khóa học' },
+      { re: /học\s+viên|lịch\s+học|đăng\s+ký\s+học|giảng\s+viên|trung\s+tâm\s+đào\s+tạo/i, weight: 7, label: 'học viên/lịch học' },
+    ],
+  },
+  {
+    id: 'fnb',
+    rules: [
+      { re: /nhà\s+hàng|quán\s+ăn|f&b|trà\s+sữa|bistro|restaurant/i, weight: 9, label: 'F&B/nhà hàng' },
+      { re: /thực\s+đơn|menu|đặt\s+bàn|bếp/i, weight: 5, label: 'thực đơn/bàn' },
+    ],
+  },
+  {
+    id: 'travel',
+    rules: [
+      { re: /du\s+lịch|lữ\s+hành|tour|khách\s+sạn|resort|đặt\s+phòng|hotel|travel/i, weight: 8, label: 'du lịch/khách sạn' },
+    ],
+  },
+  {
+    id: 'recruitment',
+    rules: [
+      { re: /tuyển\s+dụng|ứng\s+viên|việc\s+làm|hiring|recruitment|ats|job\s*board/i, weight: 8, label: 'tuyển dụng/ATS' },
+    ],
+  },
+  {
+    id: 'logistics',
+    rules: [
+      { re: /logistics|vận\s+tải|vận\s+đơn|điều\s+phối\s+xe|đội\s+xe|shipper|shipment/i, weight: 8, label: 'logistics/vận tải' },
+      { re: /kho\s+bãi|warehouse|giao\s+hàng/i, weight: 3, label: 'kho bãi/giao hàng' },
+    ],
+  },
+  {
+    id: 'manufacturing',
+    rules: [
+      { re: /sản\s+xuất|nhà\s+máy|lệnh\s+sản\s+xuất|manufacturing|\bmes\b|\bbom\b|\boee\b/i, weight: 8, label: 'sản xuất/MES' },
+    ],
+  },
+  {
+    id: 'finance',
+    rules: [
+      { re: /tài\s+chính|dòng\s+tiền|thu\s+chi|ngân\s+sách|cashflow|ledger|kế\s+toán/i, weight: 7, label: 'tài chính/dòng tiền' },
+      { re: /công\s+nợ|hóa\s+đơn/i, weight: 2, label: 'công nợ/hóa đơn' },
+    ],
+  },
+  {
+    id: 'crm',
+    rules: [
+      { re: /\bcrm\b|chăm\s+sóc\s+khách\s+hàng|khách\s+hàng\s+tiềm\s+năng|\blead\b|pipeline/i, weight: 8, label: 'CRM/lead' },
+    ],
+  },
+  {
+    id: 'erp',
+    rules: [
+      { re: /\berp\b|tài\s+nguyên\s+doanh\s+nghiệp|sổ\s+cái|kế\s+toán\s+kho/i, weight: 8, label: 'ERP' },
+    ],
+  },
+  {
+    id: 'marketplace',
+    rules: [
+      { re: /marketplace|sàn\s+giao\s+dịch|đa\s+người\s+bán/i, weight: 8, label: 'marketplace' },
+    ],
+  },
+  {
+    id: 'affiliate',
+    rules: [
+      { re: /affiliate|tiếp\s+thị\s+liên\s+kết|cộng\s+tác\s+viên|referral/i, weight: 8, label: 'affiliate' },
+    ],
+  },
+  {
+    id: 'professional_services',
+    rules: [
+      { re: /phòng\s+khám|nha\s+khoa|luật|tư\s+vấn|đặt\s+lịch\s+tư\s+vấn|agency/i, weight: 7, label: 'dịch vụ chuyên nghiệp' },
+    ],
+  },
+  {
+    id: 'media',
+    rules: [
+      { re: /truyền\s+thông|báo\s+chí|tạp\s+chí|tin\s+tức|podcast|blog|\bcms\b/i, weight: 7, label: 'media/CMS' },
+    ],
+  },
+  {
+    id: 'project_management',
+    rules: [
+      { re: /quản\s+lý\s+dự\s+án|kanban|sprint|roadmap|công\s+việc/i, weight: 7, label: 'quản lý dự án' },
+    ],
+  },
+  {
+    id: 'saas',
+    rules: [
+      { re: /\bsaas\b|thuê\s+bao|subscription|multi[- ]?tenant/i, weight: 6, label: 'SaaS' },
+    ],
+  },
+  {
+    id: 'enterprise_admin',
+    rules: [
+      { re: /quản\s+trị\s+doanh\s+nghiệp|nội\s+bộ|phê\s+duyệt|hành\s+chính|intranet/i, weight: 6, label: 'quản trị nội bộ' },
+    ],
+  },
+];
+
+export interface IndustryClassificationResult {
+  profile: V400IndustryProfileDef;
+  confidence: number;
+  candidates: Array<{ id: V400IndustryId; score: number; matchedKeywords: string[] }>;
+}
+
+export function classifyV400Industry(idea: string, explicitId?: V400IndustryId | null): IndustryClassificationResult {
   if (explicitId) {
     const found = V400_INDUSTRY_PROFILES_20.find((p) => p.id === explicitId);
-    if (found) return found;
+    if (found) {
+      return {
+        profile: found,
+        confidence: 1,
+        candidates: [{ id: found.id, score: 100, matchedKeywords: ['explicit_user_selection'] }],
+      };
+    }
   }
   const clean = String(idea || '').trim();
-  for (const p of V400_INDUSTRY_PROFILES_20) {
-    if (p.id === 'custom') continue;
-    if (p.keywords.test(clean)) return p;
+  const scored: Array<{ id: V400IndustryId; score: number; matchedKeywords: string[] }> = [];
+
+  for (const entry of WEIGHTED_INDUSTRY_SIGNALS) {
+    let score = 0;
+    const matchedKeywords: string[] = [];
+    for (const rule of entry.rules) {
+      if (rule.re.test(clean)) {
+        score += rule.weight;
+        matchedKeywords.push(rule.label);
+      }
+    }
+    if (score > 0) scored.push({ id: entry.id, score, matchedKeywords });
   }
-  return V400_INDUSTRY_PROFILES_20.find((p) => p.id === 'custom')!;
+
+  scored.sort((a, b) => b.score - a.score);
+  if (scored.length === 0) {
+    const fallback = V400_INDUSTRY_PROFILES_20.find((p) => p.id === 'custom')!;
+    return { profile: fallback, confidence: 0.25, candidates: [{ id: 'custom', score: 1, matchedKeywords: ['fallback_default'] }] };
+  }
+
+  const top = scored[0];
+  const second = scored[1]?.score || 0;
+  const marginBonus = top.score > second ? Math.min(0.25, (top.score - second) / 20) : 0;
+  const strength = Math.min(0.74, top.score / 18);
+  const confidence = Number(Math.min(0.99, Math.max(0.35, strength + marginBonus)).toFixed(2));
+  const profile = V400_INDUSTRY_PROFILES_20.find((p) => p.id === top.id) || V400_INDUSTRY_PROFILES_20.find((p) => p.id === 'custom')!;
+  return { profile, confidence, candidates: scored.slice(0, 5) };
+}
+
+export function detectV400Industry(idea: string, explicitId?: V400IndustryId | null): V400IndustryProfileDef {
+  return classifyV400Industry(idea, explicitId).profile;
+}
+
+/**
+ * Extracts explicit user-requested brand/product names (e.g. "NOVA Retail 360")
+ * without ever polluting custom projects with Customer Zero names.
+ */
+export function extractBrandNameFromIdea(idea: string): { name: string | null; source: 'user_explicit' | 'custom_extracted' | null } {
+  const text = String(idea || '').trim();
+  if (!text) return { name: null, source: null };
+
+  const patterns: RegExp[] = [
+    /(?:thương hiệu|tên thương hiệu|tên sản phẩm|tên ứng dụng|tên app|brand(?:\s+name)?|gọi là)\s*[:\-–—]?\s*["“”']?([A-Za-z0-9À-ỹ][A-Za-z0-9À-ỹ\s._-]{1,42}?)(?=["“”']?(?:[.,;\n]|$|\s+(?:quản lý|ứng dụng|web|app|cho|tại|giúp|với|và|là|hỗ trợ|gồm)))/i,
+    /["“”]([A-ZÀ-Ỹ][A-Za-z0-9À-ỹ\s._-]{2,40})["“”]/,
+    /^\s*([A-Z][A-Za-z0-9À-ỹ]{1,24}(?:\s+[A-Z0-9][A-Za-z0-9À-ỹ.-]*){0,3})\s*[:\-–—]\s+/,
+    /\b([A-Z]{2,}(?:\s+[A-Z][A-Za-z0-9]+){1,2}(?:\s+\d{2,4})?)\b/,
+  ];
+
+  for (let i = 0; i < patterns.length; i++) {
+    const m = text.match(patterns[i]);
+    const raw = m?.[1]?.trim().replace(/[:.,;—–-]+$/, '').trim();
+    if (!raw || raw.length < 2 || raw.length > 48) continue;
+    // Skip generic Vietnamese/English prompt openings
+    if (/^(Tạo|Xây dựng|Làm|Thiết kế|Web App|App|Ứng dụng|Hệ thống|Nền tảng|Một|Build|Create)$/i.test(raw)) continue;
+    return { name: raw, source: i === 0 || i === 1 ? 'user_explicit' : 'custom_extracted' };
+  }
+  return { name: null, source: null };
+}
+
+export function extractCapabilitiesFromIdea(idea: string, industryId: V400IndustryId): string[] {
+  const s = String(idea || '').toLowerCase();
+  const caps = new Set<string>();
+  const checks: Array<[string, RegExp]> = [
+    ['multi_branch', /nhiều\s+cửa\s+hàng|chi\s+nhánh|chuỗi\s+cửa\s+hàng|đa\s+chi\s+nhánh|branch/i],
+    ['suppliers', /nhà\s+cung\s+cấp|supplier|vendor/i],
+    ['products', /sản\s+phẩm|hàng\s+tiêu\s+dùng|hàng\s+hóa|sku|product/i],
+    ['inventory', /tồn\s+kho|kiểm\s+kê|kho\s+hàng|inventory|stock/i],
+    ['stock_movements', /nhập\s+xuất|điều\s+chuyển|chuyển\s+kho|nhập\s+kho|xuất\s+kho|transfer/i],
+    ['orders', /đơn\s+hàng|order/i],
+    ['debts', /công\s+nợ|phải\s+thu|phải\s+trả|debt/i],
+    ['customers', /khách\s+hàng|customer/i],
+    ['staff', /nhân\s+viên|nhân\s+sự|staff/i],
+    ['rbac', /phân\s+quyền|vai\s+trò|rbac|permission/i],
+    ['branch_reports', /báo\s+cáo.*chi\s+nhánh|doanh\s+thu.*chi\s+nhánh|báo\s+cáo\s+doanh\s+thu|report/i],
+    ['bilingual_vi_en', /tiếng\s+việt.*tiếng\s+anh|vi.*en|bilingual|song\s+ngữ/i],
+    ['dark_mode', /sáng\s*tối|light\s*\/?\s*dark|dark\s*mode/i],
+    ['cart_checkout', /giỏ\s+hàng|cart|checkout|khuyến\s+mãi/i],
+    ['courses_enroll', /khóa\s+học|học\s+viên|lịch\s+học|đăng\s+ký/i],
+    ['property_units', /căn\s+hộ|bất\s+động\s+sản|dự\s+án/i],
+  ];
+  for (const [key, re] of checks) {
+    if (re.test(s)) caps.add(key);
+  }
+  if (caps.size === 0) {
+    if (industryId === 'retail_chain') {
+      ['multi_branch', 'suppliers', 'products', 'inventory', 'stock_movements', 'orders', 'debts', 'customers', 'staff', 'rbac', 'branch_reports'].forEach((c) => caps.add(c));
+    } else if (industryId === 'ecommerce') {
+      ['products', 'cart_checkout', 'orders', 'inventory', 'customers'].forEach((c) => caps.add(c));
+    } else if (industryId === 'education') {
+      ['courses_enroll'].forEach((c) => caps.add(c));
+    } else if (industryId === 'realestate') {
+      ['property_units', 'customers'].forEach((c) => caps.add(c));
+    } else {
+      caps.add('core_crud');
+    }
+  }
+  return Array.from(caps);
+}
+
+const CAPABILITY_TRACE_SPECS: Record<string, {
+  labelVi: string;
+  screenVi: string;
+  uiComponent: string;
+  entityTable: string;
+  apiEndpoint: string;
+  businessRuleVi: string;
+  roleAccess: string;
+  testCoverageRef: string;
+}> = {
+  multi_branch: { labelVi: 'Quản lý nhiều cửa hàng / chi nhánh', screenVi: 'Chi nhánh', uiComponent: 'renderBranches()', entityTable: 'branches', apiEndpoint: 'POST /api/retail/branches', businessRuleVi: 'Tạo chi nhánh mới tự khởi tạo tồn kho cho toàn bộ SKU.', roleAccess: 'owner', testCoverageRef: 'tests/app.test.mjs#addBranch' },
+  suppliers: { labelVi: 'Quản lý nhà cung cấp', screenVi: 'Nhà cung cấp', uiComponent: 'renderSuppliers()', entityTable: 'suppliers', apiEndpoint: 'GET /api/retail', businessRuleVi: 'Theo dõi lead time, SKU cung ứng và công nợ phải trả.', roleAccess: 'owner, branch_manager, warehouse', testCoverageRef: 'tests/app.test.mjs#suppliers' },
+  products: { labelVi: 'Quản lý sản phẩm hàng tiêu dùng (SKU)', screenVi: 'Kho & SP', uiComponent: 'renderInventory()', entityTable: 'products', apiEndpoint: 'GET /api/retail', businessRuleVi: 'Hiển thị giá bán, định mức cảnh báo và tổng tồn toàn chuỗi.', roleAccess: 'all_roles', testCoverageRef: 'tests/app.test.mjs#products' },
+  inventory: { labelVi: 'Theo dõi tồn kho theo từng chi nhánh', screenVi: 'Kho & SP', uiComponent: 'renderInventory()', entityTable: 'branch_inventory', apiEndpoint: 'GET /api/retail', businessRuleVi: 'Cảnh báo trực quan khi tồn kho dưới ngưỡng reorderPoint.', roleAccess: 'all_roles', testCoverageRef: 'tests/app.test.mjs#inventory' },
+  stock_movements: { labelVi: 'Nhập xuất hàng & điều chuyển tồn kho', screenVi: 'Nhập/Xuất/Chuyển', uiComponent: 'renderMovements()', entityTable: 'stock_movements', apiEndpoint: 'POST /api/retail/movements', businessRuleVi: 'Trừ kho nguồn + cộng kho đích nguyên tử, chặn tồn kho âm.', roleAccess: 'owner, branch_manager, warehouse', testCoverageRef: 'tests/app.test.mjs#applyStockMovement' },
+  orders: { labelVi: 'Quản lý đơn hàng theo chi nhánh', screenVi: 'Đơn hàng', uiComponent: 'renderOrders()', entityTable: 'orders', apiEndpoint: 'POST /api/retail/orders', businessRuleVi: 'Tạo đơn trừ tồn chi nhánh, cộng doanh thu và tùy chọn ghi nợ.', roleAccess: 'owner, branch_manager, cashier', testCoverageRef: 'tests/app.test.mjs#createBranchOrder' },
+  debts: { labelVi: 'Quản lý công nợ phải thu / phải trả', screenVi: 'Công nợ', uiComponent: 'renderDebts()', entityTable: 'debts', apiEndpoint: 'POST /api/retail/debts/:id/pay', businessRuleVi: 'Thu/trả từng phần tự chuyển trạng thái open/partial/paid.', roleAccess: 'owner, branch_manager', testCoverageRef: 'tests/app.test.mjs#payDebt' },
+  customers: { labelVi: 'Quản lý khách hàng & hạn mức nợ', screenVi: 'Khách hàng', uiComponent: 'renderCustomers()', entityTable: 'customers', apiEndpoint: 'GET /api/retail', businessRuleVi: 'Phân nhóm B2B Sỉ / Key Account / VIP và theo dõi số đơn.', roleAccess: 'owner, branch_manager, cashier', testCoverageRef: 'tests/app.test.mjs#customers' },
+  staff: { labelVi: 'Quản lý nhân viên theo chi nhánh', screenVi: 'Nhân sự & RBAC', uiComponent: 'renderStaff()', entityTable: 'staff', apiEndpoint: 'GET /api/retail', businessRuleVi: 'Gán nhân viên vào chi nhánh phụ trách và vai trò tương ứng.', roleAccess: 'owner', testCoverageRef: 'tests/app.test.mjs#staff' },
+  rbac: { labelVi: 'Phân quyền vai trò (RBAC)', screenVi: 'Nhân sự & RBAC + Role Switcher', uiComponent: '#role-select', entityTable: 'staff', apiEndpoint: 'db/AUTH_RBAC.md', businessRuleVi: 'Thu ngân bị khóa điều chuyển kho & công nợ; chỉ Chủ chuỗi tạo chi nhánh.', roleAccess: 'owner (config)', testCoverageRef: 'db/AUTH_RBAC.md + UI role gate' },
+  branch_reports: { labelVi: 'Báo cáo doanh thu theo từng chi nhánh', screenVi: 'Tổng quan & Báo cáo', uiComponent: 'renderReports() + renderBarChart()', entityTable: 'branches', apiEndpoint: 'GET /api/reports/retail.csv', businessRuleVi: 'Biểu đồ SVG so sánh chi nhánh + xuất CSV chống formula injection.', roleAccess: 'owner, branch_manager', testCoverageRef: 'tests/app.test.mjs#buildBranchReportCsv' },
+  bilingual_vi_en: { labelVi: 'Hỗ trợ song ngữ Việt / Anh', screenVi: 'Topbar', uiComponent: '#lang-btn', entityTable: 'ui_state', apiEndpoint: 'client', businessRuleVi: 'Chuyển đổi tức thì toàn bộ nhãn điều hướng và thao tác VI ↔ EN.', roleAccess: 'all_roles', testCoverageRef: 'Playwright VI/EN check' },
+  dark_mode: { labelVi: 'Chế độ sáng / tối (Light/Dark)', screenVi: 'Topbar', uiComponent: '#theme-btn', entityTable: 'ui_state', apiEndpoint: 'public/styles.css', businessRuleVi: 'Token màu riêng cho sáng và tối đạt tương phản chuẩn.', roleAccess: 'all_roles', testCoverageRef: 'Signature Gate brand_ui' },
+  cart_checkout: { labelVi: 'Giỏ hàng, mã khuyến mãi & COD', screenVi: 'Cửa hàng & Giỏ', uiComponent: 'renderCart()', entityTable: 'orders', apiEndpoint: 'POST /api/orders', businessRuleVi: 'Áp mã giảm giá và trừ tồn kho ngay khi đặt đơn.', roleAccess: 'customer/operator', testCoverageRef: 'tests/app.test.mjs#orders' },
+  courses_enroll: { labelVi: 'Tìm khóa học & đăng ký giữ chỗ', screenVi: 'Khám phá & Đăng ký', uiComponent: 'renderEnroll()', entityTable: 'enrollments', apiEndpoint: 'POST /api/enroll', businessRuleVi: 'Ghi danh trừ sĩ số seatsLeft đúng 1 chỗ.', roleAccess: 'student/admin', testCoverageRef: 'tests/app.test.mjs#enroll' },
+  property_units: { labelVi: 'Dự án & rổ căn hộ BĐS', screenVi: 'Dự án & Căn hộ', uiComponent: 'renderUnits()', entityTable: 'units', apiEndpoint: 'PATCH /api/units/:id', businessRuleVi: 'Đổi trạng thái rổ căn và cập nhật tỷ lệ hấp thụ.', roleAccess: 'owner/operator', testCoverageRef: 'tests/app.test.mjs#units' },
+  core_crud: { labelVi: 'Quản lý danh mục & báo cáo cơ bản', screenVi: 'Tổng quan', uiComponent: 'render()', entityTable: 'records', apiEndpoint: 'POST /api/records', businessRuleVi: 'CRUD cơ bản có kiểm tra hợp lệ dữ liệu.', roleAccess: 'owner/operator', testCoverageRef: 'tests/app.test.mjs#addRecord' },
+};
+
+export function buildRequirementTraceabilityMatrix(
+  capabilities: string[],
+  industryId: V400IndustryId,
+  source: 'original_idea' | 'ai_extracted' = 'original_idea'
+): V400RequirementTraceItem[] {
+  const retailImplemented = new Set([
+    'multi_branch', 'suppliers', 'products', 'inventory', 'stock_movements',
+    'orders', 'debts', 'customers', 'staff', 'rbac', 'branch_reports',
+    'bilingual_vi_en', 'dark_mode',
+  ]);
+  const ecomImplemented = new Set(['products', 'inventory', 'orders', 'customers', 'cart_checkout', 'bilingual_vi_en', 'dark_mode']);
+  const eduImplemented = new Set(['courses_enroll', 'bilingual_vi_en', 'dark_mode']);
+  const reImplemented = new Set(['property_units', 'customers', 'bilingual_vi_en', 'dark_mode']);
+
+  return capabilities.map((cap, idx) => {
+    const def = CAPABILITY_TRACE_SPECS[cap] || CAPABILITY_TRACE_SPECS.core_crud;
+    let status: 'implemented' | 'partial' | 'missing' = 'missing';
+    if (industryId === 'retail_chain') status = retailImplemented.has(cap) ? 'implemented' : 'partial';
+    else if (industryId === 'ecommerce' || industryId === 'fnb' || industryId === 'marketplace') status = ecomImplemented.has(cap) ? 'implemented' : 'partial';
+    else if (industryId === 'education' || industryId === 'professional_services') status = eduImplemented.has(cap) ? 'implemented' : 'partial';
+    else if (industryId === 'realestate') status = reImplemented.has(cap) ? 'implemented' : 'partial';
+    else status = cap === 'core_crud' ? 'implemented' : 'partial';
+
+    return {
+      id: `REQ-${String(idx + 1).padStart(2, '0')}`,
+      capabilityKey: cap,
+      requirementVi: def.labelVi,
+      source,
+      screenVi: def.screenVi,
+      uiComponent: def.uiComponent,
+      entityTable: def.entityTable,
+      apiEndpoint: def.apiEndpoint,
+      businessRuleVi: def.businessRuleVi,
+      roleAccess: def.roleAccess,
+      testCoverageRef: def.testCoverageRef,
+      status,
+    };
+  });
 }
 
 export function analyzeIdeaToSpec(params: {
   idea: string;
   explicitIndustryId?: V400IndustryId | null;
   productNameOverride?: string | null;
+  isCustomerZeroPreset?: boolean;
   env?: NodeJS.ProcessEnv;
   now?: Date;
 }): V400ProductSpecification {
   const idea = String(params.idea || '').trim();
-  const profile = detectV400Industry(idea, params.explicitIndustryId);
-  const env = params.env || process.env;
-  const hasAiKey = Boolean((env.GEMINI_API_KEY || '').trim());
+  const classification = classifyV400Industry(idea, params.explicitIndustryId);
+  const profile = classification.profile;
   const id = `spec-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
 
-  const shortClean = params.productNameOverride?.trim() || profile.defaultProductName;
+  // Brand resolution priority:
+  // 1. Explicit override (preset or UI override)
+  // 2. Extracted brand from the user's idea (e.g. "NOVA Retail 360")
+  // 3. Neutral industry generic name (NEVER Customer Zero preset name like MộcBean Roastery!)
+  let productName = '';
+  let brandSource: V400ProductSpecification['brandSource'] = 'industry_generic';
+  const override = params.productNameOverride?.trim();
+  if (override) {
+    productName = override;
+    brandSource = params.isCustomerZeroPreset ? 'customer_zero_preset' : 'user_explicit';
+  } else {
+    const extracted = extractBrandNameFromIdea(idea);
+    if (extracted.name) {
+      productName = extracted.name;
+      brandSource = extracted.source || 'custom_extracted';
+    } else {
+      const generic = GENERIC_INDUSTRY_NAMES[profile.id] || 'CustomApp Studio';
+      productName = V400_CUSTOMER_ZERO_RESERVED_NAMES.has(generic.toLowerCase())
+        ? `${profile.nameEn} Studio`
+        : generic;
+      brandSource = 'industry_generic';
+    }
+  }
+
+  const requiredCapabilities = extractCapabilitiesFromIdea(idea, profile.id);
+  const traceabilityMatrix = buildRequirementTraceabilityMatrix(requiredCapabilities, profile.id, 'original_idea');
+
   const clarifyingQuestionsVi: string[] = [];
   if (idea.length < 20) {
     clarifyingQuestionsVi.push('Bạn muốn ưu tiên chạy nội bộ trước hay mở cho khách hàng đăng ký công khai?');
@@ -565,13 +944,60 @@ export function analyzeIdeaToSpec(params: {
     clarifyingQuestionsVi.push('Bạn muốn dùng môi trường sandbox hay cổng thanh toán thật (cần Owner phê duyệt riêng)?');
   }
 
+  const entities = profile.id === 'retail_chain'
+    ? [
+        { id: 'branches', tableName: 'branches', labelVi: 'Chi nhánh', labelEn: 'Branches', fields: [{ name: 'name', type: 'text' as const, labelVi: 'Chi nhánh', labelEn: 'Branch' }, { name: 'city', type: 'text' as const, labelVi: 'Khu vực', labelEn: 'City' }, { name: 'revenue', type: 'currency' as const, labelVi: 'Doanh thu', labelEn: 'Revenue' }] },
+        { id: 'suppliers', tableName: 'suppliers', labelVi: 'Nhà cung cấp', labelEn: 'Suppliers', fields: [{ name: 'name', type: 'text' as const, labelVi: 'Nhà cung cấp', labelEn: 'Supplier' }, { name: 'payable', type: 'currency' as const, labelVi: 'Phải trả', labelEn: 'Payable' }] },
+        { id: 'products', tableName: 'products', labelVi: 'Sản phẩm', labelEn: 'Products', fields: [{ name: 'sku', type: 'text' as const, labelVi: 'SKU', labelEn: 'SKU' }, { name: 'salePrice', type: 'currency' as const, labelVi: 'Giá bán', labelEn: 'Price' }] },
+        { id: 'branch_inventory', tableName: 'branch_inventory', labelVi: 'Tồn kho chi nhánh', labelEn: 'Branch Inventory', fields: [{ name: 'branchId', type: 'text' as const, labelVi: 'Chi nhánh', labelEn: 'Branch' }, { name: 'qty', type: 'number' as const, labelVi: 'Tồn', labelEn: 'Qty' }] },
+        { id: 'stock_movements', tableName: 'stock_movements', labelVi: 'Nhập/Xuất/Chuyển', labelEn: 'Stock Movements', fields: [{ name: 'type', type: 'status' as const, labelVi: 'Loại', labelEn: 'Type' }, { name: 'qty', type: 'number' as const, labelVi: 'SL', labelEn: 'Qty' }] },
+        { id: 'orders', tableName: 'orders', labelVi: 'Đơn hàng', labelEn: 'Orders', fields: [{ name: 'branchId', type: 'text' as const, labelVi: 'Chi nhánh', labelEn: 'Branch' }, { name: 'total', type: 'currency' as const, labelVi: 'Tổng', labelEn: 'Total' }] },
+        { id: 'debts', tableName: 'debts', labelVi: 'Công nợ', labelEn: 'Debts', fields: [{ name: 'kind', type: 'status' as const, labelVi: 'Loại', labelEn: 'Kind' }, { name: 'remainingAmount', type: 'currency' as const, labelVi: 'Còn lại', labelEn: 'Remaining' }] },
+        { id: 'customers', tableName: 'customers', labelVi: 'Khách hàng', labelEn: 'Customers', fields: [{ name: 'name', type: 'text' as const, labelVi: 'Khách', labelEn: 'Customer' }, { name: 'debtLimit', type: 'currency' as const, labelVi: 'Hạn mức', labelEn: 'Limit' }] },
+        { id: 'staff', tableName: 'staff', labelVi: 'Nhân viên & RBAC', labelEn: 'Staff & RBAC', fields: [{ name: 'name', type: 'text' as const, labelVi: 'Nhân viên', labelEn: 'Staff' }, { name: 'role', type: 'status' as const, labelVi: 'Vai trò', labelEn: 'Role' }] },
+      ]
+    : profile.entities.map((e) => ({ ...e, fields: [...e.fields] }));
+
+  const featuresVi = profile.id === 'retail_chain'
+    ? [
+        'Quản lý đa chi nhánh & so sánh doanh thu',
+        'Quản lý nhà cung cấp & công nợ phải trả',
+        'Danh mục sản phẩm FMCG & ma trận tồn kho từng chi nhánh',
+        'Phiếu nhập hàng, xuất kho & điều chuyển nội bộ nguyên tử',
+        'Quản lý đơn hàng chi nhánh & ghi nợ tự động',
+        'Sổ công nợ phải thu / phải trả & thu/trả từng phần',
+        'Khách hàng, nhân viên & phân quyền vai trò RBAC',
+        'Báo cáo doanh thu theo chi nhánh & xuất CSV an toàn',
+      ]
+    : [...profile.featuresVi];
+
+  const aiExecution: V400AiExecutionMeta = {
+    requested: false,
+    status: 'not_requested',
+    model: null,
+    selectionSource: null,
+    latencyMs: null,
+    errorCode: null,
+    fallbackReasonVi: null,
+    remediationVi: null,
+    tokensIn: null,
+    tokensOut: null,
+    executedAt: null,
+  };
+
   return {
     id,
     idea: idea || `Tạo ứng dụng ${profile.nameVi}`,
-    productName: shortClean,
+    productName,
+    brandSource,
     industryId: profile.id,
     industryNameVi: profile.nameVi,
     industryNameEn: profile.nameEn,
+    industryConfidence: classification.confidence,
+    industryCandidates: classification.candidates,
+    requiredCapabilities,
+    traceabilityMatrix,
+    aiExecution,
     layoutArchetype: profile.layoutArchetype,
     marketVi: profile.marketVi,
     targetAudienceVi: profile.targetAudienceVi,
@@ -581,26 +1007,33 @@ export function analyzeIdeaToSpec(params: {
     competitorNoteVi: 'Chưa kết nối công cụ khảo sát đối thủ trực tuyến — giữ ghi chú định tính cục bộ, không bịa số liệu thị trường.',
     marketResearchMode: 'heuristic_local',
     workflowsVi: [...profile.workflowsVi],
-    entities: profile.entities.map((e) => ({ ...e, fields: [...e.fields] })),
-    roles: [
-      { roleKey: 'owner', labelVi: 'Chủ sở hữu', permissionsVi: ['toàn quyền quản trị', 'phê duyệt phát hành', 'xem báo cáo'] },
-      { roleKey: 'operator', labelVi: 'Vận hành', permissionsVi: ['tạo/sửa dữ liệu nghiệp vụ', 'xử lý đơn/hồ sơ', 'xuất CSV'] },
-      { roleKey: 'viewer', labelVi: 'Chỉ xem', permissionsVi: ['xem tổng quan', 'tìm kiếm', 'không chỉnh sửa'] },
-    ],
-    featuresVi: [...profile.featuresVi],
+    entities,
+    roles: profile.id === 'retail_chain'
+      ? [
+          { roleKey: 'owner', labelVi: 'Chủ chuỗi', permissionsVi: ['toàn quyền', 'thêm chi nhánh', 'phê duyệt phát hành', 'xuất CSV'] },
+          { roleKey: 'branch_manager', labelVi: 'Cửa hàng trưởng', permissionsVi: ['tạo đơn', 'điều chuyển kho', 'thu/trả công nợ', 'xem báo cáo'] },
+          { roleKey: 'warehouse', labelVi: 'Thủ kho', permissionsVi: ['nhập kho', 'xuất kho', 'điều chuyển tồn kho'] },
+          { roleKey: 'cashier', labelVi: 'Thu ngân', permissionsVi: ['tạo đơn bán lẻ', 'xem tồn kho'] },
+        ]
+      : [
+          { roleKey: 'owner', labelVi: 'Chủ sở hữu', permissionsVi: ['toàn quyền quản trị', 'phê duyệt phát hành', 'xem báo cáo'] },
+          { roleKey: 'operator', labelVi: 'Vận hành', permissionsVi: ['tạo/sửa dữ liệu nghiệp vụ', 'xử lý đơn/hồ sơ', 'xuất CSV'] },
+          { roleKey: 'viewer', labelVi: 'Chỉ xem', permissionsVi: ['xem tổng quan', 'tìm kiếm', 'không chỉnh sửa'] },
+        ],
+    featuresVi,
     integrationsRecommended: [...profile.integrationsRecommended],
     estimatedMonthlyCostUsd: 0,
     costPlanVi: 'Ưu tiên gói miễn phí: GitHub Free + Actions, Vercel Hobby, Supabase Free (DB chính), Neon Free (LAB độc lập).',
     acceptanceCriteriaVi: [
-      'Giao diện thuần tiếng Việt khi chọn VI, không trộn tiếng Anh vào nhãn người dùng.',
+      `Đúng tên thương hiệu "${productName}" và đúng ngành "${profile.nameVi}".`,
+      'Giao diện thuần tiếng Việt khi chọn VI (song ngữ VI/EN khi yêu cầu), hỗ trợ Light/Dark mode.',
       'Hoạt động ổn định trên desktop 1440px và mobile 390px, không tràn ngang.',
-      'Có trạng thái đang tải, rỗng, lỗi và hỗ trợ Light/Dark mode đầy đủ.',
       'Kiểm tra cú pháp, kiểm thử tự động, quét bảo mật tĩnh và kiểm tra RLS đạt 100%.',
       'Toàn bộ dữ liệu mẫu gắn nhãn DEMO rõ ràng, không chạm dự án hiện hữu.',
     ],
     clarifyingQuestionsVi,
     brand: { ...profile.brand },
-    generationMode: hasAiKey ? 'template_fallback' : 'template_fallback',
+    generationMode: 'template_fallback',
     createdAt: (params.now || new Date()).toISOString(),
   };
 }
@@ -624,67 +1057,168 @@ export const V400_CUSTOMER_ZERO_IDEAS = {
     productName: 'Lumia Academy',
     idea: 'Tạo Web App tìm kiếm khóa học, quản lý trung tâm đào tạo, học viên, lịch học, đăng ký khóa học và báo cáo.',
   },
+  D_RETAIL_CHAIN: {
+    slot: 'D_RETAIL_CHAIN' as const,
+    industryId: 'retail_chain' as V400IndustryId,
+    productName: 'NOVA Retail 360',
+    idea: 'Tạo Web App quản lý chuỗi cửa hàng và phân phối hàng tiêu dùng tại Việt Nam, thương hiệu NOVA Retail 360. Quản lý nhiều cửa hàng, nhà cung cấp, sản phẩm, tồn kho, nhập xuất hàng, đơn hàng, công nợ, khách hàng, nhân viên, phân quyền và báo cáo doanh thu theo từng chi nhánh. Hỗ trợ tiếng Việt và tiếng Anh, chế độ sáng tối.',
+  },
+};
+
+function sanitizeSecretText(msg: string, secret?: string): string {
+  let clean = String(msg || '');
+  if (secret && secret.length >= 6) clean = clean.replaceAll(secret, '[REDACTED]');
+  clean = clean.replace(/AIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]');
+  return clean.slice(0, 260);
+}
+
+const GEMINI_SPEC_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    productName: { type: 'STRING' },
+    industryId: { type: 'STRING' },
+    targetAudienceVi: { type: 'STRING' },
+    businessModelVi: { type: 'STRING' },
+    taglineVi: { type: 'STRING' },
+    userNeedsVi: { type: 'ARRAY', items: { type: 'STRING' } },
+    workflowsVi: { type: 'ARRAY', items: { type: 'STRING' } },
+    featuresVi: { type: 'ARRAY', items: { type: 'STRING' } },
+  },
+  required: ['targetAudienceVi', 'businessModelVi', 'taglineVi', 'userNeedsVi', 'featuresVi'],
 };
 
 /**
- * Optional, timeout-bounded AI enrichment using @google/genai (`gemini-helium`).
- * Strictly opt-in (`useAi: true`) to protect free-tier quota.
- * Never fabricates live market research metrics (`marketResearchMode` stays
- * `heuristic_local` unless external search grounding is configured).
+ * Shared Real Gemini Provider Adapter — delegates to `aiGateway.ts`
+ * `runGeminiGenerateContent` (same adapter verified by One-Time Setup on
+ * `gemini-3.5-flash-lite`, zero hardcoded `gemini-helium`, zero paid upgrades).
+ * Never reports `ai_provider` without a genuine validated JSON response.
  */
 export async function enrichSpecWithGemini(
   base: V400ProductSpecification,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: {
+    timeoutMs?: number;
+    confirmFallback?: boolean;
+    geminiRunner?: typeof runGeminiGenerateContent;
+  }
 ): Promise<V400ProductSpecification> {
+  const startedAt = Date.now();
+  const configuredModel = getConfiguredGeminiModel();
+  const runner = options?.geminiRunner || runGeminiGenerateContent;
   const apiKey = env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return { ...base, generationMode: 'template_fallback' };
+
+  if (!apiKey && !options?.geminiRunner) {
+    const aiExecution: V400AiExecutionMeta = {
+      requested: true,
+      status: options?.confirmFallback ? 'fallback_confirmed' : 'fallback_blocked',
+      model: configuredModel,
+      selectionSource: null,
+      latencyMs: Date.now() - startedAt,
+      errorCode: 'NOT_CONFIGURED',
+      fallbackReasonVi: 'GEMINI_API_KEY chưa được cấu hình trên máy chủ.',
+      remediationVi: 'Thêm GEMINI_API_KEY vào biến môi trường server rồi thử lại (không cần nâng cấp gói trả phí).',
+      tokensIn: null,
+      tokensOut: null,
+      executedAt: new Date().toISOString(),
+    };
+    return { ...base, generationMode: 'template_fallback', aiExecution };
+  }
 
   try {
-    const { GoogleGenAI } = await import('@google/genai');
-    const ai = new GoogleGenAI({ apiKey });
     const prompt = [
-      'Bạn là Chuyên viên Phân tích Nghiệp vụ của TIM TECH HUB V4.0.',
-      'Hãy làm giàu đặc tả sản phẩm bằng tiếng Việt thuần nhất (KHÔNG bịa số liệu thị trường/đối thủ).',
-      `Ý tưởng: ${base.idea}`,
-      `Ngành nghề: ${base.industryNameVi}`,
-      'Trả về JSON duy nhất gồm các trường: targetAudienceVi (string), businessModelVi (string), taglineVi (string), userNeedsVi (string[3]), featuresVi (string[5]).',
+      'Bạn là Chuyên viên Phân tích Nghiệp vụ của TIM TECH HUB V4.0.1.',
+      'Hãy trả về đặc tả sản phẩm đầy đủ bằng tiếng Việt thuần nhất (KHÔNG bịa số liệu thị trường/đối thủ).',
+      `Ý tưởng gốc: ${base.idea}`,
+      `Tên thương hiệu bắt buộc giữ nguyên: ${base.productName}`,
+      `Ngành nghề đã phân loại: ${base.industryId} (${base.industryNameVi})`,
+      `Các năng lực yêu cầu: ${(base.requiredCapabilities || []).join(', ')}`,
+      'Chỉ trả về JSON hợp lệ theo schema yêu cầu.',
     ].join('\n');
 
-    const response = await Promise.race([
-      ai.interactions.create({
-        model: 'gemini-helium',
-        input: prompt,
-      }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('GEMINI_TIMEOUT')), 12_000)),
-    ]);
+    const result = await runner({
+      model: configuredModel || undefined,
+      prompt,
+      system: 'Return strictly structured JSON matching the provided schema in concise Vietnamese. Never invent fake market numbers or rename explicit user brands.',
+      responseJsonSchema: GEMINI_SPEC_SCHEMA,
+      maxOutputTokens: 900,
+      temperature: 0.2,
+      timeoutMs: options?.timeoutMs ?? 15_000,
+    });
 
-    const rawText = (response as { output?: Array<{ text?: string }>; outputs?: Array<{ text?: string }> }).outputs?.[0]?.text
-      || (response as { output?: Array<{ text?: string }> }).output?.[0]?.text
-      || '';
+    const rawText = String(result.text || '').trim();
     const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return { ...base, generationMode: 'template_fallback' };
+    if (!jsonMatch) {
+      throw new GatewayError({
+        code: 'INVALID_RESPONSE',
+        httpStatus: 200,
+        message: 'Gemini không trả về JSON đặc tả hợp lệ.',
+        remediation: 'Thử lại hoặc xác nhận dùng template fallback.',
+        retryable: false,
+      });
+    }
+
     const parsed = JSON.parse(jsonMatch[0]) as {
+      productName?: string;
+      industryId?: string;
       targetAudienceVi?: string;
       businessModelVi?: string;
       taglineVi?: string;
       userNeedsVi?: string[];
+      workflowsVi?: string[];
       featuresVi?: string[];
+    };
+
+    if (!parsed.targetAudienceVi || !Array.isArray(parsed.featuresVi) || parsed.featuresVi.length === 0) {
+      throw new GatewayError({
+        code: 'INVALID_RESPONSE',
+        httpStatus: 200,
+        message: 'Phản hồi JSON từ Gemini thiếu trường bắt buộc (targetAudienceVi / featuresVi).',
+        remediation: 'Thử lại hoặc xác nhận chuyển sang template fallback.',
+        retryable: false,
+      });
+    }
+
+    // Protect explicit user brand & Customer Zero presets from AI renaming!
+    const preserveBrand =
+      base.brandSource === 'user_explicit' ||
+      base.brandSource === 'customer_zero_preset' ||
+      base.brandSource === 'custom_extracted';
+    const nextProductName = preserveBrand
+      ? base.productName
+      : (typeof parsed.productName === 'string' &&
+          parsed.productName.trim().length >= 2 &&
+          !V400_CUSTOMER_ZERO_RESERVED_NAMES.has(parsed.productName.trim().toLowerCase())
+          ? parsed.productName.trim()
+          : base.productName);
+
+    const aiExecution: V400AiExecutionMeta = {
+      requested: true,
+      status: 'success',
+      model: result.model || configuredModel || 'gemini-auto',
+      selectionSource: result.selectionSource || 'auto_discovery',
+      latencyMs: typeof result.latencyMs === 'number' ? result.latencyMs : (Date.now() - startedAt),
+      errorCode: null,
+      fallbackReasonVi: null,
+      remediationVi: null,
+      tokensIn: result.inputTokens ?? null,
+      tokensOut: result.outputTokens ?? null,
+      executedAt: new Date().toISOString(),
     };
 
     return {
       ...base,
-      targetAudienceVi: typeof parsed.targetAudienceVi === 'string' && parsed.targetAudienceVi.trim()
-        ? parsed.targetAudienceVi.trim()
-        : base.targetAudienceVi,
+      productName: nextProductName,
+      targetAudienceVi: String(parsed.targetAudienceVi).trim() || base.targetAudienceVi,
       businessModelVi: typeof parsed.businessModelVi === 'string' && parsed.businessModelVi.trim()
         ? parsed.businessModelVi.trim()
         : base.businessModelVi,
       userNeedsVi: Array.isArray(parsed.userNeedsVi) && parsed.userNeedsVi.length > 0
-        ? parsed.userNeedsVi.map(String).slice(0, 5)
+        ? parsed.userNeedsVi.map(String).slice(0, 6)
         : base.userNeedsVi,
-      featuresVi: Array.isArray(parsed.featuresVi) && parsed.featuresVi.length > 0
-        ? parsed.featuresVi.map(String).slice(0, 8)
-        : base.featuresVi,
+      workflowsVi: Array.isArray(parsed.workflowsVi) && parsed.workflowsVi.length > 0
+        ? parsed.workflowsVi.map(String).slice(0, 5)
+        : base.workflowsVi,
+      featuresVi: parsed.featuresVi.map(String).slice(0, 10),
       brand: {
         ...base.brand,
         taglineVi: typeof parsed.taglineVi === 'string' && parsed.taglineVi.trim()
@@ -693,9 +1227,33 @@ export async function enrichSpecWithGemini(
       },
       marketResearchMode: 'ai_enriched',
       generationMode: 'ai_provider',
+      aiExecution,
     };
-  } catch {
-    return { ...base, generationMode: 'template_fallback' };
+  } catch (err: unknown) {
+    const isGw = err instanceof GatewayError;
+    const errorCode = isGw ? err.code : 'AI_PROVIDER_ERROR';
+    const rawMsg = isGw ? err.message : (err instanceof Error ? err.message : String(err));
+    const remediation = isGw
+      ? err.remediation
+      : 'Kiểm tra trạng thái Gemini trong One-Time Setup hoặc xác nhận dùng template fallback.';
+    const aiExecution: V400AiExecutionMeta = {
+      requested: true,
+      status: options?.confirmFallback ? 'fallback_confirmed' : 'fallback_blocked',
+      model: configuredModel,
+      selectionSource: configuredModel ? 'env_override' : 'auto_discovery',
+      latencyMs: Date.now() - startedAt,
+      errorCode,
+      fallbackReasonVi: sanitizeSecretText(rawMsg, apiKey),
+      remediationVi: sanitizeSecretText(remediation, apiKey),
+      tokensIn: null,
+      tokensOut: null,
+      executedAt: new Date().toISOString(),
+    };
+    return {
+      ...base,
+      generationMode: 'template_fallback',
+      aiExecution,
+    };
   }
 }
 

@@ -197,6 +197,7 @@ import {
   V400_CUSTOMER_ZERO_IDEAS,
   V400_INDUSTRY_PROFILES_20,
   V400_VERSION,
+  V401_ENGINE_VERSION,
   analyzeIdeaToSpec,
   enrichSpecWithGemini,
 } from './v400IdeaEngine.ts';
@@ -207,9 +208,11 @@ import {
   buildV400HandoffMarkdown,
   buildV400PortfolioReportSlots,
   buildV400ServiceReadiness,
+  computeV400ReadinessFlags,
   controlV400Run,
   createDefaultFactoryV400State,
   createV400ImprovementProposals,
+  evaluateV400IdeaFidelityGate,
   evaluateV400SignatureGate95,
   executeV400DagRun,
   prepareV400PortfolioReportSlot,
@@ -15754,6 +15757,7 @@ export function createApp(options?: {
     const dagBlueprint = buildV400DagNodes();
     res.json({
       schemaVersion: V400_VERSION,
+      engineVersion: V401_ENGINE_VERSION,
       industries: V400_INDUSTRY_PROFILES_20.map((p) => ({
         id: p.id,
         nameVi: p.nameVi,
@@ -15800,10 +15804,22 @@ export function createApp(options?: {
       ? req.body.productName.trim()
       : null;
     let spec = analyzeIdeaToSpec({ idea, explicitIndustryId, productNameOverride });
-    if (Boolean(req.body?.useAi) === true) {
-      spec = await enrichSpecWithGemini(spec, process.env);
+    const useAi = Boolean(req.body?.useAi) === true;
+    const confirmFallback = Boolean(req.body?.confirmFallback) === true;
+    if (useAi) {
+      spec = await enrichSpecWithGemini(spec, process.env, { confirmFallback });
+      if (!confirmFallback && spec.aiExecution?.status === 'fallback_blocked') {
+        res.status(422).json({
+          schemaVersion: V400_VERSION,
+          engineVersion: V401_ENGINE_VERSION,
+          error: 'AI_FALLBACK_CONFIRMATION_REQUIRED',
+          aiExecution: spec.aiExecution,
+          spec,
+        });
+        return;
+      }
     }
-    res.json({ schemaVersion: V400_VERSION, spec });
+    res.json({ schemaVersion: V400_VERSION, engineVersion: V401_ENGINE_VERSION, spec });
   });
 
   const executeAndPersistV400Run = async (params: {
@@ -15813,6 +15829,7 @@ export function createApp(options?: {
     productNameOverride?: string | null;
     forceNew?: boolean;
     useAi?: boolean;
+    confirmFallback?: boolean;
     actor: string;
     role: string;
   }) => {
@@ -15827,6 +15844,7 @@ export function createApp(options?: {
       explicitIndustryId: params.explicitIndustryId || null,
       productNameOverride: params.productNameOverride || null,
       useAi: params.useAi === true,
+      confirmFallback: params.confirmFallback === true,
       actor: params.actor,
       env: process.env,
       onNodeEvent: (r, node) => {
@@ -15855,7 +15873,7 @@ export function createApp(options?: {
         resourceType: 'project',
         resourceId: run.id,
         resourceName: run.spec.productName,
-        detail: `industry=${run.spec.industryId}, status=${run.status}, artifacts=${run.artifacts.length}, syntax=${run.qa.syntaxChecksPassed}, unit=${run.qa.unitTestsPassed}, sec=${run.qa.securityScanPassed}`,
+        detail: `industry=${run.spec.industryId}, mode=${run.generationMode}, fidelity=${run.ideaFidelityGate?.status || 'n/a'}, status=${run.status}, artifacts=${run.artifacts.length}`,
         severity: 'info',
       });
     });
@@ -15882,12 +15900,24 @@ export function createApp(options?: {
         productNameOverride: typeof req.body?.productName === 'string' ? req.body.productName : null,
         forceNew: Boolean(req.body?.forceNew),
         useAi: Boolean(req.body?.useAi),
+        confirmFallback: Boolean(req.body?.confirmFallback),
         actor,
         role,
       });
-      res.status(result.idempotent ? 200 : 201).json({ schemaVersion: V400_VERSION, ...result });
+      res.status(result.idempotent ? 200 : 201).json({ schemaVersion: V400_VERSION, engineVersion: V401_ENGINE_VERSION, ...result });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'ERROR';
+      const e = err as Error & { code?: string; aiExecution?: unknown; spec?: unknown };
+      if (e.code === 'AI_FALLBACK_CONFIRMATION_REQUIRED' || e.message === 'AI_FALLBACK_CONFIRMATION_REQUIRED') {
+        res.status(422).json({
+          schemaVersion: V400_VERSION,
+          engineVersion: V401_ENGINE_VERSION,
+          error: 'AI_FALLBACK_CONFIRMATION_REQUIRED',
+          aiExecution: e.aiExecution || null,
+          specPreview: e.spec || null,
+        });
+        return;
+      }
+      const msg = e instanceof Error ? e.message : 'ERROR';
       res.status(msg === 'RUN_ALREADY_IN_PROGRESS' ? 409 : 500).json({ error: msg });
     }
   });
@@ -15901,17 +15931,17 @@ export function createApp(options?: {
     }
     const slotParam = String(req.params.slot || '').toUpperCase();
     const forceNew = Boolean(req.body?.forceNew);
-    const validSlots = ['A_REAL_ESTATE', 'B_COFFEE_ECOMMERCE', 'C_EDUCATION'] as const;
+    const validSlots = ['A_REAL_ESTATE', 'B_COFFEE_ECOMMERCE', 'C_EDUCATION', 'D_RETAIL_CHAIN'] as const;
     if (slotParam === 'ALL') {
       const results = [];
       for (const s of validSlots) {
         results.push(await executeAndPersistV400Run({ customerZeroSlot: s, forceNew, actor, role }));
       }
-      res.status(201).json({ schemaVersion: V400_VERSION, runs: results.map((r) => r.run) });
+      res.status(201).json({ schemaVersion: V400_VERSION, engineVersion: V401_ENGINE_VERSION, runs: results.map((r) => r.run) });
       return;
     }
     if (!validSlots.includes(slotParam as typeof validSlots[number])) {
-      res.status(400).json({ error: 'Slot Customer Zero không hợp lệ (A_REAL_ESTATE | B_COFFEE_ECOMMERCE | C_EDUCATION | ALL).' });
+      res.status(400).json({ error: 'Slot Customer Zero không hợp lệ (A_REAL_ESTATE | B_COFFEE_ECOMMERCE | C_EDUCATION | D_RETAIL_CHAIN | ALL).' });
       return;
     }
     const result = await executeAndPersistV400Run({
@@ -15920,7 +15950,7 @@ export function createApp(options?: {
       actor,
       role,
     });
-    res.status(result.idempotent ? 200 : 201).json({ schemaVersion: V400_VERSION, ...result });
+    res.status(result.idempotent ? 200 : 201).json({ schemaVersion: V400_VERSION, engineVersion: V401_ENGINE_VERSION, ...result });
   });
 
   app.get('/api/v400/runs/:id/artifact', async (req: Request, res: Response) => {
@@ -15985,6 +16015,19 @@ export function createApp(options?: {
         files,
         qa: live.qa,
         evaluatedAt: new Date().toISOString(),
+      });
+      live.ideaFidelityGate = evaluateV400IdeaFidelityGate({
+        spec: live.spec,
+        files,
+        qa: live.qa,
+        customerZeroSlot: live.customerZeroSlot,
+        evaluatedAt: new Date().toISOString(),
+      });
+      live.readinessFlags = computeV400ReadinessFlags({
+        dagNodes: live.dagNodes,
+        ideaFidelityGate: live.ideaFidelityGate,
+        qa: live.qa,
+        signatureGate: live.signatureGate,
       });
       live.updatedAt = new Date().toISOString();
       live.logs.push({
@@ -16241,6 +16284,169 @@ export function createApp(options?: {
     res.send(lines.join('\n'));
   });
 
+  // Preview API Proxy — Retail Chain & FMCG Distribution (Customer Zero D: NOVA Retail 360)
+  app.get('/api/v400/runs/:id/preview-app/api/retail', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.json(getV400PreviewState(run));
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/retail/branches', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const st = getV400PreviewState(run) as {
+      branches: Array<Record<string, unknown>>;
+      products: Array<{ id: string }>;
+      inventory: Array<{ branchId: string; productId: string; qty: number }>;
+    };
+    const name = String(req.body?.name || '').trim();
+    const city = String(req.body?.city || 'TP.HCM').trim();
+    if (name.length < 2) { res.status(400).json({ error: 'BRANCH_NAME_REQUIRED' }); return; }
+    const id = `CN-${city.slice(0, 2).toUpperCase().replace(/[^A-Z]/g, 'X')}${String(st.branches.length + 1).padStart(2, '0')}`;
+    const branch = { id, name: name.includes('(Demo)') ? name : `${name} (Demo)`, city, manager: String(req.body?.manager || 'Quản lý mới'), revenue: 0, ordersCount: 0, status: 'active' };
+    st.branches.push(branch);
+    for (const p of st.products) st.inventory.push({ branchId: id, productId: p.id, qty: 0 });
+    res.status(201).json({ isDemo: true, item: branch });
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/retail/movements', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const st = getV400PreviewState(run) as {
+      products: Array<{ id: string }>;
+      inventory: Array<{ branchId: string; productId: string; qty: number }>;
+      movements: Array<Record<string, unknown>>;
+    };
+    const getQty = (bId: string, pId: string) => st.inventory.find((i) => i.branchId === bId && i.productId === pId)?.qty ?? 0;
+    const setQty = (bId: string, pId: string, q: number) => {
+      const row = st.inventory.find((i) => i.branchId === bId && i.productId === pId);
+      if (row) row.qty = q;
+      else st.inventory.push({ branchId: bId, productId: pId, qty: q });
+    };
+    const type = String(req.body?.type || 'transfer');
+    const productId = String(req.body?.productId || '');
+    const qty = Math.floor(Number(req.body?.qty || 0));
+    const fromBranchId = req.body?.fromBranchId ? String(req.body.fromBranchId) : null;
+    const toBranchId = req.body?.toBranchId ? String(req.body.toBranchId) : null;
+    if (!['import', 'export', 'transfer'].includes(type)) { res.status(400).json({ error: 'INVALID_MOVEMENT_TYPE' }); return; }
+    if (qty <= 0) { res.status(400).json({ error: 'QTY_MUST_BE_POSITIVE' }); return; }
+    if (!st.products.some((p) => p.id === productId)) { res.status(400).json({ error: 'PRODUCT_NOT_FOUND' }); return; }
+    if (type === 'import') {
+      if (!toBranchId) { res.status(400).json({ error: 'TO_BRANCH_REQUIRED' }); return; }
+      setQty(toBranchId, productId, getQty(toBranchId, productId) + qty);
+    } else if (type === 'export') {
+      if (!fromBranchId) { res.status(400).json({ error: 'FROM_BRANCH_REQUIRED' }); return; }
+      const cur = getQty(fromBranchId, productId);
+      if (cur < qty) { res.status(400).json({ error: 'INSUFFICIENT_STOCK' }); return; }
+      setQty(fromBranchId, productId, cur - qty);
+    } else {
+      if (!fromBranchId || !toBranchId || fromBranchId === toBranchId) { res.status(400).json({ error: 'INVALID_TRANSFER_BRANCHES' }); return; }
+      const cur = getQty(fromBranchId, productId);
+      if (cur < qty) { res.status(400).json({ error: 'INSUFFICIENT_STOCK' }); return; }
+      setQty(fromBranchId, productId, cur - qty);
+      setQty(toBranchId, productId, getQty(toBranchId, productId) + qty);
+    }
+    const mv = {
+      id: `PXN-${100 + st.movements.length + 1}`,
+      type,
+      fromBranchId,
+      toBranchId,
+      productId,
+      qty,
+      note: String(req.body?.note || (type === 'transfer' ? 'Điều chuyển nội bộ' : type === 'import' ? 'Nhập hàng' : 'Xuất kho')),
+      date: new Date().toISOString().slice(0, 10),
+      actor: String(req.body?.actor || 'Nhân viên kho'),
+    };
+    st.movements.unshift(mv);
+    res.status(201).json({ isDemo: true, item: mv });
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/retail/orders', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const st = getV400PreviewState(run) as {
+      branches: Array<{ id: string; revenue: number; ordersCount: number }>;
+      products: Array<{ id: string; salePrice: number }>;
+      inventory: Array<{ branchId: string; productId: string; qty: number }>;
+      orders: Array<Record<string, unknown>>;
+      debts: Array<Record<string, unknown>>;
+    };
+    const branchId = String(req.body?.branchId || '');
+    const productId = String(req.body?.productId || '');
+    const customerName = String(req.body?.customerName || '').trim();
+    const paymentMode = req.body?.paymentMode === 'debt' ? 'debt' : 'paid';
+    const qty = Math.floor(Number(req.body?.qty || 0));
+    const branch = st.branches.find((b) => b.id === branchId);
+    const product = st.products.find((p) => p.id === productId);
+    if (customerName.length < 2 || !branch || !product || qty <= 0) { res.status(400).json({ error: 'ORDER_INVALID' }); return; }
+    const invRow = st.inventory.find((i) => i.branchId === branchId && i.productId === productId);
+    const cur = invRow?.qty ?? 0;
+    if (cur < qty) { res.status(400).json({ error: 'INSUFFICIENT_STOCK' }); return; }
+    if (invRow) invRow.qty = cur - qty;
+    const total = product.salePrice * qty;
+    branch.revenue += total;
+    branch.ordersCount += 1;
+    const ord = {
+      id: `ORD-${500 + st.orders.length + 1}`,
+      branchId,
+      customerName: customerName.includes('(Demo)') ? customerName : `${customerName} (Demo)`,
+      productId,
+      qty,
+      total,
+      paymentMode,
+      status: 'completed',
+      date: new Date().toISOString().slice(0, 10),
+    };
+    st.orders.unshift(ord);
+    if (paymentMode === 'debt') {
+      st.debts.unshift({
+        id: `CN-${String(st.debts.length + 1).padStart(3, '0')}`,
+        kind: 'receivable',
+        party: ord.customerName,
+        branchId,
+        originalAmount: total,
+        remainingAmount: total,
+        dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+        status: 'open',
+      });
+    }
+    res.status(201).json({ isDemo: true, item: ord });
+  });
+
+  app.post('/api/v400/runs/:id/preview-app/api/retail/debts/:debtId/pay', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).json({ error: 'Run not found' }); return; }
+    const st = getV400PreviewState(run) as {
+      debts: Array<{ id: string; remainingAmount: number; status: string }>;
+    };
+    const debt = st.debts.find((d) => d.id === String(req.params.debtId || ''));
+    if (!debt) { res.status(404).json({ error: 'DEBT_NOT_FOUND' }); return; }
+    const amount = Math.floor(Number(req.body?.amount || 0));
+    if (amount <= 0) { res.status(400).json({ error: 'AMOUNT_MUST_BE_POSITIVE' }); return; }
+    debt.remainingAmount = Math.max(0, debt.remainingAmount - amount);
+    debt.status = debt.remainingAmount === 0 ? 'paid' : 'partial';
+    res.json({ isDemo: true, item: debt });
+  });
+
+  app.get('/api/v400/runs/:id/preview-app/api/reports/retail.csv', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const run = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
+    if (!run) { res.status(404).send('Run not found'); return; }
+    const branches = (getV400PreviewState(run).branches as Array<Record<string, unknown>>) || [];
+    const lines = ['id,name,city,manager,ordersCount,revenue,status', ...branches.map((b) =>
+      [b.id, b.name, b.city, b.manager, b.ordersCount, b.revenue, b.status].map(safeCsvCellV400).join(',')
+    )];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(lines.join('\n'));
+  });
+
   // Preview API Proxy — Generic 17 Other Industries
   app.get('/api/v400/runs/:id/preview-app/api/records', async (req: Request, res: Response) => {
     await syncStoreForRead();
@@ -16335,6 +16541,13 @@ export function createApp(options?: {
     }
     const target = ensureFactoryV400State().runs.find((r) => r.id === String(req.params.id || ''));
     if (!target) { res.status(404).json({ error: 'Không tìm thấy phiên chạy V4.0.' }); return; }
+    if (target.ideaFidelityGate && target.ideaFidelityGate.status !== 'IDEA_MATCHED') {
+      res.status(422).json({
+        error: `Không thể phê duyệt khi Idea Fidelity Gate chưa đạt IDEA_MATCHED (hiện tại: ${target.ideaFidelityGate.status}).`,
+        ideaFidelityGate: target.ideaFidelityGate,
+      });
+      return;
+    }
     await commitStorePatch(() => {
       const live = ensureFactoryV400State().runs.find((r) => r.id === target.id);
       if (live) {
@@ -16346,14 +16559,115 @@ export function createApp(options?: {
           resourceType: 'project',
           resourceId: live.id,
           resourceName: live.spec.productName,
-          detail: `status=${live.status}`,
+          detail: `status=${live.status}, fidelity=${live.ideaFidelityGate?.status || 'n/a'}`,
           severity: 'info',
         });
       }
     });
     const updated = ensureFactoryV400State().runs.find((r) => r.id === target.id)!;
     broadcastV400Event('run:updated', { runId: updated.id, status: updated.status, progressPct: updated.progressPct });
-    res.json({ schemaVersion: V400_VERSION, run: updated });
+    res.json({ schemaVersion: V400_VERSION, engineVersion: V401_ENGINE_VERSION, run: updated });
+  });
+
+  // V4.0.1 Durable External Worker API (GitHub Actions / external free worker)
+  const authorizeV400Worker = (req: Request): { ok: boolean; actor: string } => {
+    const workerToken = process.env.TTH_WORKER_TOKEN?.trim();
+    const authHeader = String(req.headers.authorization || '');
+    if (workerToken && authHeader.startsWith('Bearer ')) {
+      const provided = authHeader.slice(7).trim();
+      const a = Buffer.from(provided);
+      const b = Buffer.from(workerToken);
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        return { ok: true, actor: 'external-worker-token' };
+      }
+    }
+    const { actor, role } = getActor(req);
+    if (role === 'owner' || role === 'administrator' || role === 'operator') {
+      return { ok: true, actor };
+    }
+    return { ok: false, actor: 'unauthorized' };
+  };
+
+  app.post('/api/v400/worker/claim', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    const workerId = String(req.body?.workerId || 'gha-worker').slice(0, 80);
+    const leaseMs = Math.min(300_000, Math.max(15_000, Number(req.body?.leaseMs) || 120_000));
+    const nowMs = Date.now();
+    let claimed: import('./src/types.ts').V400RunRecord | null = null;
+    await commitStorePatch(() => {
+      const st = ensureFactoryV400State();
+      if (st.totalTokensUsed >= st.globalTokenBudget) return;
+      const candidate = st.runs.find((r) => {
+        if (r.status === 'cancelled') return false;
+        if (r.status === 'queued') return true;
+        if (r.status === 'running' && r.workerLease && Date.parse(r.workerLease.leaseExpiresAt) <= nowMs) return true;
+        return false;
+      });
+      if (!candidate) return;
+      candidate.status = 'running';
+      candidate.workerLease = {
+        workerId,
+        heartbeatAt: new Date(nowMs).toISOString(),
+        leaseExpiresAt: new Date(nowMs + leaseMs).toISOString(),
+        attempt: (candidate.workerLease?.attempt || 0) + 1,
+        maxAttempts: candidate.workerLease?.maxAttempts || 3,
+        lastCheckpointId: candidate.checkpoints[candidate.checkpoints.length - 1]?.id || null,
+      };
+      candidate.updatedAt = new Date(nowMs).toISOString();
+      claimed = candidate;
+    });
+    res.json({ schemaVersion: V400_VERSION, engineVersion: V401_ENGINE_VERSION, job: claimed });
+  });
+
+  app.post('/api/v400/worker/heartbeat', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    const runId = String(req.body?.runId || '');
+    const workerId = String(req.body?.workerId || '');
+    let found = false;
+    let cancelled = false;
+    await commitStorePatch(() => {
+      const run = ensureFactoryV400State().runs.find((r) => r.id === runId);
+      if (!run) return;
+      found = true;
+      if (run.status === 'cancelled') { cancelled = true; return; }
+      const nowIso = new Date().toISOString();
+      run.workerLease = {
+        workerId: workerId || run.workerLease?.workerId || 'gha-worker',
+        heartbeatAt: nowIso,
+        leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+        attempt: run.workerLease?.attempt || 1,
+        maxAttempts: run.workerLease?.maxAttempts || 3,
+        lastCheckpointId: run.workerLease?.lastCheckpointId || null,
+      };
+      run.updatedAt = nowIso;
+    });
+    if (!found) { res.status(404).json({ error: 'RUN_NOT_FOUND' }); return; }
+    res.json({ ok: true, cancelled });
+  });
+
+  app.post('/api/v400/worker/complete', async (req: Request, res: Response) => {
+    await syncStoreForRead();
+    const auth = authorizeV400Worker(req);
+    if (!auth.ok) { res.status(401).json({ error: 'WORKER_UNAUTHORIZED' }); return; }
+    const runId = String(req.body?.runId || '');
+    const outcome = String(req.body?.status || 'completed');
+    let updated: import('./src/types.ts').V400RunRecord | null = null;
+    await commitStorePatch(() => {
+      const run = ensureFactoryV400State().runs.find((r) => r.id === runId);
+      if (!run || run.status === 'cancelled') return;
+      const nowIso = new Date().toISOString();
+      run.workerLease = null;
+      run.status = outcome === 'failed' ? 'failed' : (run.blockersVi.length > 0 ? 'completed_with_blockers' : 'waiting_owner_approval');
+      run.updatedAt = nowIso;
+      run.checkpoints.push({ id: `cp-worker-${Date.now().toString(36)}`, at: nowIso, completedNodes: run.dagNodes.length, reason: `Worker hoàn tất (${outcome})` });
+      updated = run;
+    });
+    if (!updated) { res.status(404).json({ error: 'RUN_NOT_FOUND_OR_CANCELLED' }); return; }
+    res.json({ ok: true, run: updated });
   });
 
   app.post('/api/v400/setup/check-env', async (req: Request, res: Response) => {

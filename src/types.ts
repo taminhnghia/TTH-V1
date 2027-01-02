@@ -4210,13 +4210,82 @@ export interface V400EntitySpec {
   fields: V400EntityField[];
 }
 
+export type V400CustomerZeroSlot =
+  | 'A_REAL_ESTATE'
+  | 'B_COFFEE_ECOMMERCE'
+  | 'C_EDUCATION'
+  | 'D_RETAIL_CHAIN';
+
+export interface V400AiExecutionMeta {
+  requested: boolean;
+  status: 'not_requested' | 'success' | 'failed' | 'fallback_confirmed' | 'fallback_blocked';
+  model: string | null;
+  selectionSource: 'env_override' | 'auto_discovery' | 'explicit' | null;
+  latencyMs: number | null;
+  errorCode: string | null;
+  fallbackReasonVi: string | null;
+  remediationVi: string | null;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  executedAt: string | null;
+}
+
+export interface V400RequirementTraceItem {
+  id: string;
+  capabilityKey: string;
+  requirementVi: string;
+  source: 'original_idea' | 'ai_extracted' | 'industry_baseline';
+  screenVi: string;
+  uiComponent: string;
+  entityTable: string;
+  apiEndpoint: string;
+  businessRuleVi: string;
+  roleAccess: string;
+  testCoverageRef: string;
+  status: 'implemented' | 'partial' | 'missing';
+}
+
+export interface V400IdeaFidelityCriterion {
+  id: 'brand_name' | 'industry' | 'target_audience' | 'features' | 'data_model' | 'workflows' | 'ui_archetype' | 'language' | 'deploy_constraints';
+  labelVi: string;
+  status: 'PASS' | 'FAIL' | 'PARTIAL';
+  expectedVi: string;
+  actualVi: string;
+  evidenceVi: string;
+}
+
+export interface V400IdeaFidelityGate {
+  engineVersion: string;
+  status: 'IDEA_MATCHED' | 'PARTIAL_MATCH' | 'MISMATCH_BLOCKED';
+  matchedCount: number;
+  totalCount: number;
+  requirementCoveragePct: number;
+  mismatchReasonsVi: string[];
+  repairActionsVi: string[];
+  criteria: V400IdeaFidelityCriterion[];
+  evaluatedAt: string;
+}
+
+export interface V400ReadinessFlags {
+  dagCompleted: boolean;
+  ideaMatched: boolean;
+  qaPassed: boolean;
+  releaseReady: boolean;
+}
+
 export interface V400ProductSpecification {
   id: string;
   idea: string;
   productName: string;
+  brandSource?: 'user_explicit' | 'customer_zero_preset' | 'industry_generic' | 'custom_extracted';
   industryId: V400IndustryId;
   industryNameVi: string;
   industryNameEn: string;
+  industryConfidence?: number;
+  industryCandidates?: Array<{ id: V400IndustryId; score: number; matchedKeywords: string[] }>;
+  requiredCapabilities?: string[];
+  traceabilityMatrix?: V400RequirementTraceItem[];
+  aiExecution?: V400AiExecutionMeta;
   layoutArchetype: V400LayoutArchetype;
   marketVi: string;
   targetAudienceVi: string;
@@ -4357,15 +4426,29 @@ export interface V400ImprovementProposal {
   createdAt: string;
 }
 
+export interface V400WorkerLease {
+  workerId: string;
+  leaseExpiresAt: string;
+  heartbeatAt: string;
+  attempt: number;
+  maxAttempts: number;
+  lastCheckpointId: string | null;
+}
+
 export interface V400RunRecord {
   id: string;
   schemaVersion: string;
+  engineVersion?: string;
   idempotencyKey: string;
-  customerZeroSlot: 'A_REAL_ESTATE' | 'B_COFFEE_ECOMMERCE' | 'C_EDUCATION' | null;
+  customerZeroSlot: V400CustomerZeroSlot | null;
   spec: V400ProductSpecification;
   status: 'queued' | 'running' | 'paused' | 'waiting_owner_approval' | 'completed_sandbox' | 'completed_with_blockers' | 'failed' | 'cancelled';
   progressPct: number;
   generationMode: 'ai_provider' | 'template_fallback';
+  aiExecution?: V400AiExecutionMeta;
+  ideaFidelityGate?: V400IdeaFidelityGate;
+  readinessFlags?: V400ReadinessFlags;
+  workerLease?: V400WorkerLease | null;
   demoDataLabeled: true;
   existingProjectsTouched: false;
   productionMutated: false;

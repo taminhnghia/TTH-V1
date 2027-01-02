@@ -24,12 +24,15 @@ import type {
   Lang,
   ModuleId,
   RoleId,
+  V400AiExecutionMeta,
+  V400CustomerZeroSlot,
   V400IndustryId,
   V400ProductSpecification,
   V400RunRecord,
 } from '../types.ts';
 import { tr } from '../i18n.ts';
 import {
+  ApiError,
   analyzeV400Idea,
   approveV400Run,
   checkV400EnvNames,
@@ -42,6 +45,9 @@ import {
   updateV400ImprovementStatus,
   type FactoryV400OverviewResponse,
 } from '../api.ts';
+
+const NOVA_RETAIL_IDEA =
+  'Tạo Web App quản lý chuỗi cửa hàng và phân phối hàng tiêu dùng tại Việt Nam, thương hiệu NOVA Retail 360. Quản lý nhiều cửa hàng, nhà cung cấp, sản phẩm, tồn kho, nhập xuất hàng, đơn hàng, công nợ, khách hàng, nhân viên, phân quyền và báo cáo doanh thu theo từng chi nhánh. Hỗ trợ tiếng Việt và tiếng Anh, chế độ sáng tối.';
 
 type V400SubTab = 'dag' | 'customer_zero' | 'quality' | 'artifacts' | 'deploy' | 'portfolio';
 
@@ -80,6 +86,10 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
   const [selectedIndustry, setSelectedIndustry] = useState<V400IndustryId | 'auto'>('auto');
   const [useAiEnrich, setUseAiEnrich] = useState(false);
   const [analyzedSpec, setAnalyzedSpec] = useState<V400ProductSpecification | null>(null);
+  const [pendingFallback, setPendingFallback] = useState<{
+    action: 'analyze' | 'launch';
+    aiExecution: V400AiExecutionMeta | null;
+  } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -138,46 +148,64 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
     }
   }, [onNotify]);
 
-  const handleAnalyzeIdea = async () => {
+  const handleAnalyzeIdea = async (confirmFallback = false) => {
     if (ideaInput.trim().length < 4) return;
     setBusyAction('analyze');
+    setPendingFallback(null);
     try {
       const res = await analyzeV400Idea({
         idea: ideaInput,
         industryId: selectedIndustry === 'auto' ? null : selectedIndustry,
         useAi: useAiEnrich,
+        confirmFallback,
       });
       setAnalyzedSpec(res.spec);
       onNotify(tr(lang, `Đã phân tích ý tưởng: ${res.spec.productName} (${res.spec.industryNameVi})`, `Analyzed: ${res.spec.productName}`));
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Analyze failed', 'error');
+      if (err instanceof ApiError && err.status === 422 && err.message === 'AI_FALLBACK_CONFIRMATION_REQUIRED') {
+        const aiExec = (err.data?.aiExecution as V400AiExecutionMeta) || null;
+        if (err.data?.spec) setAnalyzedSpec(err.data.spec as V400ProductSpecification);
+        setPendingFallback({ action: 'analyze', aiExecution: aiExec });
+        onNotify(tr(lang, 'Gemini AI không phản hồi hợp lệ — cần bạn xác nhận trước khi dùng Template Fallback.', 'Gemini failed — confirmation required for template fallback.'), 'error');
+      } else {
+        onNotify(err instanceof Error ? err.message : 'Analyze failed', 'error');
+      }
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleLaunchRun = async () => {
+  const handleLaunchRun = async (confirmFallback = false) => {
     if (!canOperate) return;
     setBusyAction('launch');
+    setPendingFallback(null);
     try {
       const res = await launchFactoryV400Run({
         idea: ideaInput,
         industryId: selectedIndustry === 'auto' ? null : selectedIndustry,
-        forceNew: false,
+        forceNew: confirmFallback,
         useAi: useAiEnrich,
+        confirmFallback,
       });
       await loadOverview();
       await onRefreshHub();
       setSelectedRunId(res.run.id);
       onNotify(tr(lang, `Hoàn tất DAG 18 Agent cho ${res.run.spec.productName}.`, `Completed 18-agent DAG for ${res.run.spec.productName}.`));
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Launch failed', 'error');
+      if (err instanceof ApiError && err.status === 422 && err.message === 'AI_FALLBACK_CONFIRMATION_REQUIRED') {
+        const aiExec = (err.data?.aiExecution as V400AiExecutionMeta) || null;
+        if (err.data?.specPreview) setAnalyzedSpec(err.data.specPreview as V400ProductSpecification);
+        setPendingFallback({ action: 'launch', aiExecution: aiExec });
+        onNotify(tr(lang, 'Gemini AI chưa sẵn sàng — chưa tự ý fallback. Hãy thử lại hoặc xác nhận chạy Template.', 'Gemini unavailable — explicit confirmation required before template fallback.'), 'error');
+      } else {
+        onNotify(err instanceof Error ? err.message : 'Launch failed', 'error');
+      }
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleLaunchCustomerZero = async (slot: 'A_REAL_ESTATE' | 'B_COFFEE_ECOMMERCE' | 'C_EDUCATION' | 'ALL') => {
+  const handleLaunchCustomerZero = async (slot: V400CustomerZeroSlot | 'ALL') => {
     if (!canOperate) return;
     setBusyAction(`cz-${slot}`);
     try {
@@ -274,8 +302,8 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
 
   const subTabs: Array<{ id: V400SubTab; labelVi: string; labelEn: string }> = [
     { id: 'dag', labelVi: 'Ý tưởng & 18 Agent DAG', labelEn: 'Idea & 18-Agent DAG' },
-    { id: 'customer_zero', labelVi: '3 Customer Zero & Preview', labelEn: '3 Customer Zero & Preview' },
-    { id: 'quality', labelVi: 'Signature 95 & QA', labelEn: 'Signature 95 & QA' },
+    { id: 'customer_zero', labelVi: '4 Customer Zero & Preview', labelEn: '4 Customer Zero & Preview' },
+    { id: 'quality', labelVi: 'Fidelity, Signature 95 & QA', labelEn: 'Fidelity, Signature 95 & QA' },
     { id: 'artifacts', labelVi: 'Artifact & Hàng đợi', labelEn: 'Artifacts & Queue' },
     { id: 'deploy', labelVi: 'Triển khai & Setup', labelEn: 'Deploy & Setup' },
     { id: 'portfolio', labelVi: 'Báo cáo & Cải tiến', labelEn: 'Reports & Improvements' },
@@ -292,7 +320,7 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-white">
-                {tr(lang, 'TIM TECH HUB V4.0 — Real Autonomous Software Factory', 'TIM TECH HUB V4.0 — Real Autonomous Software Factory')}
+                {tr(lang, 'TIM TECH HUB V4.0.1 — Real Idea-to-App Engine', 'TIM TECH HUB V4.0.1 — Real Idea-to-App Engine')}
               </h2>
               <span className={`text-[11px] font-mono ${sseConnected ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}`}>
                 {sseConnected ? 'SSE live' : 'SSE offline'}
@@ -301,8 +329,8 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {tr(
                 lang,
-                '20 ngành nghề • 18 AI Agent chạy theo DAG 6 wave • 3 ứng dụng Customer Zero độc lập (DEMO cô lập) • Signature Gate 95/100 trung thực.',
-                '20 industries • 18 canonical agents across a 6-wave DAG • 3 isolated Customer Zero apps (DEMO) • Evidence-only Signature Gate 95/100.'
+                '20 ngành nghề (có retail_chain) • 18 AI Agent DAG 6 wave • 4 Customer Zero cô lập • Idea Fidelity Gate & Signature 95 trung thực.',
+                '20 industries (incl. retail_chain) • 18-agent 6-wave DAG • 4 isolated Customer Zero apps • Idea Fidelity Gate & Signature 95.'
               )}
             </p>
           </div>
@@ -339,7 +367,7 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white px-3 py-1.5 text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               {busyAction === 'cz-ALL' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
-              {tr(lang, 'Chạy đủ 3 Customer Zero', 'Run All 3 Customer Zero')}
+              {tr(lang, 'Chạy đủ 4 Customer Zero', 'Run All 4 Customer Zero')}
             </button>
             <button
               onClick={loadOverview}
@@ -366,7 +394,7 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
           </div>
           <div>
             <div className="text-[11px] text-slate-500">{tr(lang, 'Customer Zero', 'Customer Zero')}</div>
-            <div className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-white">{overview.summary.customerZeroCount}/3</div>
+            <div className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-white">{overview.summary.customerZeroCount}/{overview.customerZeroPresets.length || 4}</div>
           </div>
           <div>
             <div className="text-[11px] text-slate-500">{tr(lang, 'Artifact bền vững', 'Durable Artifacts')}</div>
@@ -440,7 +468,7 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
                 </select>
                 <div className="flex gap-2">
                   <button
-                    onClick={handleAnalyzeIdea}
+                    onClick={() => handleAnalyzeIdea(false)}
                     disabled={Boolean(busyAction)}
                     className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
@@ -448,7 +476,7 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
                     {tr(lang, 'Phân tích', 'Analyze')}
                   </button>
                   <button
-                    onClick={handleLaunchRun}
+                    onClick={() => handleLaunchRun(false)}
                     disabled={!canOperate || Boolean(busyAction)}
                     className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white px-2.5 py-1.5 text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
@@ -465,16 +493,72 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
                   />
                   <span>{tr(lang, 'Tăng cường Gemini AI (tùy chọn)', 'Enrich with Gemini AI (opt-in)')}</span>
                 </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIdeaInput(NOVA_RETAIL_IDEA);
+                    setSelectedIndustry('auto');
+                    setPendingFallback(null);
+                  }}
+                  className="text-left text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  {tr(lang, 'Dùng ý tưởng mẫu: NOVA Retail 360', 'Use sample: NOVA Retail 360')}
+                </button>
               </div>
             </div>
+
+            {pendingFallback && (
+              <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs space-y-2">
+                <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold">
+                      {tr(lang, 'Cần xác nhận trước khi dùng Template Fallback', 'Confirmation required before Template Fallback')}
+                    </div>
+                    <div className="font-mono text-[11px]">
+                      error={pendingFallback.aiExecution?.errorCode || 'UNKNOWN'} • model={pendingFallback.aiExecution?.model || 'auto'} • latency={pendingFallback.aiExecution?.latencyMs ?? '—'}ms
+                    </div>
+                    <div className="text-[11px]">{pendingFallback.aiExecution?.fallbackReasonVi || tr(lang, 'Gemini AI không trả về JSON đặc tả hợp lệ.', 'Gemini AI did not return valid spec JSON.')}</div>
+                    {pendingFallback.aiExecution?.remediationVi && (
+                      <div className="text-[11px] text-amber-800 dark:text-amber-300">{pendingFallback.aiExecution.remediationVi}</div>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => (pendingFallback.action === 'analyze' ? handleAnalyzeIdea(false) : handleLaunchRun(false))}
+                    className="rounded-lg border border-amber-400 dark:border-amber-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-amber-900 dark:text-amber-200 cursor-pointer"
+                  >
+                    {tr(lang, 'Thử lại với Gemini', 'Retry with Gemini')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (pendingFallback.action === 'analyze' ? handleAnalyzeIdea(true) : handleLaunchRun(true))}
+                    className="rounded-lg bg-amber-700 text-white px-2.5 py-1 text-xs font-medium cursor-pointer"
+                  >
+                    {tr(lang, 'Chấp nhận chạy Template Fallback', 'Confirm Template Fallback')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingFallback(null)}
+                    className="px-2 py-1 text-xs text-slate-600 dark:text-slate-400 cursor-pointer"
+                  >
+                    {tr(lang, 'Hủy', 'Dismiss')}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {analyzedSpec && (
               <div className="border-t border-slate-100 dark:border-slate-800 pt-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                 <div>
                   <div className="font-semibold text-slate-900 dark:text-white">{analyzedSpec.productName}</div>
-                  <div className="text-slate-500 mt-0.5">{analyzedSpec.industryNameVi} · <span className="font-mono">{analyzedSpec.layoutArchetype}</span></div>
-                  <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
-                    {tr(lang, `Nghiên cứu: ${analyzedSpec.marketResearchMode} · Sinh mã: ${analyzedSpec.generationMode}`, `Research: ${analyzedSpec.marketResearchMode} · Mode: ${analyzedSpec.generationMode}`)}
+                  <div className="text-slate-500 mt-0.5">
+                    {analyzedSpec.industryNameVi} (<span className="font-mono">{analyzedSpec.industryId}</span>) · {Math.round((analyzedSpec.industryConfidence ?? 1) * 100)}% · <span className="font-mono">{analyzedSpec.layoutArchetype}</span>
+                  </div>
+                  <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-1 font-mono">
+                    brand={analyzedSpec.brandSource || 'auto'} · ai={analyzedSpec.aiExecution?.status || 'not_requested'} · mode={analyzedSpec.generationMode}
                   </div>
                 </div>
                 <div className="text-slate-600 dark:text-slate-300">
@@ -489,10 +573,79 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
                     <span className="inline-block w-4 h-4 rounded border border-slate-300" style={{ background: analyzedSpec.brand.darkAccent }} />
                     <span className="font-mono text-[11px]">{analyzedSpec.brand.displayFont}</span>
                   </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    {tr(lang, `Truy vết: ${analyzedSpec.traceabilityMatrix?.length || 0} yêu cầu`, `Traceability: ${analyzedSpec.traceabilityMatrix?.length || 0} requirements`)}
+                  </div>
                 </div>
               </div>
             )}
           </div>
+
+          {activeRun && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  {tr(lang, 'Quan sát V4.0.1 & Trạng thái sẵn sàng tách biệt', 'V4.0.1 Observability & Separated Readiness')}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+                  <span className={activeRun.readinessFlags?.dagCompleted ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500'}>
+                    DAG_COMPLETED: {activeRun.readinessFlags?.dagCompleted ? 'YES' : 'NO'}
+                  </span>
+                  <span className={activeRun.readinessFlags?.ideaMatched ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-rose-600 dark:text-rose-400 font-semibold'}>
+                    IDEA_MATCHED: {activeRun.readinessFlags?.ideaMatched ? 'YES' : 'NO'}
+                  </span>
+                  <span className={activeRun.readinessFlags?.qaPassed ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-400'}>
+                    QA_PASSED: {activeRun.readinessFlags?.qaPassed ? 'YES' : 'NO'}
+                  </span>
+                  <span className={activeRun.readinessFlags?.releaseReady ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-400'}>
+                    RELEASE_READY: {activeRun.readinessFlags?.releaseReady ? 'YES' : 'NO'}
+                  </span>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <div className="text-[10.5px] text-slate-500">{tr(lang, 'Sản phẩm', 'Product')}</div>
+                  <div className="font-medium text-slate-900 dark:text-white truncate">{activeRun.spec.productName}</div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-slate-500">{tr(lang, 'Ngành & Tin cậy', 'Industry')}</div>
+                  <div className="font-mono text-slate-800 dark:text-slate-200 truncate">{activeRun.spec.industryId} ({Math.round((activeRun.spec.industryConfidence ?? 1) * 100)}%)</div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-slate-500">{tr(lang, 'Chế độ sinh mã', 'Mode')}</div>
+                  <div className="font-mono text-slate-800 dark:text-slate-200 truncate">{activeRun.generationMode}</div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-slate-500">{tr(lang, 'Gemini Model', 'Model')}</div>
+                  <div className="font-mono text-slate-800 dark:text-slate-200 truncate">{activeRun.aiExecution?.model || '—'}</div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-slate-500">{tr(lang, 'AI Status / Latency', 'AI Status')}</div>
+                  <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                    {activeRun.aiExecution?.status || 'not_requested'} {activeRun.aiExecution?.latencyMs != null ? `(${activeRun.aiExecution.latencyMs}ms)` : ''}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-slate-500">{tr(lang, 'Độ phủ yêu cầu', 'Coverage')}</div>
+                  <div className="font-mono text-slate-800 dark:text-slate-200">{activeRun.ideaFidelityGate?.requirementCoveragePct ?? 100}%</div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-slate-500">{tr(lang, 'Idea Fidelity', 'Fidelity')}</div>
+                  <div className={`font-mono font-semibold truncate ${activeRun.ideaFidelityGate?.status === 'IDEA_MATCHED' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                    {activeRun.ideaFidelityGate?.status || 'NOT_EVALUATED'}
+                  </div>
+                </div>
+              </div>
+              {activeRun.aiExecution?.fallbackReasonVi && (
+                <div className="text-[11px] text-amber-700 dark:text-amber-400 font-mono">
+                  Fallback: {activeRun.aiExecution.errorCode || 'ERR'} — {activeRun.aiExecution.fallbackReasonVi}
+                </div>
+              )}
+              <div className="text-[11px] text-slate-500 truncate">
+                {tr(lang, 'Ý tưởng gốc:', 'Original idea:')} {activeRun.spec.idea}
+              </div>
+            </div>
+          )}
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -537,10 +690,10 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
         </div>
       )}
 
-      {/* TAB 2: 3 CUSTOMER ZERO & LIVE PREVIEW */}
+      {/* TAB 2: 4 CUSTOMER ZERO & LIVE PREVIEW */}
       {subTab === 'customer_zero' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {overview.customerZeroPresets.map((p) => {
               const existingRun = overview.state.runs.find((r) => r.customerZeroSlot === p.slot);
               return (
@@ -635,6 +788,94 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
             </div>
           ) : (
             <>
+              {activeRun.ideaFidelityGate && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {tr(lang, 'Idea Fidelity Gate (V4.0.1)', 'Idea Fidelity Gate (V4.0.1)')}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {tr(lang, 'Kiểm tra khớp thương hiệu, ngành nghề, năng lực nghiệp vụ, chống rò rỉ Customer Zero trước khi phê duyệt.', 'Verifies brand, industry, feature coverage, and blocks Customer Zero leakage prior to approval.')}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                        {activeRun.ideaFidelityGate.matchedCount}/{activeRun.ideaFidelityGate.totalCount}
+                        <span className="text-xs text-slate-500 ml-1">({activeRun.ideaFidelityGate.requirementCoveragePct}%)</span>
+                      </div>
+                      <div className={`text-[11px] font-mono font-semibold ${
+                        activeRun.ideaFidelityGate.status === 'IDEA_MATCHED'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : activeRun.ideaFidelityGate.status === 'MISMATCH_BLOCKED'
+                            ? 'text-rose-600'
+                            : 'text-amber-700 dark:text-amber-400'
+                      }`}>
+                        {activeRun.ideaFidelityGate.status}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse min-w-[560px]">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500">
+                          <th className="py-1.5 pr-3 font-medium">{tr(lang, 'Tiêu chí', 'Criterion')}</th>
+                          <th className="py-1.5 px-3 font-medium">{tr(lang, 'Kết quả', 'Status')}</th>
+                          <th className="py-1.5 px-3 font-medium">{tr(lang, 'Kỳ vọng', 'Expected')}</th>
+                          <th className="py-1.5 pl-3 font-medium">{tr(lang, 'Thực tế', 'Actual')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {activeRun.ideaFidelityGate.criteria.map((c) => (
+                          <tr key={c.id} className="border-b border-slate-100 dark:border-slate-800/70">
+                            <td className="py-1.5 pr-3 font-medium text-slate-900 dark:text-white">{c.labelVi}</td>
+                            <td className={`py-1.5 px-3 font-mono text-[11px] font-semibold ${c.status === 'PASS' ? 'text-emerald-700 dark:text-emerald-400' : c.status === 'FAIL' ? 'text-rose-600' : 'text-amber-700 dark:text-amber-400'}`}>{c.status}</td>
+                            <td className="py-1.5 px-3 text-slate-500">{c.expectedVi}</td>
+                            <td className="py-1.5 pl-3 text-slate-700 dark:text-slate-300 font-mono text-[11px]">{c.actualVi}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {activeRun.spec.traceabilityMatrix && activeRun.spec.traceabilityMatrix.length > 0 && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                    {tr(lang, `Ma trận truy vết yêu cầu (${activeRun.spec.traceabilityMatrix.length} mục)`, `Requirement Traceability Matrix (${activeRun.spec.traceabilityMatrix.length} items)`)}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse min-w-[700px]">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500">
+                          <th className="py-1.5 pr-2 font-medium">ID</th>
+                          <th className="py-1.5 px-2 font-medium">{tr(lang, 'Yêu cầu', 'Requirement')}</th>
+                          <th className="py-1.5 px-2 font-medium">{tr(lang, 'Màn hình', 'Screen')}</th>
+                          <th className="py-1.5 px-2 font-medium">DB</th>
+                          <th className="py-1.5 px-2 font-medium">API</th>
+                          <th className="py-1.5 px-2 font-medium">RBAC</th>
+                          <th className="py-1.5 pl-2 font-medium">{tr(lang, 'Trạng thái', 'Status')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {activeRun.spec.traceabilityMatrix.map((m) => (
+                          <tr key={m.id} className="border-b border-slate-100 dark:border-slate-800/70">
+                            <td className="py-1.5 pr-2 font-mono text-[11px] text-slate-500">{m.id}</td>
+                            <td className="py-1.5 px-2 font-medium text-slate-900 dark:text-white">{m.requirementVi}</td>
+                            <td className="py-1.5 px-2 text-slate-600 dark:text-slate-300">{m.screenVi}</td>
+                            <td className="py-1.5 px-2 font-mono text-[10.5px] text-slate-500">{m.entityTable}</td>
+                            <td className="py-1.5 px-2 font-mono text-[10.5px] text-slate-500">{m.apiEndpoint}</td>
+                            <td className="py-1.5 px-2 text-[11px] text-slate-500">{m.roleAccess}</td>
+                            <td className={`py-1.5 pl-2 font-mono text-[10.5px] font-semibold ${m.status === 'implemented' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>{m.status}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -776,13 +1017,15 @@ export const FactoryV400View: React.FC<Props> = ({ lang, role, onRefreshHub, onN
                 </div>
                 <button
                   onClick={handleApprove}
-                  disabled={!isOwner || Boolean(activeRun.ownerApprovedAt)}
+                  disabled={!isOwner || Boolean(activeRun.ownerApprovedAt) || Boolean(activeRun.ideaFidelityGate && activeRun.ideaFidelityGate.status !== 'IDEA_MATCHED')}
                   className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0B1E3B] dark:bg-blue-600 text-white py-2 text-xs font-medium disabled:opacity-40 cursor-pointer"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   {activeRun.ownerApprovedAt
                     ? tr(lang, `Owner đã duyệt (${activeRun.ownerApprovedBy})`, `Approved (${activeRun.ownerApprovedBy})`)
-                    : tr(lang, 'Owner Phê duyệt bàn giao Sandbox', 'Owner Approve Sandbox Handoff')}
+                    : activeRun.ideaFidelityGate && activeRun.ideaFidelityGate.status !== 'IDEA_MATCHED'
+                      ? tr(lang, `Khóa duyệt (${activeRun.ideaFidelityGate.status})`, `Blocked (${activeRun.ideaFidelityGate.status})`)
+                      : tr(lang, 'Owner Phê duyệt bàn giao Sandbox', 'Owner Approve Sandbox Handoff')}
                 </button>
               </div>
               <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">

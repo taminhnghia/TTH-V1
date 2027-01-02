@@ -1969,6 +1969,7 @@ export function approveFactoryV392Run(runId: string): Promise<{
 
 export interface FactoryV400OverviewResponse {
   schemaVersion: string;
+  engineVersion?: string;
   industries: Array<{
     id: import('./types.ts').V400IndustryId;
     nameVi: string;
@@ -1980,11 +1981,11 @@ export interface FactoryV400OverviewResponse {
     displayFont: string;
   }>;
   customerZeroPresets: Array<{
-    slot: 'A_REAL_ESTATE' | 'B_COFFEE_ECOMMERCE' | 'C_EDUCATION';
+    slot: import('./types.ts').V400CustomerZeroSlot;
     industryId: import('./types.ts').V400IndustryId;
     productName: string;
     idea: string;
-    badgeVi: string;
+    badgeVi?: string;
   }>;
   canonicalAgents: Array<{ id: string; code: string; nameVi: string; nameEn: string }>;
   dagBlueprint: import('./types.ts').V400DagNode[];
@@ -2012,7 +2013,8 @@ export function analyzeV400Idea(payload: {
   industryId?: import('./types.ts').V400IndustryId | null;
   productName?: string | null;
   useAi?: boolean;
-}): Promise<{ schemaVersion: string; spec: import('./types.ts').V400ProductSpecification }> {
+  confirmFallback?: boolean;
+}): Promise<{ schemaVersion: string; engineVersion?: string; spec: import('./types.ts').V400ProductSpecification }> {
   return apiRequest('/api/v400/analyze-idea', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -2025,7 +2027,8 @@ export function launchFactoryV400Run(payload: {
   productName?: string | null;
   forceNew?: boolean;
   useAi?: boolean;
-}): Promise<{ schemaVersion: string; idempotent: boolean; run: import('./types.ts').V400RunRecord }> {
+  confirmFallback?: boolean;
+}): Promise<{ schemaVersion: string; engineVersion?: string; idempotent: boolean; run: import('./types.ts').V400RunRecord }> {
   return apiRequest('/api/v400/runs', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -2033,10 +2036,11 @@ export function launchFactoryV400Run(payload: {
 }
 
 export function launchV400CustomerZero(
-  slot: 'A_REAL_ESTATE' | 'B_COFFEE_ECOMMERCE' | 'C_EDUCATION' | 'ALL',
+  slot: import('./types.ts').V400CustomerZeroSlot | 'ALL',
   forceNew = false
 ): Promise<{
   schemaVersion: string;
+  engineVersion?: string;
   idempotent?: boolean;
   run?: import('./types.ts').V400RunRecord;
   runs?: import('./types.ts').V400RunRecord[];

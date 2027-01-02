@@ -1062,8 +1062,12 @@ test('Spec app domain addRecord works', () => { const s = createInitialState(); 
 // ===========================================================================
 import { buildGeneratedSandboxApp } from './realEstateAppTemplate.ts';
 import { generateBrandIdentity, generateDesignSystem } from './designEngine.ts';
+import { buildRetailChainFiles, buildRetailChainSeed } from './v400RetailChainGenerator.ts';
 
 export function buildUniversalAppFiles(spec: V400ProductSpecification): V400GeneratedFile[] {
+  if (spec.industryId === 'retail_chain') {
+    return buildRetailChainFiles(spec);
+  }
   if (spec.industryId === 'ecommerce' || spec.industryId === 'fnb' || spec.industryId === 'marketplace') {
     return buildEcommerceFiles(spec);
   }
@@ -1099,6 +1103,9 @@ export function buildUniversalAppFiles(spec: V400ProductSpecification): V400Gene
 }
 
 export function buildPreviewSeedForSpec(spec: V400ProductSpecification): Record<string, unknown> {
+  if (spec.industryId === 'retail_chain') {
+    return buildRetailChainSeed(spec);
+  }
   if (spec.industryId === 'ecommerce' || spec.industryId === 'fnb' || spec.industryId === 'marketplace') {
     return buildCoffeeEcommerceSeed();
   }

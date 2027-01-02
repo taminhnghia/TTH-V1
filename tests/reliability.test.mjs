@@ -7103,11 +7103,11 @@ test('V4.0.0 Autonomous Factory: 20 industries, 18-agent wave DAG, 3 Customer Ze
       // Viewer denied
       assert.equal((await fetch(`${baseUrl}/api/v400/customer-zero/ALL`, { method: 'POST', headers: viewerHeaders, body: '{}' })).status, 403);
 
-      // Launch all 3 Customer Zero apps
+      // Launch all 4 Customer Zero apps (A, B, C, D)
       const allRes = await fetch(`${baseUrl}/api/v400/customer-zero/ALL`, { method: 'POST', headers: ownerHeaders, body: '{}' });
       assert.equal(allRes.status, 201);
       const allJson = await allRes.json();
-      assert.equal(allJson.runs.length, 3);
+      assert.equal(allJson.runs.length, 4);
       for (const r of allJson.runs) {
         createdRunIds.push(r.id);
         assert.equal(r.qa.syntaxChecksPassed, true, `${r.spec.productName} syntax failed`);
@@ -7120,9 +7120,9 @@ test('V4.0.0 Autonomous Factory: 20 industries, 18-agent wave DAG, 3 Customer Ze
         assert.ok(r.artifacts.length >= 10);
       }
 
-      // Distinct layout archetypes for A, B, C
+      // Distinct layout archetypes across Customer Zero apps (at least 3 unique)
       const archetypes = new Set(allJson.runs.map((r) => r.spec.layoutArchetype));
-      assert.equal(archetypes.size, 3);
+      assert.ok(archetypes.size >= 3);
 
       // Path traversal blocked
       const firstId = allJson.runs[0].id;
@@ -7207,6 +7207,275 @@ test('V4.0.0 Autonomous Factory: 20 industries, 18-agent wave DAG, 3 Customer Ze
     for (const rid of createdRunIds) {
       fs.rmSync(path.resolve(V400_EXEC_ROOT, rid), { recursive: true, force: true });
     }
+  }
+});
+
+test('V4.0.1 Real Idea-to-App Engine: NOVA Retail 360, Gemini adapter errors/confirmation, Idea Fidelity Gate & Durable Worker', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
+  const {
+    V401_ENGINE_VERSION,
+    V400_CUSTOMER_ZERO_IDEAS,
+    analyzeIdeaToSpec,
+    enrichSpecWithGemini,
+  } = await import('../v400IdeaEngine.ts');
+  const {
+    V400_EXEC_ROOT,
+    evaluateV400IdeaFidelityGate,
+    approveV400OwnerGate,
+  } = await import('../v400DurableFactory.ts');
+  const { buildUniversalAppFiles } = await import('../v400UniversalGenerator.ts');
+
+  assert.equal(V401_ENGINE_VERSION, '4.0.1');
+
+  // 1. Exact NOVA Retail 360 incident prompt MUST classify as retail_chain with exact brand and zero MộcBean leak
+  const novaIdea = V400_CUSTOMER_ZERO_IDEAS.D_RETAIL_CHAIN.idea;
+  const novaSpec = analyzeIdeaToSpec({ idea: novaIdea });
+  assert.equal(novaSpec.productName, 'NOVA Retail 360');
+  assert.equal(novaSpec.industryId, 'retail_chain');
+  assert.ok((novaSpec.industryConfidence ?? 0) >= 0.7, `expected confidence >= 0.7, got ${novaSpec.industryConfidence}`);
+  assert.ok(!JSON.stringify(novaSpec).toLowerCase().includes('mộcbean'));
+  assert.ok(!JSON.stringify(novaSpec).toLowerCase().includes('mocbean'));
+  assert.ok((novaSpec.traceabilityMatrix?.length ?? 0) >= 6);
+
+  // 2. Custom non-coffee idea MUST NEVER inherit MộcBean Roastery
+  const genericRetail = analyzeIdeaToSpec({ idea: 'Ứng dụng quản lý chuỗi cửa hàng thời trang và tồn kho nhiều chi nhánh' });
+  assert.ok(!genericRetail.productName.toLowerCase().includes('mộcbean'));
+  assert.ok(!genericRetail.productName.toLowerCase().includes('mocbean'));
+  assert.equal(genericRetail.industryId, 'retail_chain');
+
+  // 3. Shared Gemini adapter via injectable geminiRunner
+  const fakeKey = 'AIzaSyTEST_FAKE_SECRET_KEY_VALUE_123456';
+  const okSpec = await enrichSpecWithGemini(novaSpec, { GEMINI_API_KEY: fakeKey }, {
+    geminiRunner: async () => ({
+      text: JSON.stringify({
+        productName: 'MộcBean Roastery', // Attempted hijack MUST be ignored!
+        targetAudienceVi: 'Chuỗi cửa hàng bán lẻ và nhà phân phối FMCG tại Việt Nam',
+        businessModelVi: 'SaaS B2B theo số lượng chi nhánh',
+        taglineVi: 'Điều hành chuỗi cửa hàng & phân phối FMCG thông minh',
+        userNeedsVi: ['Quản lý tồn kho đa chi nhánh', 'Theo dõi công nợ real-time'],
+        workflowsVi: ['Nhập kho -> Điều chuyển -> Bán hàng -> Công nợ'],
+        featuresVi: ['Đa chi nhánh', 'Tồn kho', 'Công nợ', 'RBAC', 'Báo cáo CSV'],
+      }),
+      model: 'gemini-3.5-flash-lite',
+      selectionSource: 'auto_discovery',
+      latencyMs: 142,
+      inputTokens: 210,
+      outputTokens: 160,
+    }),
+  });
+  assert.equal(okSpec.generationMode, 'ai_provider');
+  assert.equal(okSpec.productName, 'NOVA Retail 360', 'User brand must remain protected from AI renaming');
+  assert.equal(okSpec.aiExecution?.status, 'success');
+  assert.equal(okSpec.aiExecution?.model, 'gemini-3.5-flash-lite');
+  assert.equal(okSpec.aiExecution?.latencyMs, 142);
+
+  // 3b. 429 error -> fallback_blocked + secret redaction
+  const err429Spec = await enrichSpecWithGemini(novaSpec, { GEMINI_API_KEY: fakeKey }, {
+    geminiRunner: async () => {
+      throw new GatewayError({
+        code: 'RATE_LIMITED',
+        httpStatus: 429,
+        message: `Quota exceeded with key ${fakeKey}`,
+        remediation: 'Wait and retry.',
+        retryable: true,
+      });
+    },
+  });
+  assert.equal(err429Spec.generationMode, 'template_fallback');
+  assert.equal(err429Spec.aiExecution?.status, 'fallback_blocked');
+  assert.equal(err429Spec.aiExecution?.errorCode, 'RATE_LIMITED');
+  assert.ok(!JSON.stringify(err429Spec.aiExecution).includes(fakeKey), 'Secret MUST be redacted');
+
+  // 3c. INVALID_RESPONSE + confirmFallback:true -> fallback_confirmed
+  const badJsonConfirmed = await enrichSpecWithGemini(novaSpec, { GEMINI_API_KEY: fakeKey }, {
+    confirmFallback: true,
+    geminiRunner: async () => ({
+      text: 'not-valid-json',
+      model: 'gemini-3.5-flash-lite',
+      selectionSource: 'auto_discovery',
+      latencyMs: 55,
+      inputTokens: 10,
+      outputTokens: 5,
+    }),
+  });
+  assert.equal(badJsonConfirmed.aiExecution?.status, 'fallback_confirmed');
+  assert.equal(badJsonConfirmed.aiExecution?.errorCode, 'INVALID_RESPONSE');
+
+  // 3d. NOT_CONFIGURED without key -> fallback_blocked
+  const noKeySpec = await enrichSpecWithGemini(novaSpec, {});
+  assert.equal(noKeySpec.aiExecution?.status, 'fallback_blocked');
+  assert.equal(noKeySpec.aiExecution?.errorCode, 'NOT_CONFIGURED');
+
+  // 4. Idea Fidelity Gate blocks MộcBean leakage on NOVA Retail 360 idea
+  const baseQa = {
+    syntaxChecksPassed: true,
+    unitTestsPassed: true,
+    unitTestExitCode: 0,
+    unitTestOutputSnippet: 'ok',
+    apiTestsPassed: true,
+    securityScanPassed: true,
+    securityFindings: [],
+    rlsPolicyCheckPassed: true,
+    tenantIsolationNoteVi: 'ok',
+    localizationCheckPassed: true,
+    selfRepairAttempts: [],
+    playwrightVerified: false,
+    desktopOverflowX: null,
+    mobileOverflowX: null,
+    consoleErrors: null,
+    screenshots: [],
+  };
+  const mismatchedGate = evaluateV400IdeaFidelityGate({
+    spec: { ...novaSpec, productName: 'MộcBean Roastery', industryId: 'ecommerce' },
+    files: [],
+    qa: baseQa,
+    customerZeroSlot: null,
+  });
+  assert.equal(mismatchedGate.status, 'MISMATCH_BLOCKED');
+  assert.ok(mismatchedGate.mismatchReasonsVi.length >= 1);
+  assert.throws(() => approveV400OwnerGate({ ideaFidelityGate: mismatchedGate }, 'owner@tim.demo'), /IDEA_FIDELITY_NOT_MATCHED/);
+
+  const novaFiles = buildUniversalAppFiles(novaSpec);
+  assert.equal(novaFiles.length, 11);
+  const novaBundleText = novaFiles.map((f) => f.content).join('\n').toLowerCase();
+  assert.ok(!novaBundleText.includes('mộcbean'));
+  assert.ok(!novaBundleText.includes('mocbean'));
+  const cleanGate = evaluateV400IdeaFidelityGate({
+    spec: novaSpec,
+    files: novaFiles,
+    qa: baseQa,
+    customerZeroSlot: 'D_RETAIL_CHAIN',
+  });
+  assert.equal(cleanGate.status, 'IDEA_MATCHED');
+
+  // 5. HTTP integration: Customer Zero D + retail_chain preview proxy + worker endpoints
+  const prevAppMode = process.env.APP_MODE;
+  const prevWorkerToken = process.env.TTH_WORKER_TOKEN;
+  process.env.APP_MODE = 'experience';
+  process.env.TTH_WORKER_TOKEN = 'test-worker-token-v401';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-v401-api-'));
+  const tmpStore = path.join(tmpDir, 'store.json');
+  fs.copyFileSync(path.resolve(process.cwd(), 'data/tim-tech-hub.fixture.json'), tmpStore);
+  const createdRunIds = [];
+  try {
+    const adapter = createStorageAdapter({ localFilePath: tmpStore });
+    const app = createApp({ storageAdapter: adapter, attachVite: false });
+    await withApp(app, async (baseUrl) => {
+      const ownerHeaders = { 'Content-Type': 'application/json', 'x-tim-session': '1', 'x-tim-role': 'owner', 'x-tim-actor': 'owner@tim.demo' };
+      const czRes = await fetch(`${baseUrl}/api/v400/customer-zero/D_RETAIL_CHAIN`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ forceNew: true }),
+      });
+      assert.equal(czRes.status, 201);
+      const czJson = await czRes.json();
+      assert.equal(czJson.engineVersion, '4.0.1');
+      const run = czJson.run;
+      createdRunIds.push(run.id);
+      assert.equal(run.spec.productName, 'NOVA Retail 360');
+      assert.equal(run.spec.industryId, 'retail_chain');
+      assert.equal(run.ideaFidelityGate.status, 'IDEA_MATCHED');
+      assert.equal(run.readinessFlags.dagCompleted, true);
+      assert.equal(run.readinessFlags.ideaMatched, true);
+      assert.equal(run.qa.syntaxChecksPassed, true);
+      assert.equal(run.qa.unitTestsPassed, true);
+
+      // Preview API: GET /api/retail
+      const stateRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/retail`);
+      assert.equal(stateRes.status, 200);
+      const stData = await stateRes.json();
+      assert.equal(stData.brandName, 'NOVA Retail 360');
+      assert.ok(stData.branches.length >= 4);
+
+      // Negative stock block
+      const badMove = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/retail/movements`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'transfer', fromBranchId: 'CN-HCM01', toBranchId: 'CN-HN02', productId: 'SP-01', qty: 999999 }),
+      });
+      assert.equal(badMove.status, 400);
+
+      // Valid inter-branch transfer
+      const okMove = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/retail/movements`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'transfer', fromBranchId: 'CN-HCM01', toBranchId: 'CN-HN02', productId: 'SP-01', qty: 5 }),
+      });
+      assert.equal(okMove.status, 201);
+
+      // Branch order with debt -> creates receivable debt -> partial pay
+      const ordRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/retail/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branchId: 'CN-HCM01', productId: 'SP-02', customerName: 'Cửa hàng An Phú', qty: 2, paymentMode: 'debt' }),
+      });
+      assert.equal(ordRes.status, 201);
+      const afterOrder = await (await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/retail`)).json();
+      const createdDebt = afterOrder.debts.find((d) => String(d.party).includes('An Phú'));
+      assert.ok(createdDebt);
+      const payRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/retail/debts/${createdDebt.id}/pay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: 50000 }),
+      });
+      assert.equal(payRes.status, 200);
+      const payJson = await payRes.json();
+      assert.equal(payJson.item.status, 'partial');
+
+      // CSV export
+      const csvRes = await fetch(`${baseUrl}/api/v400/runs/${run.id}/preview-app/api/reports/retail.csv`);
+      assert.equal(csvRes.status, 200);
+      assert.equal(csvRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.match(await csvRes.text(), /CN-HCM01/);
+
+      // Worker API requires auth token or privileged role
+      const unauthWorker = await fetch(`${baseUrl}/api/v400/worker/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workerId: 'w-unauth' }),
+      });
+      assert.equal(unauthWorker.status, 401);
+      const authWorker = await fetch(`${baseUrl}/api/v400/worker/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-worker-token-v401' },
+        body: JSON.stringify({ workerId: 'w-ci' }),
+      });
+      assert.equal(authWorker.status, 200);
+    });
+  } finally {
+    if (prevAppMode === undefined) delete process.env.APP_MODE; else process.env.APP_MODE = prevAppMode;
+    if (prevWorkerToken === undefined) delete process.env.TTH_WORKER_TOKEN; else process.env.TTH_WORKER_TOKEN = prevWorkerToken;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    for (const rid of createdRunIds) {
+      fs.rmSync(path.resolve(V400_EXEC_ROOT, rid), { recursive: true, force: true });
+    }
+  }
+
+  // 6. Local durable worker script (atomic claim, lease, checkpoint, cancel respect, SHA-256 digest)
+  const wDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tth-worker-test-'));
+  const qPath = path.join(wDir, 'queue.json');
+  try {
+    fs.writeFileSync(qPath, JSON.stringify({
+      schemaVersion: '4.0.1',
+      totalTokensUsed: 0,
+      jobs: [
+        { id: 'job-cancelled', status: 'cancelled', payload: 'skip me', attempts: 0, maxAttempts: 3 },
+        { id: 'job-queued', status: 'queued', payload: 'NOVA Retail 360', attempts: 0, maxAttempts: 3 },
+      ],
+    }), 'utf8');
+    await execFileAsync(process.execPath, ['scripts/v400-worker.mjs'], {
+      env: { ...process.env, TTH_QUEUE_FILE: qPath, TTH_WORKER_DRY_RUN: 'true', TTH_WORKER_ID: 'worker-test' },
+      timeout: 10_000,
+    });
+    const afterQ = JSON.parse(fs.readFileSync(qPath, 'utf8'));
+    assert.equal(afterQ.jobs.find((j) => j.id === 'job-cancelled').status, 'cancelled');
+    assert.equal(afterQ.jobs.find((j) => j.id === 'job-queued').status, 'completed');
+    assert.ok(afterQ.jobs.find((j) => j.id === 'job-queued').artifactDigest);
+    assert.ok(afterQ.jobs.find((j) => j.id === 'job-queued').checkpoints.length >= 1);
+  } finally {
+    fs.rmSync(wDir, { recursive: true, force: true });
   }
 });
 
