@@ -675,6 +675,7 @@ export function evaluateV400IdeaFidelityGate(input: {
   const combinedLower = combinedUi.toLowerCase();
   const productLower = String(spec.productName || '').trim().toLowerCase();
   const isPreset = Boolean(customerZeroSlot);
+  const staticPortfolio = spec.layoutArchetype === 'personal_portfolio' && spec.entities.length === 0;
 
   // 1. Brand name check (block Customer Zero leakage on non-preset runs)
   const leakedReserved = !isPreset
@@ -695,7 +696,7 @@ export function evaluateV400IdeaFidelityGate(input: {
   // 2. Industry classification check
   const ideaLower = spec.idea.toLowerCase();
   const looksRetailChain = /(chuỗi cửa hàng|đa chi nhánh|phân phối hàng tiêu dùng|hàng tiêu dùng|fmcg|retail chain|nhiều cửa hàng|công nợ|nhập xuất)/i.test(ideaLower);
-  const industryMismatch = looksRetailChain && spec.industryId !== 'retail_chain';
+  const industryMismatch = !staticPortfolio && looksRetailChain && spec.industryId !== 'retail_chain';
   const confidence = typeof spec.industryConfidence === 'number' ? spec.industryConfidence : 0.75;
   const industryStatus: V400IdeaFidelityCriterion['status'] = industryMismatch
     ? 'FAIL'
@@ -729,7 +730,7 @@ export function evaluateV400IdeaFidelityGate(input: {
   const hasSql = files.length === 0 || files.some((f) => f.relativePath === 'db/schema.sql');
   const entityCount = spec.entities.length;
   const dataModelStatus: V400IdeaFidelityCriterion['status'] =
-    hasSql && entityCount >= 3 ? 'PASS' : (entityCount >= 2 ? 'PARTIAL' : 'FAIL');
+    staticPortfolio && qa.apiTestsPassed && !files.some(f => f.category === 'database') ? 'PASS' : hasSql && entityCount >= 3 ? 'PASS' : (entityCount >= 2 ? 'PARTIAL' : 'FAIL');
 
   // 6. Workflows check (each industry profile defines >= 1 end-to-end workflow chain)
   const hasWorkflows = spec.workflowsVi.length >= 1 && (files.length === 0 || qa.unitTestsPassed);
@@ -746,7 +747,7 @@ export function evaluateV400IdeaFidelityGate(input: {
 
   // 8. Language & bilingual check
   const wantsBilingual = /(tiếng anh|english|song ngữ|bilingual)/i.test(ideaLower);
-  const hasLangToggle = !wantsBilingual || files.length === 0 || /langToggle|LANG_KEY|data-lang|\bEN\b/.test(combinedUi);
+  const hasLangToggle = !wantsBilingual || files.length === 0 || /langToggle|LANG_KEY|data-lang|\bEN\b/.test(combinedUi) || (staticPortfolio && combinedUi.includes('document.documentElement.lang=locale'));
   const langStatus: V400IdeaFidelityCriterion['status'] =
     qa.localizationCheckPassed || files.length === 0
       ? (hasLangToggle ? 'PASS' : 'PARTIAL')
@@ -755,8 +756,8 @@ export function evaluateV400IdeaFidelityGate(input: {
   // 9. Deploy constraints check (free-tier, RLS, zero secrets)
   const hasCriticalSec = qa.securityFindings.some((f) => f.severity === 'critical');
   const deployOk = !hasCriticalSec && (files.length === 0 || qa.rlsPolicyCheckPassed);
-  const deployStatus: V400IdeaFidelityCriterion['status'] = deployOk ? 'PASS' : 'FAIL';
-  if (!deployOk) {
+  const deployStatus: V400IdeaFidelityCriterion['status'] = staticPortfolio && !hasCriticalSec && qa.apiTestsPassed && qa.securityScanPassed ? 'PARTIAL' : deployOk ? 'PASS' : 'FAIL';
+  if (!deployOk && !staticPortfolio) {
     mismatchReasonsVi.push('Vi phạm ràng buộc bảo mật hoặc thiếu chính sách RLS.');
   }
 
@@ -773,7 +774,7 @@ export function evaluateV400IdeaFidelityGate(input: {
       id: 'industry',
       labelVi: 'Ngành nghề',
       status: industryStatus,
-      expectedVi: looksRetailChain ? 'retail_chain' : spec.industryId,
+      expectedVi: staticPortfolio ? 'personal_portfolio' : looksRetailChain ? 'retail_chain' : spec.industryId,
       actualVi: `${spec.industryId} (${Math.round(confidence * 100)}%)`,
       evidenceVi: `confidence=${Math.round(confidence * 100)}%`,
     },
@@ -797,7 +798,7 @@ export function evaluateV400IdeaFidelityGate(input: {
       id: 'data_model',
       labelVi: 'Mô hình dữ liệu',
       status: dataModelStatus,
-      expectedVi: '>= 3 bảng + db/schema.sql',
+      expectedVi: staticPortfolio ? 'Không cần cơ sở dữ liệu cho bản minh họa chỉ đọc' : '>= 3 bảng + db/schema.sql',
       actualVi: `${entityCount} bảng (${hasSql ? 'có SQL' : 'thiếu SQL'})`,
       evidenceVi: spec.entities.slice(0, 5).map((e) => e.tableName).join(', '),
     },
@@ -829,8 +830,8 @@ export function evaluateV400IdeaFidelityGate(input: {
       id: 'deploy_constraints',
       labelVi: 'Ràng buộc triển khai & RLS',
       status: deployStatus,
-      expectedVi: 'Free-tier, RLS bật, 0 lỗi critical',
-      actualVi: deployOk ? 'Đạt chuẩn an toàn' : 'Chưa đạt RLS/Security',
+      expectedVi: staticPortfolio ? 'Bản xem trước tĩnh, không cần RLS; kiểm tra phát hành riêng' : 'Free-tier, RLS bật, 0 lỗi critical',
+      actualVi: staticPortfolio ? 'RLS không áp dụng cho bản xem trước tĩnh; chưa nghiệm thu production.' : deployOk ? 'Đạt chuẩn an toàn' : 'Chưa đạt RLS/Security',
       evidenceVi: `rls=${qa.rlsPolicyCheckPassed}, critical=${hasCriticalSec ? 1 : 0}`,
     },
   ];
@@ -1163,7 +1164,7 @@ export async function executeV400DagRun(params: {
     const blockersVi: string[] = [];
     const readiness = buildV400ServiceReadiness(params.env);
     for (const svc of readiness) {
-      if (svc.liveStatus === 'BLOCKED' && svc.id !== 'neon') {
+      if (svc.liveStatus === 'BLOCKED' && svc.id !== 'neon' && !(spec.layoutArchetype === 'personal_portfolio' && svc.id === 'supabase')) {
         blockersVi.push(`${svc.name}: ${svc.noteVi}`);
       }
     }
@@ -1297,7 +1298,7 @@ export async function executeV400DagRun(params: {
             } else if (node.agentId === 'agent-09') {
               const dbCount = generatedFiles.filter((f) => f.category === 'database').length;
               node.outputSummaryVi = `Đã sinh ${dbCount} tệp schema SQL & tài liệu RBAC/RLS.`;
-              node.evidenceVi = 'db/schema.sql + db/AUTH_RBAC.md';
+              node.evidenceVi = spec.layoutArchetype === 'personal_portfolio' ? 'N/A: static read-only portfolio' : 'db/schema.sql + db/AUTH_RBAC.md';
             } else if (node.agentId === 'agent-10') {
               node.outputSummaryVi = 'Đã sinh workflow GitHub Actions miễn phí tth-v400-worker.yml.';
               node.evidenceVi = run.workerWorkflowYamlPath;
@@ -1344,8 +1345,8 @@ export async function executeV400DagRun(params: {
             } else if (node.agentId === 'agent-13') {
               const rlsLoc = runV400RlsAndLocalizationCheck(generatedFiles);
               run.qa.rlsPolicyCheckPassed = rlsLoc.rlsPolicyCheckPassed;
-              run.qa.tenantIsolationNoteVi = rlsLoc.tenantIsolationNoteVi;
-              node.outputSummaryVi = rlsLoc.tenantIsolationNoteVi;
+              run.qa.tenantIsolationNoteVi = spec.layoutArchetype === 'personal_portfolio' ? 'N/A: bản minh họa tĩnh chỉ đọc, không có cơ sở dữ liệu hoặc tài khoản.' : rlsLoc.tenantIsolationNoteVi;
+              node.outputSummaryVi = run.qa.tenantIsolationNoteVi;
               node.evidenceVi = `rls=${rlsLoc.rlsPolicyCheckPassed}`;
             } else if (node.agentId === 'agent-14') {
               const rlsLoc = runV400RlsAndLocalizationCheck(generatedFiles);
@@ -1400,6 +1401,7 @@ export async function executeV400DagRun(params: {
       await runWave(w);
     }
 
+    if (spec.layoutArchetype === 'personal_portfolio') run.qa.tenantIsolationNoteVi = 'N/A: bản minh họa tĩnh chỉ đọc, không có cơ sở dữ liệu hoặc tài khoản.';
     run.ideaFidelityGate = evaluateV400IdeaFidelityGate({
       spec,
       files: generatedFiles,
@@ -1559,7 +1561,7 @@ export function buildV400HandoffMarkdown(run: V400RunRecord): string {
     `- \`node --test\`: **${run.qa.unitTestsPassed ? 'PASS' : 'FAIL'}** (exitCode=${run.qa.unitTestExitCode ?? '—'})`,
     `- API smoke test: **${run.qa.apiTestsPassed ? 'PASS' : 'FAIL'}**`,
     `- Static security scan: **${run.qa.securityScanPassed ? 'PASS' : 'FAIL'}** (${run.qa.securityFindings.length} cảnh báo)`,
-    `- RLS / Multi-tenant: **${run.qa.rlsPolicyCheckPassed ? 'PASS' : 'FAIL'}** — ${run.qa.tenantIsolationNoteVi || '—'}`,
+    `- RLS / Multi-tenant: **${run.spec.layoutArchetype === 'personal_portfolio' ? 'N/A' : run.qa.rlsPolicyCheckPassed ? 'PASS' : 'FAIL'}** — ${run.qa.tenantIsolationNoteVi || '—'}`,
     `- Bản địa hóa tiếng Việt: **${run.qa.localizationCheckPassed ? 'PASS' : 'FAIL'}**`,
     `- Playwright verified: **${run.qa.playwrightVerified ? 'YES' : 'NO'}** (desktopOverflowX=${run.qa.desktopOverflowX ?? '—'}, mobileOverflowX=${run.qa.mobileOverflowX ?? '—'}, consoleErrors=${run.qa.consoleErrors ?? '—'})`,
     `- Số lần tự sửa (Self-Repair): ${run.qa.selfRepairAttempts.length}/${V400_MAX_SELF_REPAIR_ATTEMPTS}`,
