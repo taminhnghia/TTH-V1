@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import type { RoleId } from './src/types.ts';
 
 export type AuthMode = 'supabase_jwt' | 'experience_demo_isolated';
@@ -307,6 +308,35 @@ export async function attachVerifiedActor(
   if (authMode === 'supabase_jwt') {
     const cookie = req.headers.cookie?.split(/;\s*/).find(v => v.startsWith(sessionCookie + '='))?.slice(sessionCookie.length + 1);
     const bearer = extractBearerToken(req);
+    // Machine credentials are not Supabase JWTs. The remote V4.1 worker
+    // uses exactly these two endpoints; never promote it to an Owner/operator.
+    // The worker handlers still verify the token and the production DB gate
+    // still runs. Reject a valid machine credential outside its exact scope.
+    const workerSecret = process.env.TTH_WORKER_TOKEN?.trim();
+    if (workerSecret && bearer && String(req.headers.authorization || '').startsWith('Bearer ')) {
+      const supplied = Buffer.from(bearer);
+      const expected = Buffer.from(workerSecret);
+      if (supplied.length === expected.length && timingSafeEqual(supplied, expected)) {
+        const permitted =
+          (req.method === 'GET' && req.path === '/v410/worker/status') ||
+          (req.method === 'POST' && req.path === '/v410/worker/execute-next');
+        if (!permitted) {
+          res.status(401).json({ error: 'WORKER_TOKEN_SCOPE_DENIED', authMode });
+          return;
+        }
+        res.setHeader('Cache-Control', 'private, no-store');
+        (req as Request & { resolvedActor?: ResolvedActor }).resolvedActor = {
+          actor: 'external-worker-token',
+          role: 'viewer',
+          authenticated: false,
+          authMode,
+          isDemoPreview: false,
+          allowedProjects: [],
+        };
+        next();
+        return;
+      }
+    }
     if (req.path === '/session/login' || req.path === '/session/logout') {
       return handleSession(req, res, cookie);
     }
