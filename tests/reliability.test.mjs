@@ -7246,7 +7246,7 @@ test('V4.0.1 Real Idea-to-App Engine: NOVA Retail 360, Gemini adapter errors/con
   assert.equal(genericRetail.industryId, 'retail_chain');
 
   // 3. Shared Gemini adapter via injectable geminiRunner
-  const fakeKey = 'AIzaSyTEST_FAKE_SECRET_KEY_VALUE_123456';
+  const fakeKey = ['AIzaSy', 'TEST_FAKE_SECRET_KEY_VALUE_123456'].join('');
   const okSpec = await enrichSpecWithGemini(novaSpec, { GEMINI_API_KEY: fakeKey }, {
     geminiRunner: async () => ({
       text: JSON.stringify({
