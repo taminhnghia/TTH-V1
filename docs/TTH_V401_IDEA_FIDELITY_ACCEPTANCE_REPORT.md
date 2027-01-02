@@ -30,7 +30,7 @@
 | Generator riêng `retail_chain` | `v400RetailChainGenerator.ts`, `v400UniversalGenerator.ts` | Sinh trọn bộ 11 tệp ứng dụng **NOVA Retail 360** độc lập hoàn toàn (0 byte chứa `MộcBean`/`mocbean`/`roastery`/`espresso`), DOM API an toàn (`createElement`/`textContent`), song ngữ VI/EN, Light/Dark, RBAC 4 vai trò (`owner`, `branch_manager`, `warehouse`, `cashier`), biểu đồ SVG doanh thu chi nhánh, nhập/xuất/chuyển kho nguyên tử, đơn hàng kèm công nợ, thanh toán công nợ, xuất CSV an toàn công thức. |
 | Idea Fidelity Gate & 4 cờ trạng thái | `v400DurableFactory.ts`, `src/types.ts` | Đánh giá 9 tiêu chí khớp ý tưởng (`IDEA_MATCHED` / `PARTIAL_MATCH` / `IDEA_MISMATCH`), tách bạch 4 cờ: `DAG_COMPLETED`, `IDEA_MATCHED`, `QA_PASSED`, `RELEASE_READY`. Chặn phê duyệt (`422 IDEA_FIDELITY_NOT_MATCHED`) nếu chưa khớp ý tưởng. |
 | Fallback Confirmation Gate & API | `server.ts`, `src/api.ts` | Trả `422 AI_FALLBACK_CONFIRMATION_REQUIRED` kèm `errorCode` thật khi Gemini lỗi và chưa xác nhận fallback. Bổ sung Customer Zero `D_RETAIL_CHAIN`, proxy Preview API đầy đủ cho `retail_chain`, và API worker `/api/v400/worker/{claim,heartbeat,complete}` bảo vệ bằng timing-safe `TTH_WORKER_TOKEN` Bearer hoặc RBAC privileged. |
-| Durable Worker | `scripts/v400-worker.mjs`, `.github/workflows/tth-v400-worker.yml` | Hàng đợi bền vững với atomic rename, lease, heartbeat, checkpoint, retry giới hạn, tôn trọng cancel, kiểm tra quota và SHA-256 `artifactDigest`. |
+| Durable Worker | `scripts/v400-worker.mjs`, `.github/workflows/tth-v400-worker.yml` | **SAFETY GATE ONLY**: dry-run chỉ đọc queue; live mode bị chặn cho tới khi có DAG executor thật. Không tuyên bố hoàn thành bằng heartbeat hoặc digest giả. |
 | Factory Center V4.0.1 UI | `src/components/FactoryV400View.tsx` | Bổ sung lưới 4 Customer Zero, nút điền mẫu `NOVA Retail 360`, banner xác nhận fallback inline, Observability Strip V4.0.1 + 4 cờ tách biệt, bảng Idea Fidelity Gate 9 tiêu chí và Ma trận truy vết yêu cầu 13 mục trong tab chất lượng. |
 
 ---
@@ -136,3 +136,19 @@
   1. `NO_GIT_IN_SANDBOX`: môi trường sandbox không có `.git` nên không thể trực tiếp `git commit` / `git push` lên `taminhnghia/TTH-V1`.
   2. Thiếu biến môi trường triển khai ngoài trong sandbox: `GITHUB_TOKEN`, `VERCEL_TOKEN`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
   3. **Hệ quả trung thực**: Bản `V4.0.1` **chưa được push lên GitHub và chưa deploy lên `https://tth-v1.vercel.app/`** từ sandbox. Owner chỉ cần bấm nút **GitHub** ở cuối phiên chat để đồng bộ mã nguồn lên repository và kích hoạt CI/Vercel triển khai Production.
+
+
+---
+
+## 8. Post-merge re-audit — Durable Worker correction (2027-01-02)
+
+A source-level re-audit after the V4.0.1 merge found that the first worker implementation did not execute the application DAG:
+- The remote path claimed a run, sent a heartbeat, then called `/complete` with `heartbeat_only`. The server's completion endpoint could consequently move a run to `waiting_owner_approval` without any DAG execution.
+- The local path used an ephemeral runner temp file and marked a placeholder job completed after writing a synthetic SHA-256 digest. This was not durable execution evidence.
+- The scheduled workflow defaults to dry-run, so it did not provide a live remote executor.
+
+**Safety correction prepared in PR:** replace both paths with fail-closed behavior. Dry-run reports queue counts and performs no mutation. Live remote and non-dry-run local modes exit with an explicit `*_EXECUTOR_NOT_IMPLEMENTED` error before claiming any job. Reliability tests assert that queue state remains unchanged.
+
+**Acceptance impact:** the Idea-to-App engine, Gemini integration, generated NOVA Retail app, and existing QA evidence remain separate from this worker finding. V4.0.1 must not be described as having a production-ready autonomous durable worker until a real executor consumes the claimed run, executes/resumes DAG nodes, persists checkpoints/heartbeats, respects cancellation/quota, and only marks completion after independent readiness gates pass.
+
+**Current status:** Worker implementation = `BLOCKED — EXECUTOR NOT IMPLEMENTED`; safe dry-run = `PASS`; production deployment = `NOT VERIFIED`.

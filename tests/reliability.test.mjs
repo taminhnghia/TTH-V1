@@ -7465,15 +7465,33 @@ test('V4.0.1 Real Idea-to-App Engine: NOVA Retail 360, Gemini adapter errors/con
         { id: 'job-queued', status: 'queued', payload: 'NOVA Retail 360', attempts: 0, maxAttempts: 3 },
       ],
     }), 'utf8');
-    await execFileAsync(process.execPath, ['scripts/v400-worker.mjs'], {
+    const dryRun = await execFileAsync(process.execPath, ['scripts/v400-worker.mjs'], {
       env: { ...process.env, TTH_QUEUE_FILE: qPath, TTH_WORKER_DRY_RUN: 'true', TTH_WORKER_ID: 'worker-test' },
       timeout: 10_000,
     });
+    assert.match(dryRun.stdout, /DRY_RUN_VALIDATION_ONLY/);
     const afterQ = JSON.parse(fs.readFileSync(qPath, 'utf8'));
     assert.equal(afterQ.jobs.find((j) => j.id === 'job-cancelled').status, 'cancelled');
-    assert.equal(afterQ.jobs.find((j) => j.id === 'job-queued').status, 'completed');
-    assert.ok(afterQ.jobs.find((j) => j.id === 'job-queued').artifactDigest);
-    assert.ok(afterQ.jobs.find((j) => j.id === 'job-queued').checkpoints.length >= 1);
+    assert.equal(afterQ.jobs.find((j) => j.id === 'job-queued').status, 'queued');
+    assert.equal(afterQ.jobs.find((j) => j.id === 'job-queued').attempts, 0);
+    assert.equal(afterQ.jobs.find((j) => j.id === 'job-queued').artifactDigest, undefined);
+
+    await assert.rejects(
+      execFileAsync(process.execPath, ['scripts/v400-worker.mjs'], {
+        env: {
+          ...process.env,
+          TTH_QUEUE_FILE: qPath,
+          TTH_WORKER_DRY_RUN: 'false',
+          TTH_API_BASE_URL: 'https://worker.invalid',
+          TTH_WORKER_TOKEN: 'test-token',
+          TTH_WORKER_ID: 'worker-live-guard',
+        },
+        timeout: 10_000,
+      }),
+      (err) => err.code === 2 && String(err.stdout || '').includes('REMOTE_EXECUTOR_NOT_IMPLEMENTED')
+    );
+    const afterLiveGuard = JSON.parse(fs.readFileSync(qPath, 'utf8'));
+    assert.equal(afterLiveGuard.jobs.find((j) => j.id === 'job-queued').status, 'queued');
   } finally {
     fs.rmSync(wDir, { recursive: true, force: true });
   }
