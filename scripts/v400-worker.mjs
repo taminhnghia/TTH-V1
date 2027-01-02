@@ -21,7 +21,7 @@ import path from 'node:path';
 const WORKER_ID = process.env.TTH_WORKER_ID || `worker-${os.hostname()}-${process.pid}`;
 const DRY_RUN = process.env.TTH_WORKER_DRY_RUN !== 'false';
 const QUEUE_FILE = path.resolve(process.env.TTH_QUEUE_FILE || path.join(os.tmpdir(), 'tth-v401-worker-queue.json'));
-const API_BASE = (process.env.TTH_API_BASE_URL || '').trim().replace(/\\/+$/, '');
+const API_BASE = (process.env.TTH_API_BASE_URL || '').trim().replace(/\/+$/, '');
 const WORKER_TOKEN = (process.env.TTH_WORKER_TOKEN || '').trim();
 
 function log(level, msg, meta = {}) {
