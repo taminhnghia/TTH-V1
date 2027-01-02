@@ -1508,9 +1508,11 @@ test('Universal custom app HTTP API health, records & CSV safety', async () => {
 // ===========================================================================
 import { buildGeneratedSandboxApp } from './realEstateAppTemplate.ts';
 import { generateBrandIdentity, generateDesignSystem } from './designEngine.ts';
+import { buildPortfolioFiles, buildPortfolioSeed } from './v400PortfolioGenerator.ts';
 import { buildRetailChainFiles, buildRetailChainSeed } from './v400RetailChainGenerator.ts';
 
 export function buildUniversalAppFiles(spec: V400ProductSpecification): V400GeneratedFile[] {
+  if (spec.layoutArchetype === 'personal_portfolio') return buildPortfolioFiles(spec);
   if (spec.industryId === 'retail_chain') {
     return buildRetailChainFiles(spec);
   }
@@ -1549,6 +1551,7 @@ export function buildUniversalAppFiles(spec: V400ProductSpecification): V400Gene
 }
 
 export function buildPreviewSeedForSpec(spec: V400ProductSpecification): Record<string, unknown> {
+  if (spec.layoutArchetype === 'personal_portfolio') return buildPortfolioSeed();
   if (spec.industryId === 'retail_chain') {
     return buildRetailChainSeed(spec);
   }

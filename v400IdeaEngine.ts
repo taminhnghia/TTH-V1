@@ -907,6 +907,13 @@ export function buildRequirementTraceabilityMatrix(
   });
 }
 
+// A narrow, read-only CV intent; explicit non-custom industries retain priority.
+export function isPersonalPortfolioIdea(idea: string): boolean {
+  const text = idea.normalize('NFC');
+  return /(?:\bcv\b|résumé|\bresume\b|curriculum vitae|hồ sơ cá nhân|portfolio cá nhân|personal portfolio|personal website)/iu.test(text)
+    && !/applicants|recruitment|job board|candidate tracking|hồ sơ ứng viên|tuyển dụng|quản lý ứng viên/iu.test(text);
+}
+
 export function analyzeIdeaToSpec(params: {
   idea: string;
   explicitIndustryId?: V400IndustryId | null;
@@ -917,7 +924,25 @@ export function analyzeIdeaToSpec(params: {
 }): V400ProductSpecification {
   const idea = String(params.idea || '').trim();
   const classification = classifyV400Industry(idea, params.explicitIndustryId);
-  const profile = classification.profile;
+  const personal = (!params.explicitIndustryId || params.explicitIndustryId === 'custom') && isPersonalPortfolioIdea(idea);
+  const profile: V400IndustryProfileDef = personal ? {
+    ...classification.profile,
+    id: 'custom',
+    nameVi: 'Hồ sơ cá nhân',
+    nameEn: 'Personal portfolio',
+    layoutArchetype: 'personal_portfolio',
+    defaultProductName: 'Personal Portfolio',
+    marketVi: 'Hồ sơ chuyên nghiệp công khai do chủ sở hữu duyệt.',
+    targetAudienceVi: 'Nhà tuyển dụng, khách hàng và đối tác.',
+    businessModelVi: 'Giới thiệu năng lực; không thu phí, không quản lý ứng viên.',
+    userNeedsVi: ['Xem kinh nghiệm, kỹ năng và dự án', 'In hồ sơ một trang'],
+    userBehaviorsVi: ['Đọc trên điện thoại hoặc máy tính', 'Chọn ngôn ngữ và in hồ sơ'],
+    workflowsVi: ['Xem hồ sơ → chọn ngôn ngữ → in hoặc lưu PDF'],
+    featuresVi: ['Giới thiệu cá nhân', 'Kinh nghiệm', 'Kỹ năng', 'Dự án tiêu biểu', 'In hoặc lưu PDF một trang', 'Chuyển ngôn ngữ VI/EN'],
+    integrationsRecommended: [],
+    entities: [],
+    brand: BASE_OPS_BRAND('#705927', '#E8C77D', 'Georgia', 'Arial', 'Hồ sơ chuyên nghiệp', 'Professional portfolio', '#F1F3F6', '#FFFFFF', '#0B172A', '#14253B', 8),
+  } : classification.profile;
   const id = `spec-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
 
   // Brand resolution priority:
@@ -936,7 +961,7 @@ export function analyzeIdeaToSpec(params: {
       productName = extracted.name;
       brandSource = extracted.source || 'custom_extracted';
     } else {
-      const generic = GENERIC_INDUSTRY_NAMES[profile.id] || 'CustomApp Studio';
+      const generic = personal ? profile.defaultProductName : GENERIC_INDUSTRY_NAMES[profile.id] || 'CustomApp Studio';
       productName = V400_CUSTOMER_ZERO_RESERVED_NAMES.has(generic.toLowerCase())
         ? `${profile.nameEn} Studio`
         : generic;
@@ -944,8 +969,14 @@ export function analyzeIdeaToSpec(params: {
     }
   }
 
-  const requiredCapabilities = extractCapabilitiesFromIdea(idea, profile.id);
-  const traceabilityMatrix = buildRequirementTraceabilityMatrix(requiredCapabilities, profile.id, 'original_idea');
+  const requiredCapabilities = personal ? ['portfolio_overview', 'portfolio_experience', 'portfolio_skills', 'portfolio_projects', 'portfolio_print', 'bilingual_vi_en', 'dark_mode'] : extractCapabilitiesFromIdea(idea, profile.id);
+  const traceabilityMatrix = personal ? requiredCapabilities.map((cap, idx): V400RequirementTraceItem => ({
+    id: `REQ-${String(idx + 1).padStart(2, '0')}`,
+    capabilityKey: cap, requirementVi: profile.featuresVi[idx] || 'Giao diện sáng/tối', source: 'original_idea',
+    screenVi: 'Hồ sơ cá nhân', uiComponent: cap === 'portfolio_print' ? '#print' : '#cv',
+    entityTable: 'N/A', apiEndpoint: 'client', businessRuleVi: 'Dữ liệu minh họa chỉ đọc, không công bố nội dung cá nhân.',
+    roleAccess: 'viewer', testCoverageRef: 'tests/app.test.mjs', status: 'implemented',
+  })) : buildRequirementTraceabilityMatrix(requiredCapabilities, profile.id, 'original_idea');
 
   const clarifyingQuestionsVi: string[] = [];
   if (idea.length < 20) {
@@ -1004,8 +1035,8 @@ export function analyzeIdeaToSpec(params: {
     industryId: profile.id,
     industryNameVi: profile.nameVi,
     industryNameEn: profile.nameEn,
-    industryConfidence: classification.confidence,
-    industryCandidates: classification.candidates,
+    industryConfidence: personal ? 0.95 : classification.confidence,
+    industryCandidates: personal ? [{ id: 'custom', score: 100, matchedKeywords: ['personal_portfolio_intent'] }] : classification.candidates,
     requiredCapabilities,
     traceabilityMatrix,
     aiExecution,
@@ -1019,7 +1050,7 @@ export function analyzeIdeaToSpec(params: {
     marketResearchMode: 'heuristic_local',
     workflowsVi: [...profile.workflowsVi],
     entities,
-    roles: profile.id === 'retail_chain'
+    roles: personal ? [{ roleKey: 'viewer', labelVi: 'Người xem', permissionsVi: ['đọc hồ sơ và in'] }] : profile.id === 'retail_chain'
       ? [
           { roleKey: 'owner', labelVi: 'Chủ chuỗi', permissionsVi: ['toàn quyền', 'thêm chi nhánh', 'phê duyệt phát hành', 'xuất CSV'] },
           { roleKey: 'branch_manager', labelVi: 'Cửa hàng trưởng', permissionsVi: ['tạo đơn', 'điều chuyển kho', 'thu/trả công nợ', 'xem báo cáo'] },
@@ -1034,7 +1065,7 @@ export function analyzeIdeaToSpec(params: {
     featuresVi,
     integrationsRecommended: [...profile.integrationsRecommended],
     estimatedMonthlyCostUsd: 0,
-    costPlanVi: 'Ưu tiên gói miễn phí: GitHub Free + Actions, Vercel Hobby, Supabase Free (DB chính), Neon Free (LAB độc lập).',
+    costPlanVi: personal ? 'Không cần cơ sở dữ liệu, dịch vụ AI hoặc thanh toán cho bản xem trước tĩnh.' : 'Ưu tiên gói miễn phí: GitHub Free + Actions, Vercel Hobby, Supabase Free (DB chính), Neon Free (LAB độc lập).',
     acceptanceCriteriaVi: [
       `Đúng tên thương hiệu "${productName}" và đúng ngành "${profile.nameVi}".`,
       'Giao diện thuần tiếng Việt khi chọn VI (song ngữ VI/EN khi yêu cầu), hỗ trợ Light/Dark mode.',

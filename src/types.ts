@@ -4193,7 +4193,8 @@ export type V400LayoutArchetype =
   | 'architectural_studio'
   | 'edtech_discovery'
   | 'operations_command'
-  | 'kanban_workspace';
+  | 'kanban_workspace'
+  | 'personal_portfolio';
 
 export interface V400EntityField {
   name: string;
