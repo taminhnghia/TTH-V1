@@ -914,6 +914,10 @@ export function isPersonalPortfolioIdea(idea: string): boolean {
     && !/applicants|recruitment|job board|candidate tracking|hồ sơ ứng viên|tuyển dụng|quản lý ứng viên/iu.test(text);
 }
 
+export function isCoffeeIdea(idea: string): boolean {
+  return /cà\s*phê|ca\s*phe|coffee|roast(?:ery|ing)?|espresso|arabica|robusta|\bcafe\b|café/i.test(idea.normalize('NFC'));
+}
+
 export function analyzeIdeaToSpec(params: {
   idea: string;
   explicitIndustryId?: V400IndustryId | null;
@@ -925,6 +929,7 @@ export function analyzeIdeaToSpec(params: {
   const idea = String(params.idea || '').trim();
   const classification = classifyV400Industry(idea, params.explicitIndustryId);
   const personal = (!params.explicitIndustryId || params.explicitIndustryId === 'custom') && isPersonalPortfolioIdea(idea);
+  const foodDiscovery = !personal && classification.profile.id === 'fnb' && !isCoffeeIdea(idea);
   const profile: V400IndustryProfileDef = personal ? {
     ...classification.profile,
     id: 'custom',
@@ -942,6 +947,19 @@ export function analyzeIdeaToSpec(params: {
     integrationsRecommended: [],
     entities: [],
     brand: BASE_OPS_BRAND('#705927', '#E8C77D', 'Georgia', 'Arial', 'Hồ sơ chuyên nghiệp', 'Professional portfolio', '#F1F3F6', '#FFFFFF', '#0B172A', '#14253B', 8),
+  } : foodDiscovery ? {
+    ...classification.profile,
+    nameVi: 'Khám phá món ăn', nameEn: 'Food discovery', layoutArchetype: 'food_discovery',
+    defaultProductName: 'Food Discovery',
+    marketVi: 'Bản minh họa khám phá thực đơn; không cung cấp địa điểm hoặc giao dịch thật.',
+    targetAudienceVi: 'Thực khách muốn khám phá món ăn theo sở thích.',
+    businessModelVi: 'Trải nghiệm minh họa chỉ đọc, chưa hỗ trợ đặt món hoặc thanh toán.',
+    userNeedsVi: ['Xem và lọc món ăn', 'Gợi ý món theo nhóm', 'Đọc mô tả món'],
+    userBehaviorsVi: ['Chọn nhóm món và tìm kiếm', 'Xem gợi ý trên điện thoại'],
+    workflowsVi: ['Chọn nhóm → tìm kiếm → xem món → nhận gợi ý khác'],
+    featuresVi: ['Thực đơn minh họa', 'Lọc và tìm kiếm món', 'Gợi ý món', 'Chi tiết món', 'Giao diện VI/EN', 'Giao diện sáng/tối'],
+    integrationsRecommended: [], entities: [],
+    brand: BASE_OPS_BRAND('#9A3412', '#FDBA74', 'Georgia', 'Arial', 'Hôm nay ăn gì?', 'What sounds good today?', '#FFF8EF', '#FFFFFF', '#17110C', '#272018', 18),
   } : classification.profile;
   const id = `spec-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
 
@@ -961,7 +979,7 @@ export function analyzeIdeaToSpec(params: {
       productName = extracted.name;
       brandSource = extracted.source || 'custom_extracted';
     } else {
-      const generic = personal ? profile.defaultProductName : GENERIC_INDUSTRY_NAMES[profile.id] || 'CustomApp Studio';
+      const generic = personal || foodDiscovery ? profile.defaultProductName : GENERIC_INDUSTRY_NAMES[profile.id] || 'CustomApp Studio';
       productName = V400_CUSTOMER_ZERO_RESERVED_NAMES.has(generic.toLowerCase())
         ? `${profile.nameEn} Studio`
         : generic;
@@ -969,13 +987,27 @@ export function analyzeIdeaToSpec(params: {
     }
   }
 
-  const requiredCapabilities = personal ? ['portfolio_overview', 'portfolio_experience', 'portfolio_skills', 'portfolio_projects', 'portfolio_print', 'bilingual_vi_en', 'dark_mode'] : extractCapabilitiesFromIdea(idea, profile.id);
+  const deferredFoodCapabilities = foodDiscovery ? [
+    ...(/đặt món|gọi món|đặt bàn|đơn hàng|đặt hàng|order|checkout|booking|reservation/i.test(idea) ? ['food_ordering'] : []),
+    ...(/thanh toán|payment|payos|momo/i.test(idea) ? ['food_payment'] : []),
+    ...(/tồn kho|quản lý bàn|chuyển bếp|inventory|pos|kitchen|table management/i.test(idea) ? ['food_operations'] : []),
+    ...(/gần tôi|vị trí|bản đồ|nearby|location|map/i.test(idea) ? ['food_location'] : []),
+  ] : [];
+  const requiredCapabilities = personal ? ['portfolio_overview', 'portfolio_experience', 'portfolio_skills', 'portfolio_projects', 'portfolio_print', 'bilingual_vi_en', 'dark_mode']
+    : foodDiscovery ? ['food_menu','food_search','food_suggestion','food_detail','bilingual_vi_en','dark_mode', ...deferredFoodCapabilities] : extractCapabilitiesFromIdea(idea, profile.id);
   const traceabilityMatrix = personal ? requiredCapabilities.map((cap, idx): V400RequirementTraceItem => ({
     id: `REQ-${String(idx + 1).padStart(2, '0')}`,
     capabilityKey: cap, requirementVi: profile.featuresVi[idx] || 'Giao diện sáng/tối', source: 'original_idea',
     screenVi: 'Hồ sơ cá nhân', uiComponent: cap === 'portfolio_print' ? '#print' : '#cv',
     entityTable: 'N/A', apiEndpoint: 'client', businessRuleVi: 'Dữ liệu minh họa chỉ đọc, không công bố nội dung cá nhân.',
     roleAccess: 'viewer', testCoverageRef: 'tests/app.test.mjs', status: 'implemented',
+  })) : foodDiscovery ? requiredCapabilities.map((cap, idx): V400RequirementTraceItem => ({
+    id: `REQ-${String(idx + 1).padStart(2, '0')}`, capabilityKey: cap,
+    requirementVi: profile.featuresVi[idx] || ({food_ordering:'Đặt món hoặc đặt bàn',food_payment:'Thanh toán',food_operations:'Vận hành nhà hàng',food_location:'Vị trí và bản đồ'} as Record<string,string>)[cap] || cap,
+    source:'original_idea', screenVi:'Khám phá món ăn', uiComponent: deferredFoodCapabilities.includes(cap) ? 'N/A' : '#food-menu',
+    entityTable:'N/A', apiEndpoint:'client', businessRuleVi: deferredFoodCapabilities.includes(cap) ? 'Chưa triển khai; không giao dịch hoặc thu thập vị trí.' : 'Dữ liệu minh họa chỉ đọc.',
+    roleAccess:'viewer', testCoverageRef: deferredFoodCapabilities.includes(cap) ? 'N/A' : 'tests/app.test.mjs',
+    status: deferredFoodCapabilities.includes(cap) ? 'missing' : 'implemented',
   })) : buildRequirementTraceabilityMatrix(requiredCapabilities, profile.id, 'original_idea');
 
   const clarifyingQuestionsVi: string[] = [];
@@ -1050,7 +1082,7 @@ export function analyzeIdeaToSpec(params: {
     marketResearchMode: 'heuristic_local',
     workflowsVi: [...profile.workflowsVi],
     entities,
-    roles: personal ? [{ roleKey: 'viewer', labelVi: 'Người xem', permissionsVi: ['đọc hồ sơ và in'] }] : profile.id === 'retail_chain'
+    roles: personal ? [{ roleKey: 'viewer', labelVi: 'Người xem', permissionsVi: ['đọc hồ sơ và in'] }] : foodDiscovery ? [{roleKey:'viewer',labelVi:'Thực khách',permissionsVi:['xem và tìm món minh họa']}] : profile.id === 'retail_chain'
       ? [
           { roleKey: 'owner', labelVi: 'Chủ chuỗi', permissionsVi: ['toàn quyền', 'thêm chi nhánh', 'phê duyệt phát hành', 'xuất CSV'] },
           { roleKey: 'branch_manager', labelVi: 'Cửa hàng trưởng', permissionsVi: ['tạo đơn', 'điều chuyển kho', 'thu/trả công nợ', 'xem báo cáo'] },
@@ -1065,12 +1097,12 @@ export function analyzeIdeaToSpec(params: {
     featuresVi,
     integrationsRecommended: [...profile.integrationsRecommended],
     estimatedMonthlyCostUsd: 0,
-    costPlanVi: personal ? 'Không cần cơ sở dữ liệu, dịch vụ AI hoặc thanh toán cho bản xem trước tĩnh.' : 'Ưu tiên gói miễn phí: GitHub Free + Actions, Vercel Hobby, Supabase Free (DB chính), Neon Free (LAB độc lập).',
+    costPlanVi: personal || foodDiscovery ? 'Không cần cơ sở dữ liệu, dịch vụ AI hoặc thanh toán cho bản xem trước tĩnh.' : 'Ưu tiên gói miễn phí: GitHub Free + Actions, Vercel Hobby, Supabase Free (DB chính), Neon Free (LAB độc lập).',
     acceptanceCriteriaVi: [
       `Đúng tên thương hiệu "${productName}" và đúng ngành "${profile.nameVi}".`,
       'Giao diện thuần tiếng Việt khi chọn VI (song ngữ VI/EN khi yêu cầu), hỗ trợ Light/Dark mode.',
       'Hoạt động ổn định trên desktop 1440px và mobile 390px, không tràn ngang.',
-      'Kiểm tra cú pháp, kiểm thử tự động, quét bảo mật tĩnh và kiểm tra RLS đạt 100%.',
+      foodDiscovery || personal ? 'Kiểm thử cú pháp, API chỉ đọc và bảo mật tĩnh; RLS không áp dụng nếu không có DB.' : 'Kiểm tra cú pháp, kiểm thử tự động, quét bảo mật tĩnh và kiểm tra RLS đạt 100%.',
       'Toàn bộ dữ liệu mẫu gắn nhãn DEMO rõ ràng, không chạm dự án hiện hữu.',
     ],
     clarifyingQuestionsVi,

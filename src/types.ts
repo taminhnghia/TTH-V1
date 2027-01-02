@@ -4194,7 +4194,8 @@ export type V400LayoutArchetype =
   | 'edtech_discovery'
   | 'operations_command'
   | 'kanban_workspace'
-  | 'personal_portfolio';
+  | 'personal_portfolio'
+  | 'food_discovery';
 
 export interface V400EntityField {
   name: string;

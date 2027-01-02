@@ -60,11 +60,27 @@ test('Static artifact check blocks wrong industry templates, not merely wrong ro
   const portfolio = analyzeIdeaToSpec({idea:'CV Example personal portfolio print PDF'});
   const check = (spec, files) => evaluateV400IdeaFidelityGate({spec,files,qa}).criteria.find(x=>x.id==='ui_archetype');
   assert.equal(check(retail,buildUniversalAppFiles(retail)).status,'PASS');
-  assert.equal(check(food,buildUniversalAppFiles(food)).status,'FAIL');
-  assert.match(check(food,buildUniversalAppFiles(food)).evidenceVi,/foreignCoffeeSeed=true/);
+  assert.equal(check(food,buildUniversalAppFiles(food)).status,'PASS');
+  assert.equal(check(food,buildUniversalAppFiles(coffee)).status,'FAIL');
+  assert.match(check(food,buildUniversalAppFiles(coffee)).evidenceVi,/foreignCoffeeSeed=true/);
   assert.equal(check(coffee,buildUniversalAppFiles(coffee)).status,'PASS');
   assert.equal(check(portfolio,buildUniversalAppFiles(portfolio)).status,'PASS');
   assert.equal(check(portfolio,buildUniversalAppFiles(retail)).status,'FAIL');
   assert.equal(check(retail,buildUniversalAppFiles(portfolio)).status,'FAIL');
   assert.equal(check(retail,[]).status,'PARTIAL');
+});
+
+test('Non-coffee F&B preview is dedicated, synthetic and honest about deferred operations', () => {
+  const spec = analyzeIdeaToSpec({idea:'Ứng dụng nhà hàng khám phá thực đơn, đặt món và thanh toán',explicitIndustryId:'fnb',productNameOverride:'Food Example'});
+  assert.equal(spec.layoutArchetype,'food_discovery');
+  assert.equal(spec.entities.length,0);
+  assert.equal(spec.traceabilityMatrix.find(x=>x.capabilityKey==='food_ordering').status,'missing');
+  assert.equal(spec.traceabilityMatrix.find(x=>x.capabilityKey==='food_payment').status,'missing');
+  const files=buildUniversalAppFiles(spec);
+  const ui=files.filter(f=>f.category==='frontend').map(f=>f.content).join('\n');
+  assert.match(ui,/Food Example/);
+  assert.match(ui,/Roasted vegetable rice/);
+  assert.doesNotMatch(ui,/MOC10|Arabica|coffee|api\/order/i);
+  assert.equal(files.some(f=>f.category==='database'),false);
+  assert.equal(analyzeIdeaToSpec({idea:'Cafe menu and checkout',explicitIndustryId:'fnb'}).layoutArchetype,'editorial_storefront');
 });
